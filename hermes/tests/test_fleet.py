@@ -251,6 +251,8 @@ class ModelTests(FleetTestCase):
         groups = {"ok": True, "groups": [{"provider": "nova", "models": ["nova-small", "nova-large"]}, {"provider": "orbit", "models": ["orbit-1"]}]}
         for target, name, value in (
             (providers, "connected_models", lambda refresh=False: groups),
+            # Each provider's whole list (OpenRouter's whole catalog): a model there can be pinned too.
+            (providers, "_listing", lambda slug, refresh=False: {"models": ["nova-new"]} if slug == "nova" else None),
             (providers, "grant_provider", lambda slug, home: self.hermes_calls.append(("grant", slug, Path(home).name)) or {"keys": 2}),
             (
                 providers,
@@ -268,6 +270,12 @@ class ModelTests(FleetTestCase):
                 with self.assertRaises(fleet.FleetError):
                     fleet.set_model("ada", provider, model)
         self.assertEqual(self.hermes_calls, [])
+
+    def test_a_model_from_the_providers_whole_list_can_be_pinned(self):
+        self.assertEqual(fleet.set_model("chief", "nova", "nova-new"), {"ok": True})
+        with self.assertRaises(fleet.FleetError):
+            fleet.set_model("chief", "orbit", "nova-new")
+        self.assertEqual(self.hermes_calls, [("choose", "nova", "nova-new", None)])
 
     def test_the_chief_is_pinned_directly(self):
         self.assertEqual(fleet.set_model("chief", "orbit", "orbit-1"), {"ok": True})

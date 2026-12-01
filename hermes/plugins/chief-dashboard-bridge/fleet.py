@@ -227,10 +227,14 @@ def models(refresh: bool = False) -> dict[str, Any]:
     return providers.connected_models(refresh=refresh)
 
 
+def all_models(provider: str, refresh: bool = False) -> dict[str, Any]:
+    """Every model one connected provider offers (its whole list, not only Hermes's picks)."""
+    return providers.all_models(provider, refresh=refresh)
+
+
 def set_model(profile: str, provider: str, model: str, *, confirm_expensive: bool = False) -> dict[str, Any]:
     profile = (profile or "chief").strip().lower()
-    offered = {(g["provider"], m) for g in models()["groups"] for m in g["models"]}
-    if (provider, model) not in offered:
+    if not providers.offers(provider, model):
         raise FleetError("That model isn't offered by a connected provider. Add the provider's key first.")
     if profile == "chief":
         return providers.choose_model(provider, model, confirm_expensive=confirm_expensive)
@@ -268,8 +272,7 @@ def set_helpers(profile: str, provider: str, model: str) -> dict[str, Any]:
     provider, model = (provider or "").strip(), (model or "").strip()
     home = _model_home(profile)
     if provider or model:
-        offered = {(g["provider"], m) for g in models()["groups"] for m in g["models"]}
-        if (provider, model) not in offered:
+        if not providers.offers(provider, model):
             raise FleetError("That model isn't offered by a connected provider. Add the provider's key first.")
         if home is not None:
             providers.grant_provider(provider, home)

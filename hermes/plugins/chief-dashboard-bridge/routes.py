@@ -541,6 +541,7 @@ def build(bridge) -> list[Route]:
         Route(P, "/connections/nous/signout", lambda r: connections.call(connections.nous_sign_out), limit=4 * KB, **A),
         Route(G, "/fleet", lambda r: _guarded(fleet.roster)),
         Route(G, "/fleet/models", lambda r: _guarded(lambda: fleet.models(refresh=_flag(r.qs, "refresh")))),
+        Route(G, "/fleet/models/all", lambda r: _guarded(lambda: fleet.all_models(r.q("provider"), refresh=_flag(r.qs, "refresh")))),
         Route(
             P,
             "/fleet/model",

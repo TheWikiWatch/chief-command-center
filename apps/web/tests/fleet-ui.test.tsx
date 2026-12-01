@@ -40,6 +40,13 @@ const MODELS = {
   ],
 };
 
+/** A provider's whole list, as the bridge gives it: OpenRouter has more than Hermes's picks. */
+const ALL: Handler = (b) => {
+  const provider = String(b.provider);
+  const models = provider === "openrouter" ? ["amazon/ergo-1.0", "deepseek/deepseek-chat", "anthropic/claude-opus"] : ["tiny-local"];
+  return { ok: true, provider, name: provider, suggested: [], models, names: { "amazon/ergo-1.0": "Amazon Ergo" }, caps: {}, hidden: 3, fetchedAt: Date.now() / 1000 };
+};
+
 const EFFORT = { ok: true, provider: "openrouter", model: "deepseek/deepseek-chat", effort: "", general: "medium", levels: ["none", "low", "medium", "high", "max"] };
 
 async function openPicker() {
@@ -48,21 +55,43 @@ async function openPicker() {
   fireEvent.click(trigger);
 }
 
-it("the model picker lists every connected provider's models and re-pins the bot", async () => {
+it("the model picker lists a chosen provider's models and re-pins the bot", async () => {
   const changed = vi.fn();
-  const calls = route({ "fleet/models": () => MODELS, "fleet/model": () => ({ ok: true }), "fleet/effort": () => EFFORT });
+  const calls = route({ "fleet/models": () => MODELS, "fleet/models/all": ALL, "fleet/model": () => ({ ok: true }), "fleet/effort": () => EFFORT });
   render(<ModelPicker profile="research-desk" provider="openrouter" model="deepseek/deepseek-chat" onChanged={changed} />);
   await openPicker();
-  const local = screen.getByRole("group", { name: "Local model" });
+  const providerSelect = screen.getByLabelText("Provider") as HTMLSelectElement;
+  expect(providerSelect.value).toBe("openrouter"); // the bot's own provider first
+  expect(screen.queryByRole("button", { name: /^tiny-local/ })).toBeNull(); // only that provider's models
+  fireEvent.change(providerSelect, { target: { value: "local-model" } });
+  const local = screen.getByRole("group", { name: "Suggested" });
   fireEvent.click(within(local).getByRole("button", { name: /^tiny-local/ }));
   await screen.findByText("Saved. It answers with this model from the next message.");
   expect(calls.find((c) => c.path === "fleet/model")?.body).toEqual({ profile: "research-desk", provider: "local-model", model: "tiny-local", confirm: false });
   expect(changed).toHaveBeenCalled();
 });
 
+it("a provider's whole list comes after Hermes's picks, finds models by name and refreshes", async () => {
+  const calls = route({ "fleet/models": () => MODELS, "fleet/models/all": ALL, "fleet/model": () => ({ ok: true }), "fleet/effort": () => EFFORT });
+  render(<ModelPicker profile="chief" provider="openrouter" model="deepseek/deepseek-chat" />);
+  await openPicker();
+  const all = await screen.findByRole("group", { name: "All models" });
+  // Hermes's picks aren't listed twice.
+  expect(within(all).getAllByRole("button", { name: /^(amazon|deepseek|anthropic)\// }).map((b) => b.textContent)).toEqual(["amazon/ergo-1.0Amazon Ergo"]);
+  expect(screen.getByText(/3 models · updated just now · 3 more can't use tools/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Find a model"), { target: { value: "ergo" } });
+  expect(screen.queryByRole("group", { name: "Suggested" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh OpenRouter's models" }));
+  await waitFor(() => expect(calls.filter((c) => c.path === "fleet/models/all").map((c) => c.body)).toEqual([{ provider: "openrouter" }, { provider: "openrouter", refresh: "1" }]));
+  fireEvent.click(await screen.findByRole("button", { name: /^amazon\/ergo-1\.0/ }));
+  await screen.findByText("Saved. It answers with this model from the next message.");
+  expect(calls.find((c) => c.path === "fleet/model")?.body).toEqual({ profile: "chief", provider: "openrouter", model: "amazon/ergo-1.0", confirm: false });
+});
+
 it("an expensive model asks first and only pins on 'Use it anyway'", async () => {
   const calls = route({
     "fleet/models": () => MODELS,
+    "fleet/models/all": ALL,
     "fleet/model": (b) => (b.confirm ? { ok: true } : { ok: false, confirm: "This model costs about $75 per million output tokens." }),
     "fleet/effort": () => EFFORT,
   });
@@ -90,6 +119,7 @@ it("favourites come first, plans say what's left, and a thinking model gets a le
   };
   const calls = route({
     "fleet/models": () => models,
+    "fleet/models/all": ALL,
     "fleet/effort": () => EFFORT,
     "fleet/favorite": (b) => ({ ok: true, favorites: b.on ? [{ provider: b.provider, model: b.model }] : [] }),
   });
@@ -98,7 +128,8 @@ it("favourites come first, plans say what's left, and a thinking model gets a le
   expect(screen.getAllByText("8% left")[0]).toBeInTheDocument(); // under 10%: shown on the trigger too
   const favs = screen.getByRole("group", { name: "Favourites" });
   expect(within(favs).getByRole("button", { name: /^anthropic\/claude-opus/ })).toBeInTheDocument();
-  expect(within(screen.getByRole("group", { name: "Local model" })).getByText(/rate limited until/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "local-model" } });
+  expect(within(screen.getByRole("group", { name: "Suggested" })).getByText(/rate limited until/)).toBeInTheDocument();
   fireEvent.click(within(favs).getByRole("button", { name: "Unstar anthropic/claude-opus" }));
   await waitFor(() => expect(calls.find((c) => c.path === "fleet/favorite")?.body).toEqual({ provider: "openrouter", model: "anthropic/claude-opus", on: false }));
   await waitFor(() => expect(screen.queryByRole("group", { name: "Favourites" })).toBeNull());
@@ -155,7 +186,7 @@ it("a Nous plan shows its allowances, the plan's picks first, Free and Large, an
       },
     ],
   };
-  route({ "fleet/models": () => models, "fleet/effort": () => ({ ...EFFORT, provider: "nous", model: "hermes-large" }) });
+  route({ "fleet/models": () => models, "fleet/models/all": ALL, "fleet/effort": () => ({ ...EFFORT, provider: "nous", model: "hermes-large" }) });
   render(<ModelPicker profile="chief" provider="nous" model="hermes-large" />);
   // Closed: the allowances, and the current (Large) model is stopped.
   expect(await screen.findByRole("meter", { name: "This week: 100% used" })).toBeInTheDocument();
@@ -163,7 +194,7 @@ it("a Nous plan shows its allowances, the plan's picks first, Free and Large, an
   expect(screen.getByText(/^limit reached · resets in 21h$/)).toBeInTheDocument();
   expect(screen.getByText("Weekly limit reached · resets in 21h · only Free models until then")).toBeInTheDocument();
   await openPicker();
-  const group = screen.getByRole("group", { name: "Nous Portal" });
+  const group = screen.getByRole("group", { name: "Suggested" });
   const rows = within(group).getAllByRole("button", { name: /^hermes-/ });
   expect(rows.map((r) => r.textContent?.split(/(?=Free|Large)/)[0].replace(/stopped.*/, "").trim())).toEqual(["hermes-small", "hermes-large", "hermes-free"]);
   expect(within(rows[1]).getByText("Large")).toBeInTheDocument();

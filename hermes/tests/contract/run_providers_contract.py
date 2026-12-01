@@ -120,7 +120,35 @@ check("a keyless local endpoint counts as ready", providers.status()["ready"] is
 reply = providers.test_message(timeout=20)
 check("the test message gets a reply", reply.get("ok") is True and "ready" in reply.get("reply", ""), reply)
 check("no Authorization header is sent without a key", not any(a.startswith("Bearer sk") for a in FakeOpenAI.seen_auth), FakeOpenAI.seen_auth)
+listed = providers.all_models(saved.get("provider", ""), refresh=True)
+check("a provider's whole list is offered", listed.get("ok") is True and "tiny-local" in listed.get("models", []), listed)
+check("a listed model counts as offered", providers.offers(saved.get("provider", ""), "tiny-local") is True)
+check("an unlisted model does not", providers.offers(saved.get("provider", ""), "no-such-model") is False)
 server.shutdown()
+
+# OpenRouter's whole catalog, read through Hermes's own catalog helpers (a synthetic listing, no network).
+from hermes_cli import models as hermes_models
+
+real_fetch = hermes_models._fetch_live_catalog_index
+fake_items = [
+    {"id": "vendor/newest", "name": "Vendor: Newest", "supported_parameters": ["tools", "reasoning"]},
+    {"id": "vendor/no-tools", "name": "Vendor: No tools", "supported_parameters": ["temperature"]},
+    {"id": "vendor/older", "name": "vendor/older", "supported_parameters": ["tools"]},
+]
+hermes_models._fetch_live_catalog_index = lambda url, timeout, opener: (fake_items, {i["id"]: i for i in fake_items})
+try:
+    read = providers._openrouter_listing()
+finally:
+    hermes_models._fetch_live_catalog_index = real_fetch
+listing = read if isinstance(read, dict) else {}
+check("OpenRouter's whole catalog is read, newest first, tool users only", listing.get("models") == ["vendor/newest", "vendor/older"], read)
+check("OpenRouter's names come along", listing.get("names") == {"vendor/newest": "Vendor: Newest"}, read)
+check("OpenRouter's reasoning comes along", bool(listing.get("caps", {}).get("vendor/newest", {}).get("reasoning")), read)
+check("models that can't use tools are counted", listing.get("hidden") == 1, read)
+if os.environ.get("CONTRACT_NETWORK") == "1":
+    live = providers._openrouter_listing()
+    count = len(live["models"]) if isinstance(live, dict) else 0
+    check("OpenRouter's live catalog lists more than Hermes's picks", count > 100, count)
 
 if os.environ.get("CONTRACT_NETWORK") == "1":
     # A made-up key against a real provider: the explanation must say the key was rejected.

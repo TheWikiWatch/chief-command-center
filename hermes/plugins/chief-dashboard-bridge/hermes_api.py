@@ -83,8 +83,17 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         "agent.reasoning_effort": ("route_supported_efforts",),
         "hermes_cli.credential_lifecycle": ("remove_provider_env_credential", "save_provider_env_credential"),
         "hermes_cli.inventory": ("build_model_options_payload", "load_picker_context"),
-        # One provider's model list, fetched now (setup/models).
-        "hermes_cli.models": ("provider_model_ids",),
+        # One provider's model list, fetched now (setup/models); OpenRouter's whole catalog, read with the helpers Hermes
+        # filters its own short list with (fleet/models/all).
+        "hermes_cli.models": (
+            "provider_model_ids",
+            "_OPENROUTER_CATALOG_URL",
+            "_chat_catalog_rows",
+            "_configured_relay_base_url",
+            "_fetch_live_catalog_index",
+            "_openrouter_model_supports_tools",
+            "_urlopen_model_catalog_request",
+        ),
         "hermes_cli.runtime_provider": ("resolve_runtime_provider",),
         "hermes_cli.web_models": ("CustomEndpointUpdate", "ModelAssignment"),
         "hermes_cli.web_routers.config_env": ("upsert_custom_endpoint", "validate_custom_endpoint"),

@@ -28,6 +28,7 @@ import json
 import logging
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -291,6 +292,7 @@ def save_key(slug: str, key: str) -> dict[str, Any]:
         from hermes_cli.credential_lifecycle import save_provider_env_credential
 
         save_provider_env_credential(env_var, key)
+    _forget_listing(slug)
     return {"ok": True, "provider": slug}
 
 
@@ -304,32 +306,165 @@ def recommended_model(slug: str) -> str:
             return ""
 
 
-def _fresh_models(slug: str) -> list[str]:
-    """This provider's own model list, fetched now (Hermes's per-provider fetcher); [] when it has none to offer."""
+def _fresh_models(slug: str, refresh: bool = True) -> list[str]:
+    """This provider's own model list (Hermes's per-provider fetcher, which keeps its own hour-long cache unless
+    `refresh`); [] when it has none to offer."""
     try:
         with chief_config_scope():
             from hermes_cli.models import provider_model_ids
 
-            return [str(m) for m in (provider_model_ids(slug, force_refresh=True) or [])][:200]
+            return [str(m) for m in (provider_model_ids(slug, force_refresh=bool(refresh)) or [])][:_ALL_MAX]
     except Exception as exc:
         logger.info("provider models: %s", type(exc).__name__)
         return []
 
 
 def provider_models(slug: str) -> dict[str, Any]:
-    """Models a connected provider offers (its list fetched fresh), with Hermes's recommended default. Only this
-    provider is asked: a refreshed catalog would probe every provider to answer for one."""
+    """Models a connected provider offers (its whole list fetched fresh, Hermes's own picks first), with Hermes's
+    recommended default. Only this provider is asked: a refreshed catalog would probe every provider to answer for one."""
     for row in catalog()["providers"]:
         if row["slug"] == slug:
+            listing = _listing(slug, refresh=True)
+            full = listing["models"] if listing else []
+            listed = set(full)
+            models = [m for m in row["models"] if m in listed] + [m for m in full if m not in row["models"]] if full else row["models"]
             return {
                 "ok": True,
                 "provider": slug,
-                "models": _fresh_models(slug) or row["models"],
+                "models": models,
                 "featured": row["featured"],
                 "recommended": recommended_model(slug),
                 "connected": row["connected"],
             }
     return {"ok": False, "error": "Unknown provider."}
+
+
+# ----------------------------------------------------------------------------- every model of one provider
+
+
+# Hermes's picker lists a hand-picked few of an aggregator's models (OpenRouter: about 30 of 400+), so a model released
+# since never shows. The provider view lists the provider's whole catalog, newest first, beside those picks.
+_ALL_MAX = 1000
+_ALL_TTL = 3600.0
+_all_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_all_lock = threading.Lock()
+
+
+def _openrouter_listing(timeout: float = 20.0) -> dict[str, Any] | bool | None:
+    """OpenRouter's whole public catalog (no key is sent), in its own order (newest first), read the way Hermes reads
+    it for its short list: only models that can call tools, since Chief needs them and one that can't fails at its
+    first tool call; image-making models left out. None when it can't be read; False when the chief reaches
+    OpenRouter through a relay (then the relay's own list, from Hermes's fetcher, is the truth)."""
+    with chief_config_scope():
+        from hermes_cli.models import (
+            _OPENROUTER_CATALOG_URL,
+            _chat_catalog_rows,
+            _configured_relay_base_url,
+            _fetch_live_catalog_index,
+            _openrouter_model_supports_tools,
+            _urlopen_model_catalog_request,
+        )
+
+        if _configured_relay_base_url("openrouter"):
+            return False
+        live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)
+        if live is None:
+            return None
+        items = live[0]
+        models: list[str] = []
+        names: dict[str, str] = {}
+        caps: dict[str, dict[str, bool]] = {}
+        hidden = 0
+        for item in items:
+            mid = str(item.get("id") or "").strip() if isinstance(item, dict) else ""
+            if not mid or len(mid) > 200 or mid in caps:
+                continue
+            if not _openrouter_model_supports_tools(item):
+                hidden += 1
+                continue
+            raw_params = item.get("supported_parameters")
+            params = [str(p) for p in raw_params] if isinstance(raw_params, list) else []
+            models.append(mid)
+            name = str(item.get("name") or "").strip()
+            if name and name != mid:
+                names[mid] = name[:120]
+            caps[mid] = {"reasoning": "reasoning" in params or "include_reasoning" in params, "fast": False, "canDisable": False}
+        models = [str(m) for m in _chat_catalog_rows(models)]
+    if not models:
+        return None
+    return {"models": models[:_ALL_MAX], "names": names, "caps": caps, "hidden": hidden}
+
+
+def _listing(slug: str, refresh: bool = False) -> dict[str, Any] | None:
+    """One provider's whole model list ({models, names, caps, hidden, fetchedAt}), kept an hour; `refresh` fetches it
+    again. A failed fetch keeps the last good list."""
+    now = time.monotonic()
+    with _all_lock:
+        hit = _all_cache.get(slug)
+    if hit and not refresh and now - hit[0] < _ALL_TTL:
+        return hit[1]
+    listing: dict[str, Any] | None = None
+    if slug == "openrouter":
+        read: dict[str, Any] | bool | None = None
+        try:
+            read = _openrouter_listing()
+        except Exception as exc:
+            logger.info("openrouter listing: %s", type(exc).__name__)
+        if read is None and hit:
+            return hit[1]  # unreachable: the last whole list beats Hermes's short one
+        listing = read if isinstance(read, dict) else None
+    if listing is None:
+        fresh = _fresh_models(slug, refresh)
+        listing = {"models": fresh, "names": {}, "caps": {}, "hidden": 0} if fresh else None
+    if listing is None:
+        return hit[1] if hit else None
+    listing["fetchedAt"] = time.time()
+    with _all_lock:
+        _all_cache[slug] = (now, listing)
+    return listing
+
+
+def _forget_listing(slug: str) -> None:
+    with _all_lock:
+        _all_cache.pop(slug, None)
+
+
+def all_models(slug: str, refresh: bool = False) -> dict[str, Any]:
+    """Every model one connected provider offers, for the picker's provider view: Hermes's own picks (`suggested`,
+    with what each can do and the plan details) and the provider's whole list (`models`, newest first where the
+    provider says), with display names where it gives them and how many it left out for not using tools."""
+    slug = (slug or "").strip()
+    group = next((g for g in connected_models()["groups"] if g["provider"] == slug), None) if _SLUG.match(slug.lower()) else None
+    if group is None:
+        return {"ok": False, "error": "Connect this provider first."}
+    listing = _listing(slug, refresh=refresh) or {}
+    models = listing.get("models") or group["models"]
+    shown = set(models) | set(group["models"])
+    caps = {m: c for m, c in (listing.get("caps") or {}).items() if m in shown}
+    caps.update(group.get("caps") or {})  # Hermes's own word on a model beats what the listing says
+    return {
+        "ok": True,
+        "contract": CONTRACT,
+        "provider": slug,
+        "name": group["name"],
+        "suggested": group["models"],
+        "models": models,
+        "names": {m: n for m, n in (listing.get("names") or {}).items() if m in shown},
+        "caps": caps,
+        "hidden": int(listing.get("hidden") or 0),
+        "fetchedAt": listing.get("fetchedAt"),
+    }
+
+
+def offers(slug: str, model: str) -> bool:
+    """Whether a connected provider offers this model: in Hermes's picks, or in the provider's whole list."""
+    group = next((g for g in connected_models()["groups"] if g["provider"] == slug), None)
+    if group is None or not model:
+        return False
+    if model in group["models"]:
+        return True
+    listing = _listing(slug)
+    return bool(listing) and model in listing["models"]
 
 
 def _scope(home: Path | None):
@@ -381,6 +516,7 @@ def remove_key(slug: str) -> dict[str, Any]:
         from hermes_cli.credential_lifecycle import remove_provider_env_credential
 
         remove_provider_env_credential(env_var)
+    _forget_listing(slug)
     return {"ok": True, "provider": slug}
 
 

@@ -65,7 +65,7 @@ class ProviderTestCase(unittest.TestCase):
         )
 
 
-class CatalogTests(ProviderTestCase):
+class CatalogFixture(ProviderTestCase):
     def setUp(self):
         super().setUp()
         self.payload = {
@@ -95,10 +95,14 @@ class CatalogTests(ProviderTestCase):
             return self.payload
 
         fake_module(self, "hermes_cli.inventory", build_model_options_payload=build, load_picker_context=lambda: {})
+        providers._all_cache.clear()
+        self.addCleanup(providers._all_cache.clear)
         status = patch.object(providers, "status", return_value={"ready": True, "provider": "nova", "model": "nova-small", "error": ""})
         status.start()
         self.addCleanup(status.stop)
 
+
+class CatalogTests(CatalogFixture):
     def test_rows_are_shaped_for_the_dashboard(self):
         result = providers.catalog()
         self.assertEqual(result["contract"], providers.CONTRACT)
@@ -144,8 +148,10 @@ class CatalogTests(ProviderTestCase):
             self.assertEqual(providers.provider_models("nova")["models"], ["nova-fresh"])
             self.assertEqual(asked, [("nova", True)])
             fake_module(self, "hermes_cli.models", provider_model_ids=lambda slug, force_refresh: [])
-            self.assertEqual(len(providers.provider_models("nova")["models"]), 200)  # nothing fetched: the catalog's list
-        self.assertEqual(self.refresh_seen, [False, False], "the catalog itself is never refreshed for one provider")
+            self.assertEqual(providers.provider_models("nova")["models"], ["nova-fresh"], "a failed refetch keeps the last good list")
+            providers._all_cache.clear()
+            self.assertEqual(len(providers.provider_models("nova")["models"]), 200)  # nothing fetched ever: the catalog's list
+        self.assertEqual(self.refresh_seen, [False, False, False], "the catalog itself is never refreshed for one provider")
 
     def test_connected_models_lists_connected_providers_current_first(self):
         self.payload["providers"].append(
@@ -157,6 +163,87 @@ class CatalogTests(ProviderTestCase):
         self.assertEqual([g["provider"] for g in result["groups"]], ["nova", "aurora", "custom"])
         aurora = next(g for g in result["groups"] if g["provider"] == "aurora")
         self.assertEqual(aurora["models"], ["aurora-1"], "featured models stand in when no full list is known")
+
+
+class WholeListTests(CatalogFixture):
+    """A provider's whole model list beside Hermes's picks (OpenRouter: its whole public catalog)."""
+
+    def setUp(self):
+        super().setUp()
+        self.payload["providers"][3].update({"name": "OpenRouter", "authenticated": True, "models": ["or/pick", "or/gone"]})
+        self.items = [
+            {"id": "amazon/ergo-1.0", "name": "Amazon Ergo", "supported_parameters": ["tools", "reasoning"]},
+            {"id": "or/no-tools", "name": "No tools", "supported_parameters": ["temperature"]},
+            {"id": "or/pick", "name": "or/pick", "supported_parameters": ["tools"]},
+            {"id": "or/image", "supported_parameters": ["tools"]},
+            "not a model",
+        ]
+        self.fetches: list[str] = []
+        self.relay = ""
+
+        def fetch(url, timeout, opener):
+            self.fetches.append(url)
+            return None if self.items is None else (self.items, {})
+
+        fake_module(
+            self,
+            "hermes_cli.models",
+            _OPENROUTER_CATALOG_URL="https://openrouter.example/models",
+            _fetch_live_catalog_index=fetch,
+            _urlopen_model_catalog_request=object(),
+            _openrouter_model_supports_tools=lambda item: "tools" in (item.get("supported_parameters") or []),
+            _chat_catalog_rows=lambda models: [m for m in models if "image" not in m],
+            _configured_relay_base_url=lambda slug: self.relay,
+            provider_model_ids=lambda slug, force_refresh: ["relay-1"] if slug == "openrouter" else [f"{slug}-live"],
+        )
+
+    def test_openrouter_lists_its_whole_catalog_newest_first_beside_hermess_picks(self):
+        result = providers.all_models("openrouter")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["suggested"], ["or/pick", "or/gone"])
+        self.assertEqual(result["models"], ["amazon/ergo-1.0", "or/pick"], "tool users only, image makers left out, in OpenRouter's order")
+        self.assertEqual(result["names"], {"amazon/ergo-1.0": "Amazon Ergo"})
+        self.assertTrue(result["caps"]["amazon/ergo-1.0"]["reasoning"])
+        self.assertEqual(result["hidden"], 1)
+        self.assertIsInstance(result["fetchedAt"], float)
+        self.assertEqual(self.fetches, ["https://openrouter.example/models"])
+
+    def test_the_list_is_kept_an_hour_and_refresh_fetches_it_again(self):
+        providers.all_models("openrouter")
+        providers.all_models("openrouter")
+        self.assertEqual(len(self.fetches), 1)
+        self.items = self.items[:1]
+        self.assertEqual(providers.all_models("openrouter", refresh=True)["models"], ["amazon/ergo-1.0"])
+        self.assertEqual(len(self.fetches), 2)
+        self.items = None  # unreachable: the last good list stays
+        self.assertEqual(providers.all_models("openrouter", refresh=True)["models"], ["amazon/ergo-1.0"])
+
+    def test_a_relay_lists_what_the_relay_serves(self):
+        self.relay = "https://relay.example/v1"
+        self.assertEqual(providers.all_models("openrouter")["models"], ["relay-1"])
+        self.assertEqual(self.fetches, [])
+
+    def test_other_providers_use_hermess_own_fetcher_and_unconnected_ones_are_refused(self):
+        self.assertEqual(providers.all_models("nova")["models"], ["nova-live"])
+        self.assertEqual(providers.all_models("orbit"), {"ok": False, "error": "Connect this provider first."})
+        self.assertFalse(providers.all_models("../etc")["ok"])
+
+    def test_a_model_from_the_whole_list_counts_as_offered(self):
+        self.assertTrue(providers.offers("openrouter", "or/pick"))
+        self.assertTrue(providers.offers("openrouter", "amazon/ergo-1.0"))
+        self.assertFalse(providers.offers("openrouter", "or/no-tools"))
+        self.assertFalse(providers.offers("orbit", "orbit-large"), "not connected")
+        self.assertFalse(providers.offers("openrouter", ""))
+
+    def test_a_new_key_forgets_the_kept_list(self):
+        providers.all_models("nova")
+        self.assertIn("nova", providers._all_cache)
+        providers.save_key("nova", "synthetic-new-value-1234")
+        self.assertNotIn("nova", providers._all_cache)
+
+    def test_onboarding_lists_hermess_picks_first_then_the_rest(self):
+        with patch.object(providers, "recommended_model", return_value="or/pick"):
+            self.assertEqual(providers.provider_models("openrouter")["models"], ["or/pick", "amazon/ergo-1.0"])
 
 
 class PickerFactsTests(CatalogTests):

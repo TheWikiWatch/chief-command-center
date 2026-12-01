@@ -572,3 +572,18 @@ Two Hermes profile helpers reach outside the profile they are given:
   live Hermes's Python 3.11 and the installed app's tools (inside WindowsApps, which nothing else may run: git there
   is "Access is denied"). `scripts/slim-env.mjs` strips all of it for `npm run check`, the smoke test and the
   release; a test run by hand from such a shell does not get that, so open a fresh terminal for it.
+
+## A provider's whole model list (2026-12-01)
+
+- **Hermes's OpenRouter list is hand-picked.** `provider_model_ids("openrouter")` is a curated manifest (about 65)
+  intersected with the live catalog, so a new model never shows there however often it refreshes. The bridge reads
+  OpenRouter's whole `/api/v1/models` itself (`providers._openrouter_listing`) with the private helpers Hermes filters
+  its own list with (`_fetch_live_catalog_index`, `_openrouter_model_supports_tools`, `_chat_catalog_rows`,
+  `_configured_relay_base_url`, listed in `hermes_api.py`). A rename fails the providers contract at "OpenRouter's
+  whole catalog is read"; the picker then falls back to Hermes's short list. With `model.base_url` pointing OpenRouter
+  at a relay, the relay's own list (Hermes's fetcher) is used instead, so no catalog request leaves for openrouter.ai.
+- **Models that can't call tools are left out** (58 on OpenRouter today); the picker says how many. Hermes validates a
+  chosen model against the provider's live `/models`, so any listed id is accepted.
+- **The whole list is kept an hour per provider** in the bridge (`_all_cache`); a new or removed key forgets it, and a
+  failed refresh keeps the last good list. Pinning a bot or its helpers checks `providers.offers` (Hermes's picks or
+  the whole list), not only `connected_models`.

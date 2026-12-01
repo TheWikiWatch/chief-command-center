@@ -25,6 +25,21 @@ export type ModelGroup = {
   plan?: NousPlan | null;
 };
 export type FavoriteModel = { provider: string; model: string };
+/** Every model one connected provider offers: Hermes's own picks (`suggested`) and the provider's whole list (`models`,
+ * newest first where the provider says; OpenRouter's whole catalog), display names where it gives them, and how many it
+ * left out because they can't use tools. `fetchedAt` is epoch seconds. */
+export type AllModels = {
+  ok: boolean;
+  error?: string;
+  provider: string;
+  name: string;
+  suggested: string[];
+  models: string[];
+  names: Record<string, string>;
+  caps: Record<string, ModelCaps>;
+  hidden: number;
+  fetchedAt: number | null;
+};
 export type ModelsResult = { ok: boolean; error?: string; current: { provider: string; model: string }; groups: ModelGroup[]; favorites?: FavoriteModel[] };
 /** A profile's thinking level for its current model: its own ("" = not set), the profile's general one, and the levels the route takes. */
 export type Effort = { ok: boolean; error?: string; provider: string; model: string; effort: string; general: string; levels: string[] };
@@ -42,6 +57,9 @@ const post = <T>(path: string, body: unknown, timeout = 60_000) =>
 export const fleetApi = {
   roster: () => requestJson<Roster>(PREFIX, { cache: "no-store" }, 20_000),
   models: (refresh = false) => requestJson<ModelsResult>(`${PREFIX}/models${refresh ? "?refresh=1" : ""}`, { cache: "no-store" }, 60_000),
+  /** One provider's whole model list; `refresh` asks the provider again instead of the hour-old copy. */
+  allModels: (provider: string, refresh = false) =>
+    requestJson<AllModels>(`${PREFIX}/models/all?provider=${encodeURIComponent(provider)}${refresh ? "&refresh=1" : ""}`, { cache: "no-store" }, 60_000),
   setModel: (profile: string, provider: string, model: string, confirm = false) => post<FleetResult>("model", { profile, provider, model, confirm }),
   effort: (profile: string) => requestJson<Effort>(`${PREFIX}/effort?profile=${encodeURIComponent(profile)}`, { cache: "no-store" }, 20_000),
   setEffort: (profile: string, effort: string) => post<Effort>("effort", { profile, effort }),

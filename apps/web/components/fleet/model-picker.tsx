@@ -3,9 +3,10 @@
 import { friendlyError } from "@/lib/request";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 
-import { CheckIcon, ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, SearchIcon, StarIcon, ZapIcon } from "@/components/icons";
+import { CheckIcon, ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, RefreshCwIcon, SearchIcon, StarIcon, ZapIcon } from "@/components/icons";
 import {
   fleetApi,
+  type AllModels,
   type Effort,
   type FavoriteModel,
   type HelpersModel as HelpersModelState,
@@ -22,10 +23,11 @@ import { field } from "@/components/ui/field";
 import { btn } from "@/components/ui/button";
 
 /**
- * A bot's model (the chief's too): every model of a connected provider, favourites first. Changing it pins the bot
- * through Hermes; the provider's key goes with it. Expensive models ask first, as Hermes does. Each provider says how
- * much of its plan is left and when a rate limit lifts (Hermes's usage cache and credential pool); a model that
- * reasons gets a thinking level, kept per model in the bot's own config.
+ * A bot's model (the chief's too): pick a connected provider, then one of its models: favourites first, Hermes's own
+ * picks ("Suggested"), then everything else the provider offers (OpenRouter's whole catalog, newest first; Refresh
+ * asks the provider again). Changing it pins the bot through Hermes; the provider's key goes with it. Expensive models
+ * ask first, as Hermes does. Each provider says how much of its plan is left and when a rate limit lifts (Hermes's
+ * usage cache and credential pool); a model that reasons gets a thinking level, kept per model in the bot's own config.
  */
 export function ModelPicker({ profile, provider, model, onChanged }: { profile: string; provider: string; model: string; onChanged?: () => void }) {
   const id = useId();
@@ -37,6 +39,11 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<{ tone: "ok" | "error" | "confirm"; text: string; pending?: { provider: string; model: string } } | null>(null);
+  // The provider whose models are listed (the current one until another is picked), and each provider's whole list.
+  const [pick, setPick] = useState("");
+  const [lists, setLists] = useState<Record<string, AllModels>>({});
+  const [listing, setListing] = useState("");
+  const [listError, setListError] = useState<{ provider: string; text: string } | null>(null);
 
   useEffect(() => setCurrent({ provider, model }), [provider, model]);
   useEffect(() => {
@@ -92,14 +99,41 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
 
   const groups = useMemo(() => options?.groups || [], [options]);
   const group = groups.find((g) => g.provider === current.provider);
-  const caps = group?.caps?.[current.model];
+  const caps = group?.caps?.[current.model] ?? lists[current.provider]?.caps?.[current.model];
   const known = !!group?.models.includes(current.model);
+  const shownProvider = groups.some((g) => g.provider === pick) ? pick : group ? group.provider : groups[0]?.provider || "";
+  const shown = groups.find((g) => g.provider === shownProvider);
+  const list = lists[shownProvider];
+
+  const loadList = useCallback(async (slug: string, refresh = false) => {
+    setListing(slug);
+    setListError(null);
+    try {
+      const res = await fleetApi.allModels(slug, refresh);
+      if (!res.ok) throw new Error(res.error || "Couldn't get this provider's models.");
+      setLists((before) => ({ ...before, [slug]: res }));
+    } catch (e) {
+      setListError({ provider: slug, text: friendlyError(e, "Couldn't get this provider's models.") });
+    } finally {
+      setListing((now) => (now === slug ? "" : now));
+    }
+  }, []);
+  // A provider's whole list is asked for the first time it's shown (the bridge keeps it an hour).
+  const showList = (slug: string) => {
+    if (slug && !lists[slug] && listing !== slug) void loadList(slug);
+  };
+
   const q = query.trim().toLowerCase();
-  const matches = (g: ModelGroup, m: string) => !q || m.toLowerCase().includes(q) || g.name.toLowerCase().includes(q);
+  const nameOf = (p: string, m: string) => lists[p]?.names?.[m] || "";
+  const matches = (p: string, m: string) => !q || m.toLowerCase().includes(q) || nameOf(p, m).toLowerCase().includes(q);
   const starred = favorites
     .map((f) => ({ fav: f, group: groups.find((g) => g.provider === f.provider) }))
-    .filter((x): x is { fav: FavoriteModel; group: ModelGroup } => !!x.group && x.group.models.includes(x.fav.model) && matches(x.group, x.fav.model));
+    .filter((x): x is { fav: FavoriteModel; group: ModelGroup } => !!x.group && matches(x.fav.provider, x.fav.model));
   const isStarred = (p: string, m: string) => favorites.some((f) => f.provider === p && f.model === m);
+  // Hermes's picks (a plan's own picks first, as Hermes lists them), then the rest of the provider's whole list.
+  const suggested = shown ? featuredFirst(shown.plan, shown.models).filter((m) => matches(shownProvider, m)) : [];
+  const rest = shown && list ? list.models.filter((m) => !shown.models.includes(m) && matches(shownProvider, m)) : [];
+  const capsOf = (m: string) => shown?.caps?.[m] ?? list?.caps?.[m];
 
   return (
     <div className="space-y-2">
@@ -112,7 +146,10 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
         aria-expanded={open}
         aria-controls={`${id}-list`}
         disabled={!options || saving}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!open) showList(shownProvider);
+          setOpen(!open);
+        }}
         className={field({ extra: "press flex w-full items-center gap-2 text-left disabled:opacity-60" })}
       >
         <span className="min-w-0 flex-1 truncate">
@@ -131,19 +168,56 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
 
       {open ? (
         <div id={`${id}-list`} className="overflow-hidden rounded-card border border-line bg-card">
+          <div className="flex items-center gap-2 border-b border-line p-2">
+            <label htmlFor={`${id}-provider`} className="shrink-0 pl-1 text-callout text-fg-2">
+              Provider
+            </label>
+            <select
+              id={`${id}-provider`}
+              value={shownProvider}
+              onChange={(e) => {
+                setPick(e.target.value);
+                showList(e.target.value);
+              }}
+              className={field({ extra: "min-w-0 flex-1" })}
+            >
+              {groups.map((g) => (
+                <option key={g.provider} value={g.provider}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!shownProvider || listing === shownProvider}
+              onClick={() => void loadList(shownProvider, true)}
+              aria-label={`Refresh ${shown?.name || "the provider"}'s models`}
+              title="Get the latest model list"
+              className="press grid size-10 shrink-0 place-items-center rounded-full border border-line-2 text-fg-2 hover:text-fg disabled:opacity-60 [@media(hover:none)]:size-11"
+            >
+              <RefreshCwIcon className={`size-4 ${listing === shownProvider ? "animate-spin motion-reduce:animate-none" : ""}`} />
+            </button>
+          </div>
           <label className="relative block border-b border-line p-2">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-4.5 size-4 -translate-y-1/2 text-fg-3" />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a model" aria-label="Find a model" className={field({ extra: "w-full pl-9" })} />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={shown ? `Find a model in ${shown.name}` : "Find a model"}
+              aria-label="Find a model"
+              className={field({ extra: "w-full pl-9" })}
+            />
           </label>
-          <div className="max-h-80 overflow-y-auto">
+          <div className="max-h-96 overflow-y-auto">
             {starred.length ? (
               <Section title="Favourites">
                 {starred.map(({ fav, group: g }) => (
                   <ModelRow
                     key={`fav:${fav.provider}:${fav.model}`}
                     model={fav.model}
+                    label={nameOf(fav.provider, fav.model)}
                     providerName={g.name}
-                    caps={g.caps?.[fav.model]}
+                    caps={g.caps?.[fav.model] ?? lists[fav.provider]?.caps?.[fav.model]}
                     limit={g.limit}
                     plan={g.plan}
                     selected={same(fav, current)}
@@ -154,31 +228,60 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
                 ))}
               </Section>
             ) : null}
-            {groups.map((g) => {
-              // A plan's own picks come first, as Hermes lists them.
-              const shown = featuredFirst(g.plan, g.models).filter((m) => matches(g, m));
-              if (!shown.length) return null;
-              return (
-                <Section key={g.provider} title={g.name} aside={g.plan ? <PlanChip plan={g.plan} /> : <UsageChip usage={g.usage} limit={g.limit} />}>
-                  {g.plan && !q ? <PlanGauges plan={g.plan} /> : null}
-                  {shown.map((m) => (
-                    <ModelRow
-                      key={`${g.provider}:${m}`}
-                      model={m}
-                      caps={g.caps?.[m]}
-                      limit={g.limit}
-                      plan={g.plan}
-                      selected={g.provider === current.provider && m === current.model}
-                      starred={isStarred(g.provider, m)}
-                      onPick={() => void choose({ provider: g.provider, model: m })}
-                      onStar={(on) => void star({ provider: g.provider, model: m }, on)}
-                    />
-                  ))}
-                </Section>
-              );
-            })}
-            {q && !starred.length && !groups.some((g) => g.models.some((m) => matches(g, m))) ? <p className="px-3 py-4 text-callout text-fg-3">No model matches “{query}”.</p> : null}
+            {shown && suggested.length ? (
+              <Section title="Suggested" aside={shown.plan ? <PlanChip plan={shown.plan} /> : <UsageChip usage={shown.usage} limit={shown.limit} />}>
+                {shown.plan && !q ? <PlanGauges plan={shown.plan} /> : null}
+                {suggested.map((m) => (
+                  <ModelRow
+                    key={`${shownProvider}:${m}`}
+                    model={m}
+                    label={nameOf(shownProvider, m)}
+                    caps={capsOf(m)}
+                    limit={shown.limit}
+                    plan={shown.plan}
+                    selected={shownProvider === current.provider && m === current.model}
+                    starred={isStarred(shownProvider, m)}
+                    onPick={() => void choose({ provider: shownProvider, model: m })}
+                    onStar={(on) => void star({ provider: shownProvider, model: m }, on)}
+                  />
+                ))}
+              </Section>
+            ) : null}
+            {shown && rest.length ? (
+              <Section title="All models" aside={<span className="text-caption text-fg-3 tabular-nums">{list?.models.length}</span>}>
+                {rest.map((m) => (
+                  <ModelRow
+                    key={`${shownProvider}:all:${m}`}
+                    model={m}
+                    label={nameOf(shownProvider, m)}
+                    caps={capsOf(m)}
+                    limit={shown.limit}
+                    plan={shown.plan}
+                    selected={shownProvider === current.provider && m === current.model}
+                    starred={isStarred(shownProvider, m)}
+                    onPick={() => void choose({ provider: shownProvider, model: m })}
+                    onStar={(on) => void star({ provider: shownProvider, model: m }, on)}
+                  />
+                ))}
+              </Section>
+            ) : null}
+            {listing === shownProvider && !list ? <p className="px-3 py-3 text-callout text-fg-3">Getting every model {shown?.name} offers…</p> : null}
+            {q && !starred.length && !suggested.length && !rest.length && listing !== shownProvider ? (
+              <p className="px-3 py-4 text-callout text-fg-3">
+                No {shown?.name} model matches “{query}”.{list ? " Try Refresh for models added since." : ""}
+              </p>
+            ) : null}
           </div>
+          {listError?.provider === shownProvider ? (
+            <div className="border-t border-line px-3 py-2">
+              <Line tone="error">{listError.text}</Line>
+            </div>
+          ) : list ? (
+            <p className="border-t border-line px-3 py-2 text-caption text-fg-3">
+              {`${list.models.length} ${list.models.length === 1 ? "model" : "models"} · updated ${ago(list.fetchedAt)}`}
+              {list.hidden ? ` · ${list.hidden} more can't use tools, which ${profile === "chief" ? "your chief" : "a bot"} needs, so they aren't listed` : ""}
+            </p>
+          ) : null}
         </div>
       ) : null}
 
@@ -211,6 +314,14 @@ const when = (iso: string) => whenLabel(iso).replace(/^(Today|Tomorrow|Yesterday
 
 const same = (a: FavoriteModel, b: FavoriteModel) => a.provider === b.provider && a.model === b.model;
 
+/** "just now", "12 min ago", "3 h ago": how old a provider's model list is (epoch seconds). */
+function ago(at: number | null): string {
+  if (!at) return "just now";
+  const minutes = Math.floor((Date.now() / 1000 - at) / 60);
+  if (minutes < 1) return "just now";
+  return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
+}
+
 function Section({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div role="group" aria-label={title} className="border-b border-line last:border-b-0">
@@ -225,6 +336,7 @@ function Section({ title, aside, children }: { title: string; aside?: React.Reac
 
 function ModelRow({
   model,
+  label,
   providerName,
   caps,
   limit,
@@ -235,6 +347,8 @@ function ModelRow({
   onStar,
 }: {
   model: string;
+  /** The provider's own name for it ("Amazon Ergo"), when it gives one. */
+  label?: string;
   providerName?: string;
   caps?: ModelCaps;
   limit?: RateLimit | null;
@@ -255,9 +369,9 @@ function ModelRow({
       <button type="button" onClick={onPick} aria-current={selected ? "true" : undefined} className="press flex min-h-11 min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 text-left hover:bg-fill-1">
         <span className="min-w-0 flex-1">
           <span className={`block truncate text-callout ${selected ? "font-medium text-fg" : "text-fg-2"}`}>{model}</span>
-          {providerName || limited || spent ? (
+          {label || providerName || limited || spent ? (
             <span className="block truncate text-caption text-fg-3">
-              {[providerName, limited ? `rate limited until ${when(limited)}` : "", spent ? `stopped until the limit resets${spent.resetsAt ? ` (${resetsIn(spent.resetsAt)})` : ""}` : ""]
+              {[label, providerName, limited ? `rate limited until ${when(limited)}` : "", spent ? `stopped until the limit resets${spent.resetsAt ? ` (${resetsIn(spent.resetsAt)})` : ""}` : ""]
                 .filter(Boolean)
                 .join(" · ")}
             </span>

@@ -1378,3 +1378,14 @@ patch 0002.
 - Release tools: the SBOM lists Electron and Chromium with hashes, `verify` re-hashes the package, Ctrl+C during a
   release cleans up, Update Chief.cmd works from a folder with an apostrophe in its name. One minimatch advisory (dev
   and build tools only, no compatible fix yet) is passed over until 2026-12-10.
+
+**Pick a provider, then any of its models (2026-12-01).** The model picker (Settings → Models & keys, and every bot's
+card in Fleet) now starts with a Provider dropdown and lists that provider's models: favourites, Hermes's own picks
+("Suggested"), then **All models**, everything else the provider offers. For OpenRouter that's its whole public catalog
+of models that can use tools (410 today, newest first, with names like "Amazon Ergo" to search by), where Hermes lists
+a hand-picked 65 and a model released since (Amazon's `amazon/ergo-1.0`) never showed. A **Refresh** button asks the
+provider again; otherwise the list is kept an hour. The footer says how many models there are, when the list was
+fetched and how many were left out for not using tools. Onboarding's model list takes the whole list too, Hermes's
+picks first. Bridge: `providers.all_models` / `offers`, route `GET /fleet/models/all?provider=…[&refresh=1]`; pinning
+a bot or its helpers accepts any model on the provider's whole list. Checked on the 0.23.1 payload (contract) and in
+the browser on a throwaway home (chief pinned to `amazon/ergo-1.0`, Hermes accepted it).
