@@ -1389,3 +1389,11 @@ fetched and how many were left out for not using tools. Onboarding's model list 
 picks first. Bridge: `providers.all_models` / `offers`, route `GET /fleet/models/all?provider=…[&refresh=1]`; pinning
 a bot or its helpers accepts any model on the provider's whole list. Checked on the 0.23.1 payload (contract) and in
 the browser on a throwaway home (chief pinned to `amazon/ergo-1.0`, Hermes accepted it).
+
+**Dependency advisories cleared (2026-12-01).** Next.js 16.4.6 for its seven moderate advisories (0.1.50 shipped on
+it), then the dev and build tools: `typescript-eslint` 8.74 (its parser now takes `minimatch` 11), fresh lock entries
+for `cross-spawn` 7.1.2 (critical: command injection when spawning batch files on Windows) and `ws` 8.23.1 (high), and
+in `apps/desktop` two `overrides` for what electron-builder 26 still pins: `tar` 8 (high; app-builder-lib and node-gyp
+call only `extract` and `create`, which 8 keeps) and `minimatch` 9/10 to 11 (the range-keyed override leaves the old
+3.x and 5.x copies alone, whose API differs). The minimatch exception in both `osv-scanner.toml` files is gone. `npm
+audit` 0 in both apps; the OSV check (npm and PyPI pins, 1111 packages) 0.
