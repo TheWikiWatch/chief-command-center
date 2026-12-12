@@ -13,7 +13,7 @@ export type NotifierDeps = {
 };
 
 type Message = { id?: number; role?: string; content?: unknown; text?: unknown; replay?: boolean };
-type Transcript = { messages?: Message[]; approval?: { requestId?: string; command?: string; description?: string } | null };
+type Transcript = { messages?: Message[]; approval?: { requestId?: string } | null };
 
 export function snippet(value: unknown, max = 140): string {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -56,7 +56,7 @@ export class Notifier {
       const last = replies[replies.length - 1];
       if (last) this.deps.notify(this.deps.assistant(), snippet(last.content ?? last.text) || "New reply");
       if (approval && approval !== this.approval) {
-        this.deps.notify(`${this.deps.assistant()} needs your approval`, snippet(data.approval?.description || data.approval?.command) || "Open to review.");
+        this.deps.notify(`${this.deps.assistant()} needs your approval`, "Open the app to review this request.");
       }
     }
     this.after = newest;
