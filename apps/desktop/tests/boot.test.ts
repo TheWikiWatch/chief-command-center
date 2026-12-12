@@ -51,6 +51,34 @@ describe("boot", () => {
     expect(calls).toContain("log:boot.ready");
   });
 
+  it("finishes restore recovery and the engine-change backup before provisioning can migrate a session", async () => {
+    const { d, calls } = deps({ restoreJournalExists: () => true, backupNeeded: () => "Backing up" });
+    expect(await createBoot(d).run()).toBe("ready");
+    const order = calls.filter((c) => !c.startsWith("log:"));
+    expect(order.slice(0, 9)).toEqual(["page", "token", "leftovers", "ports", "recover", "backup", "provision", "saved:k2", "record"]);
+  });
+
+  it("on a backup failure leaves provisioning and engine metadata alone and retries the backup first", async () => {
+    const { d, calls, steps } = deps({ backupNeeded: () => "Backing up" });
+    const save = d.backup;
+    d.backup = async () => ({ ok: false, error: "disk full" });
+    const boot = createBoot(d);
+    expect(await boot.run()).toBe("error");
+    expect(steps.some((s) => s.startsWith("prepare:error:") && s.includes("disk full"))).toBe(true);
+    expect(calls.filter((c) => !c.startsWith("log:"))).toEqual(["page", "token", "leftovers", "ports"]);
+    calls.length = 0;
+    d.backup = save;
+    expect(await boot.run()).toBe("ready");
+    expect(calls.filter((c) => !c.startsWith("log:")).slice(4, 8)).toEqual(["backup", "provision", "saved:k2", "record"]);
+  });
+
+  it("backs up a changed engine even when the provision key still matches", async () => {
+    const { d, calls } = deps({ backupNeeded: () => "Backing up", lastProvisionKey: () => "k2" });
+    expect(await createBoot(d).run()).toBe("ready");
+    expect(calls.filter((c) => !c.startsWith("log:")).slice(4, 6)).toEqual(["backup", "record"]);
+    expect(calls).not.toContain("provision");
+  });
+
   it("skips recovery without a restore journal, and provisioning when nothing changed", async () => {
     const { d, calls } = deps({ lastProvisionKey: () => "k2" });
     await createBoot(d).run();
@@ -64,11 +92,13 @@ describe("boot", () => {
 
   it("never starts on a folder an interrupted restore left partly put back", async () => {
     const half = deps({
+      backupNeeded: () => "Backing up",
       restoreJournalExists: () => true,
       recover: async () => ({ ok: false, action: "rollback-failed", error: "Nothing was deleted; the next start tries again." }),
     });
     expect(await createBoot(half.d).run()).toBe("error");
     expect(half.steps).toContain("prepare:error:Nothing was deleted; the next start tries again.");
+    expect(half.calls).not.toContain("backup");
     expect(half.calls).not.toContain("provision");
     expect(half.calls).toContain("log:boot.prepare.reason:restore recovery: rollback-failed");
   });

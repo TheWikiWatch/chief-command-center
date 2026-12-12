@@ -150,7 +150,8 @@ function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettin
     if (origin !== undefined && origin !== "standard" && origin !== "protected") return "blocked";
     const version = raw.lastVersion;
     const released = (v: unknown) => typeof v === "string" && /^0\.1\.(?:[1-9]|[1-4]\d|50)$/.test(v);
-    const retry = origin === "standard" && raw.bootAttempts?.version === "0.1.53" &&
+    const previous = (v: unknown) => released(v) || (v === "0.1.53" && origin === "standard");
+    const retry = origin === "standard" && raw.bootAttempts?.version === "0.1.54" &&
       Number.isSafeInteger(raw.bootAttempts.count) && raw.bootAttempts.count > 0;
     const matchingKey = (v: string) => typeof raw.provisionKey === "string" &&
       raw.provisionKey.startsWith(v + ":") && /^[0-9a-f]{1,8}$/.test(raw.provisionKey.slice(v.length + 1));
@@ -161,11 +162,14 @@ function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettin
       const history = readFileSync(path.join(appDir, "update-history.json"), "utf8");
       const parsed = JSON.parse(history);
       if (hasDuplicateKeys(history, parsed) || !Array.isArray(parsed?.installs)) return "blocked";
-      const last = parsed.installs.at(-1);
-      from51 = last?.version === "0.1.51" || (last?.version === "0.1.53" && last?.from === "0.1.51");
+      // A later install can move the protected .51 to .53 handoff out of the last record.
+      from51 = parsed.installs.some((entry: unknown) => {
+        const row = entry as { version?: string; from?: string };
+        return row?.version === "0.1.51" || row?.from === "0.1.51";
+      });
     }
-    if (version === "0.1.51" || origin === "protected" || from51) {
-      return origin !== "standard" && (version === "0.1.51" || version === "0.1.53") &&
+    if (origin === "protected" || from51) {
+      return origin === "protected" && (version === "0.1.53" || version === "0.1.54") &&
         raw.adopted && raw.ownLedger === false && raw.healthyVersion === version &&
         raw.dataSchema === 1 && matchingKey(version) ? "protected" : "blocked";
     }
@@ -174,13 +178,13 @@ function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettin
     if (version === undefined || version === "") {
       const adopting = raw.adopted && present("adopt-token.txt") && origin === undefined;
       return (adopting || retry) && !raw.dataSchema && !raw.healthyVersion && !raw.lastHermes &&
-        (!raw.provisionKey || (retry && matchingKey("0.1.53"))) ? "standard" : "blocked";
+        (!raw.provisionKey || (retry && matchingKey("0.1.54"))) ? "standard" : "blocked";
     }
     if (raw.dataSchema !== 1 || !raw.lastHermes || typeof raw.lastHermes !== "string") return "blocked";
-    if (released(version) && raw.healthyVersion === version &&
-        (matchingKey(version) || (retry && matchingKey("0.1.53")))) return "standard";
-    if (version === "0.1.53" && origin === "standard" && matchingKey(version) &&
-        (raw.healthyVersion === version || (retry && (!raw.healthyVersion || released(raw.healthyVersion))))) return "standard";
+    if (typeof version === "string" && previous(version) && raw.healthyVersion === version &&
+        (matchingKey(version) || (retry && matchingKey("0.1.54")))) return "standard";
+    if (version === "0.1.54" && origin === "standard" && matchingKey(version) &&
+        (raw.healthyVersion === version || (retry && (!raw.healthyVersion || previous(raw.healthyVersion))))) return "standard";
     return "blocked";
   } catch {
     return "blocked";
@@ -229,6 +233,27 @@ export class Store {
     this.startup53 = !release53 ? "standard" : this.problem || failed ? "blocked" : setup53(appDir, text, raw);
     raw ??= {};
     this.value = { ...DEFAULTS, ...raw, ports: { ...DEFAULTS.ports, ...(raw.ports || {}) }, webEnv: { ...(raw.webEnv || {}) } };
+  }
+
+  /** A compatible database alone doesn't mean the previous desktop can open this setup. */
+  rollbackBlock(version: string, sameEngine: boolean): string {
+    if (this.startup53 !== "standard") {
+      return "This protected setup needs paired recovery. Restore the signed previous app with its matching bridge manifest and desktop version settings. Keep newer conversations and device data.";
+    }
+    if (version === "0.1.51" || version === "0.1.52") return "This build wasn't released for standard installations.";
+    const s = this.value;
+    // Provisioning can open and migrate the database before recordStart persists its new version.
+    if (!sameEngine) {
+      return "This release uses a different Hermes database version. Keep newer conversations separately and recover it with its matching pre-update backup.";
+    }
+    if (version === "0.1.53") {
+      // .53 refuses newer desktop versions and provisioning keys, even with the same database schema.
+      if (s.lastVersion !== s.healthyVersion || !/^0\.1\.(?:[1-9]|[1-4]\d|50|53)$/.test(s.lastVersion) ||
+          !s.provisionKey.startsWith(s.lastVersion + ":") || (s.lastVersion === version && s.setup53 !== "standard")) {
+        return "0.1.53 cannot open the current desktop settings. Use a compatible release or recover the previous app with its matching pre-update settings.";
+      }
+    }
+    return "";
   }
 
   save(change: Partial<DesktopSettings>): DesktopSettings {

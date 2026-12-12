@@ -1,0 +1,8 @@
+{
+  "name": "@chief/temp-rm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Build-only cleanup adapter for the Windows installer peer of electron-builder",
+  "license": "MIT",
+  "main": "index.cjs"
+}

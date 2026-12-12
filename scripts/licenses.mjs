@@ -171,7 +171,28 @@ function dedupe(list) {
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const npm = npmPackages();
+/** The distribution assembles both npm trees from the same registry-signed components. */
+function toolPackages(root) {
+  if (!existsSync(path.join(root, "tools", "facts.json")) && !existsSync(path.join(root, "chief-npm-tools.json"))) return [];
+  const pins = JSON.parse(readFileSync(path.join(repo, "packaging", "payload", "npm-tools.json"), "utf8"));
+  const receipt = JSON.parse(readFileSync(path.join(root, "chief-npm-tools.json"), "utf8"));
+  const rows = [];
+  for (const tool of ["node", "npm"]) {
+    const entry = receipt.tools[tool].entry;
+    if (!/^(node|npm)-[0-9.]+-win32-x64$/.test(entry)) throw new Error("Unexpected npm tool path");
+    const modules = path.join(root, "tools", entry, "node_modules", "npm", "node_modules");
+    for (const { name, version, license, integrity } of pins) {
+      const dir = path.join(modules, name);
+      const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
+      const text = readLicenseText(dir);
+      if (!text || pkg.name !== name || pkg.version !== version || pkg.license !== license) throw new Error("Incomplete npm tooling notice for " + name);
+      rows.push({ kind: "npm", name, version, license, integrity, text });
+    }
+  }
+  return rows;
+}
+
+const npm = payload ? dedupe([...npmPackages(), ...toolPackages(payload)]) : npmPackages();
 // Hermes itself is installed from its source as 0.0.0: it is listed once, below, at the version it is built from.
 const py = payload ? pythonPackages(payload).filter((p) => p.name.toLowerCase().replace(/_/g, "-") !== "hermes-agent") : [];
 const programs = payload ? tools(payload) : [];

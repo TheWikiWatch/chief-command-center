@@ -3,7 +3,7 @@ Chief Command Center - setup
 
 1. Unzip this folder anywhere (Downloads is fine). Don't run it from inside the zip.
 2. Double-click "Install Chief.cmd".
-   - It shows the certificate's fingerprint and asks for the first 8 characters of the fingerprint you
+   - It shows the certificate's fingerprint and asks for all 40 characters of the fingerprint you
      were sent separately (by message, not in this folder). If they don't match, stop and ask the person
      who sent the folder.
    - If the PC has more than one drive with room, it asks which drive to install on (press Enter for the

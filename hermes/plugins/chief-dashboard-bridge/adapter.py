@@ -97,6 +97,22 @@ class CommandCenterAdapter(BasePlatformAdapter):
             _set_adapter(None)
         logger.info("command_center platform disconnected")
 
+    # The authenticated approval sheet renders the entire command as scrollable text.
+    # A short preview budget would also send long commands into chat and phone alerts.
+    _EA_CMD_BUDGET = 2**31 - 1
+
+    async def _send_exec_approval_prompt(self, prompt: Any) -> SendResult:
+        """Use Hermes's native card lifecycle for our existing transcript approval sheet.
+
+        The base renderer keeps the request deny-only until the full command fits.
+        Resolution still checks the request, session, offered choice and actor in Hermes.
+        Never send the command to the outbox, event stream or notification service.
+        """
+        if not prompt.request_id or not prompt.session_key or self.session_key_for_chat(prompt.chat_id) != prompt.session_key:
+            return SendResult(success=False, error="Approval is not attached to this chat")
+        changes.bump("approval")
+        return SendResult(success=True, message_id=f"approval-{prompt.request_id}")
+
     # The reply as it's written. With `streaming.enabled` on, Hermes's stream consumer asks whether this chat takes
     # draft frames and then calls send_draft with the text so far (gateway/stream_consumer_transport.py); the final
     # reply still arrives through send(). The draft stays until the turn ends (the bridge clears it then): clearing

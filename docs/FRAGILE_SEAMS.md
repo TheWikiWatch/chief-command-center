@@ -2,6 +2,9 @@
 
 | Seam | Failure mode we hit | Covered by |
 |------|---------------------|------------|
+| One-time approval | Plain text prompts leave native approval buttons deny-only | `test_adapter_media.py`, `run_chat_controls_contract.py` |
+| Earlier engine recovery | Provisioning can open a database before startup records the new version | `boot.test.ts`, `upgrade54.test.ts` |
+| Bundled npm | A nested negative glob can silently omit expected files | `packaging/payload/test_npm_tools.py` |
 | Thinking vs tools+text | Assistant bubble with tools[] never cleared wait | `chat-tone.test.ts`, `thinking-chrome.test.ts` |
 | Idle orphan Thinking | Status? unanswered after APPCRASH still showed Thinking | `chat-tone.test.ts`, `thinking-chrome.test.ts` |
 | First-send race | busy cleared before generating; no optimistic timestamp | `thinking-chrome.test.ts` |

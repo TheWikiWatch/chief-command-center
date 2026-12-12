@@ -400,11 +400,22 @@ describe("Notifier", () => {
     expect(bridge.calls[1]).toContain("after=5&wait=25");
     expect(shown).toEqual([["Chief", "Here is the plan. Step one."]]);
     await n.step();
-    expect(shown[1]).toEqual(["Chief needs your approval", "Run the backup script"]);
+    expect(shown[1]).toEqual(["Chief needs your approval", "Open the app to review this request."]);
     hidden = false;
     await n.step();
     expect(shown).toHaveLength(2); // the window is in front: no notification
     expect(bridge.calls[3]).toContain("after=7");
+  });
+
+  it("keeps approval commands and descriptions off Windows notifications, including the lock screen", async () => {
+    const request = { requestId: "r1", command: "private command", reason: "private reason" };
+    const bridge = fakeBridge([{}, { approval: request }, { approval: request },
+      { approval: { ...request, requestId: "r2", description: "private description" } }]);
+    const notify = vi.fn();
+    const n = new Notifier({ port: () => 7790, token: "t", assistant: () => "Chief", shouldNotify: () => true, notify, fetchImpl: bridge.fetchImpl });
+    for (let i = 0; i < 4; i++) await n.step();
+    const safe = ["Chief needs your approval", "Open the app to review this request."];
+    expect(notify.mock.calls).toEqual([safe, safe]);
   });
 
   it("an empty conversation waits for its first message (no request loop) and announces it", async () => {

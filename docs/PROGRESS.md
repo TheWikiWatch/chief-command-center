@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-12 · 0.1.54
+
+The dashboard now uses native approval cards with the existing exact-command sheet. An engine change backs up the prior installation before provisioning can open its session database. Recovery across engines requires the previous data copy. The renderer and Windows packaging tools use patched dependencies. See [the tool distribution notes](../packaging/payload/npm-tools.md) for the npm file selection check and reproducible build.
+
 ## 2026-09-30
 
 **Phase 0: feasibility.**

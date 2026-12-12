@@ -28,8 +28,10 @@ import hashlib
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+TOOLING_TREE = "4a5598813f06422a6592082edd1ad9004fbbde6523294c91856b3eb9f479a984"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 STAMP = Path("hermes-agent") / "install-stamp.json"
@@ -68,16 +70,21 @@ def tree_digest(payload: Path) -> str:
 
 def listing(payload: Path) -> dict[str, tuple[int, str]]:
     """Every file the digest covers, sorted: {relative path: (size, SHA-256)}."""
-    stamp = (payload / STAMP).resolve()
     files = []
     for path in payload.rglob("*"):
         rel = path.relative_to(payload)
         if any(part in _SKIP_DIRS or part.startswith(".build-") for part in rel.parts[:-1]):
             continue
-        if not path.is_file() or path.suffix in _SKIP_SUFFIXES or path.name in _SKIP_FILES or path.resolve() == stamp:
+        if not path.is_file() or path.suffix in _SKIP_SUFFIXES or path.name in _SKIP_FILES or rel == STAMP:
             continue
         files.append(rel)
-    return {rel.as_posix(): ((payload / rel).stat().st_size, sha256_file(payload / rel)) for rel in sorted(files, key=lambda p: p.as_posix())}
+
+    def fingerprint(rel: Path) -> tuple[str, tuple[int, str]]:
+        return rel.as_posix(), ((payload / rel).stat().st_size, sha256_file(payload / rel))
+
+    # map preserves sort order. Bound read parallelism for Windows payloads with many small files.
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return dict(pool.map(fingerprint, sorted(files, key=lambda p: p.as_posix())))
 
 
 def listing_file(payload: Path) -> Path:
@@ -193,6 +200,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(recorded) if args.json else f"OK provenance recorded (tree {recorded['tree'][:12]})")
         return 0
     problems = check(args.payload)
+    if not problems:
+        stamp = json.loads((args.payload / STAMP).read_bytes())
+        if stamp["provenance"]["tree"] != TOOLING_TREE:
+            problems.append("expected the reviewed Windows tooling build (packaging/payload/npm-tools.md)")
+        receipt = args.payload / "chief-npm-tools.json"
+        if not receipt.is_file() or stamp.get("npmTools") != {"receipt": receipt.name, "sha256": sha256_file(receipt)}:
+            problems.append("missing or mismatched distribution tooling receipt")
     if problems:
         print("\n".join(f"payload provenance: {p}" for p in problems), file=sys.stderr)
         return 1
