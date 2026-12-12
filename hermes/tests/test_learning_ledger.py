@@ -1,5 +1,6 @@
 """Tests for the bundled learning ledger (Fleet Health) against a throwaway Hermes tree (never the real one)."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -476,41 +477,59 @@ class LedgerTests(unittest.TestCase):
         skill = next(s for s in L.report()["skills"] if s["scope"] == "shared")
         self.assertEqual(skill["episodes"][0]["judgedOn"], ["chief"])
 
-    def test_decisions_mark_proposals_and_approved_ones_applied(self):
+    def test_bound_decisions_track_edits_without_claiming_adoption(self):
         L = self.ledger
         L.snapshot()
         out = Path(os.environ["CHIEF_LEARNING_DIR"])
-        (out / "proposals.json").write_text(
-            json.dumps(
-                {
-                    "items": [
-                        {"id": "20260901-1", "kind": "skill", "target": "review", "change": "split it"},
-                        {"id": "20260901-2", "kind": "skill", "target": "cron jobs", "change": "retire three"},
-                        {"id": "20260901-3", "kind": "skill", "target": "other", "change": "later"},
-                    ]
-                }
-            ),
-            encoding="utf-8",
-        )
+        proposals = [
+            {"id": "20260901-1", "kind": "skill", "scope": "ada", "target": "devops/review", "change": "split it", "why": "café"},
+            {"id": "20260901-2", "kind": "skill", "target": "cron jobs", "change": "retire three"},
+            {"id": "20260901-3", "kind": "skill", "target": "other", "change": "later"},
+            {"id": "20260901-4", "kind": "skill", "scope": "ada", "target": "review", "change": "revise it"},
+        ]
+        proposal_path = out / "proposals.json"
+        decision_path = out / "decisions.json"
+        proposal_path.write_text(json.dumps({"items": proposals}), encoding="utf-8")
         decided_at = time.time() - 60
-        (out / "decisions.json").write_text(
-            json.dumps(
-                {
-                    "items": {
-                        "20260901-1": {"decision": "approve", "at": decided_at},
-                        "20260901-2": {"decision": "dismiss", "at": decided_at},
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
+        decisions = {
+            "20260901-1": {"decision": "approve", "at": decided_at},
+            "20260901-2": {"decision": "dismiss", "at": decided_at},
+            "20260901-4": {"decision": "approve", "at": decided_at},
+        }
+        decision_path.write_text(json.dumps({"items": decisions}), encoding="utf-8")
+        legacy = {p["id"]: p for p in L.report()["proposals"]}
+        for key in decisions:
+            self.assertTrue(legacy[key]["decisionConflict"])
+            self.assertEqual(legacy[key]["status"], "open")
+
+        # Match the UTF-8 JSON array hashed by the TypeScript Fleet writer.
+        for p in proposals:
+            if p["id"] in decisions:
+                fields = [p.get(key, "") for key in ("id", "kind", "target", "change", "scope", "why")]
+                body = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+                decisions[p["id"]]["proposalHash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        decision_path.write_text(json.dumps({"items": decisions}), encoding="utf-8")
         self.skill.write_text("v1\nsplit\n", encoding="utf-8")
         L.snapshot()
         report = L.report()
-        status = {p["id"]: p["status"] for p in report["proposals"]}
-        self.assertEqual(status, {"20260901-1": "applied", "20260901-2": "dismissed", "20260901-3": "open"})
+        items = {p["id"]: p for p in report["proposals"]}
+        edited = items["20260901-1"]
+        self.assertEqual(edited["status"], "sent to the chief")
+        self.assertEqual(edited["editVersion"], report["changes"][0]["id"])
+        self.assertGreater(edited["editObservedAt"], decided_at)
+        self.assertNotIn("appliedAt", edited)
+        self.assertEqual(items["20260901-2"]["status"], "dismissed")
+        self.assertEqual(items["20260901-3"]["status"], "open")
+        self.assertNotIn("editVersion", items["20260901-4"], "basename alone must not match")
         stale = [f for f in report["flags"] if f["kind"] == "proposal"]
-        self.assertEqual([f["proposal"] for f in stale], ["20260901-3"])  # only the undecided one waits
+        self.assertEqual([f["proposal"] for f in stale], ["20260901-3"])
+
+        proposals[0]["why"] = "a different justification"
+        proposal_path.write_text(json.dumps({"items": proposals}), encoding="utf-8")
+        changed = next(p for p in L.report()["proposals"] if p["id"] == "20260901-1")
+        self.assertTrue(changed["decisionConflict"])
+        self.assertEqual(changed["status"], "open")
+        self.assertNotIn("editVersion", changed)
 
     def test_diff_from_shows_the_net_change_of_several_edits(self):
         import contextlib

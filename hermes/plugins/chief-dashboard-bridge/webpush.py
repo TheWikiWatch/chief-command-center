@@ -15,7 +15,7 @@ import json
 import os
 import struct
 import time
-from typing import Any
+from typing import Any, TypedDict
 from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -90,6 +90,10 @@ def vapid_authorization(endpoint: str, private_key: ec.EllipticCurvePrivateKey, 
     return f"vapid t={header}.{claims}.{signature}, k={public}"
 
 
+class _PostOptions(TypedDict, total=False):
+    allow_redirects: bool
+
+
 def send(
     subscription: dict[str, Any],
     payload: bytes,
@@ -106,12 +110,14 @@ def send(
 
     endpoint = str(subscription.get("endpoint") or "")
     keys = subscription.get("keys") or {}
-    if not endpoint.startswith("https://"):
+    from .vapid import valid_subscription
+
+    if not valid_subscription(subscription):
         return "error", "subscription endpoint is not https"
     try:
         body = encrypt(payload, str(keys.get("p256dh") or ""), str(keys.get("auth") or ""))
-    except ValueError as exc:
-        return "error", str(exc)
+    except ValueError:
+        return "error", "Could not encrypt notification."
     request_headers = {
         "TTL": str(max(0, int(ttl))),
         "Content-Encoding": "aes128gcm",
@@ -120,11 +126,12 @@ def send(
         **(headers or {}),
     }
     try:
-        response = (session or requests).post(endpoint, data=body, headers=request_headers, timeout=timeout)
-    except Exception as exc:  # network errors: the caller logs, the subscription stays
-        return "error", f"{type(exc).__name__}: {exc}"[:200]
+        options: _PostOptions = {"allow_redirects": False} if session is None or isinstance(session, requests.Session) else {}
+        response = (session or requests).post(endpoint, data=body, headers=request_headers, timeout=timeout, **options)
+    except Exception:  # network errors: the caller logs, the subscription stays
+        return "error", "Alert transport unavailable."
     if response.status_code in (200, 201, 202):
         return "sent", ""
     if response.status_code in (404, 410):
         return "gone", str(response.status_code)
-    return "error", f"push service answered {response.status_code}: {response.text[:120]}"
+    return "error", "Alert service declined the notification."

@@ -216,6 +216,7 @@ function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, tra
   function openTask(board: Board, card: TaskCard) {
     setLaunch({
       kind: "task",
+      board_file: board.board_file,
       board_name: board.board_name,
       ui_label: board.ui_label,
       color: board.color,
@@ -274,7 +275,7 @@ function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, tra
   );
 
   return (
-    <div className="@container relative flex h-full min-h-0 flex-col bg-pane">
+    <div className="today-workspace @container relative flex h-full min-h-0 flex-col bg-pane">
       <header className="app-drag titlebar-clear-phone flex items-center gap-2 border-b border-line px-4 py-2">
         {hideTabs ? (
           <>
@@ -307,12 +308,13 @@ function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, tra
             <>
               <StatTiles open={meta?.open_total} overdue={meta?.overdue_total} waiting={meta ? waitingTotal : undefined} animate={morning} />
 
-              <label className="mb-4 mt-4 flex min-h-11 items-center gap-2.5 rounded-full border border-line-2 bg-card px-4 text-body text-fg-3 focus-within:border-[rgb(var(--c-ink)/0.26)]">
+              <label className="task-search mb-4 mt-4 flex min-h-11 items-center gap-2.5 rounded-full border border-line-2 bg-card px-4 text-body text-fg-3 focus-within:border-[rgb(var(--c-ink)/0.26)]">
                 <SearchIcon size={17} />
                 <input
                   id="ops-search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
+                  aria-label="Find a task"
                   placeholder="Find a task"
                   className="min-w-0 flex-1 bg-transparent text-fg outline-hidden placeholder:text-fg-3"
                 />
@@ -347,7 +349,7 @@ function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, tra
               ) : (
                 <div className="@4xl:grid @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:gap-8 @6xl:grid-cols-[minmax(0,1fr)_21rem]">
                   <div className="min-w-0">
-                    <div className="mb-2 mt-1 flex items-center justify-between gap-3">
+                    <div className="task-heading mb-2 mt-1 flex flex-wrap items-center justify-between gap-3">
                       <h2 className="text-headline text-fg">{q ? "Matches" : attention ? "Needs attention" : "Do first"}</h2>
                       {q ? null : (
                         <ViewSwitch

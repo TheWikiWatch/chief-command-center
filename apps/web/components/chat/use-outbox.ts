@@ -153,18 +153,22 @@ export function useOutbox({
     clearTimeout(retryTimer.current);
     void (async () => {
       let wait = 0;
-      // A held upload waits for the owner's Retry or Cancel, and keeps the order: nothing after it goes first.
-      let held = false;
+      // FIFO belongs to one conversation. A held upload must not freeze unrelated threads.
+      const held = new Set<string>();
+      const defer = (delay: number) => { wait = wait ? Math.min(wait, delay) : delay; };
       for (const item of [...queue.current]) {
         if (!alive.current) break;
         if (!queue.current.some((q) => q.id === item.id)) continue; // cancelled meanwhile
+        const lane = queuedThread(item);
+        if (held.has(lane)) continue;
         if (item.held) {
-          held = true;
-          break;
+          held.add(lane);
+          continue;
         }
         if (item.nextAt && item.nextAt > Date.now()) {
-          wait = item.nextAt - Date.now(); // keep the order: nothing after it goes first
-          break;
+          defer(Math.max(1, item.nextAt - Date.now()));
+          held.add(lane);
+          continue;
         }
         const drop = (reason: string) => {
           commit(queue.current.filter((q) => q.id !== item.id));
@@ -185,6 +189,11 @@ export function useOutbox({
           }
           // To the thread it was written in, whichever thread is open now.
           const res = await sendToChief(item.text, attachments, item.id, queuedThread(item));
+          if (res.uncertain) {
+            held.add(lane);
+            commit(queue.current.map(q => q.id === item.id ? { ...q, held: true, lastError: "Delivery unconfirmed. Check this chat before retrying.", nextAt: undefined } : q));
+            continue;
+          }
           if (!res.ok) throw gone(res.error || `${assistantName()} did not accept the message.`);
           commit(queue.current.filter((q) => q.id !== item.id));
           const urls = takePreviews(item, false);
@@ -195,19 +204,20 @@ export function useOutbox({
             const reason = error instanceof Error ? error.message : `${assistantName()} is unreachable`;
             // Sending the same files again after two timeouts would most likely time out again, every 15 s for a day.
             const timeouts = (item.timeouts || 0) + (item.files.length && timedOut(error) ? 1 : 0);
-            held = timeouts >= HOLD_AFTER_TIMEOUTS;
-            commit(queue.current.map((q) => (q.id === item.id ? { ...q, attempts: q.attempts + 1, lastError: reason, timeouts, held, nextAt: held ? undefined : Date.now() + RETRY_MS } : q)));
-            if (!held) wait = RETRY_MS;
-            break;
+            held.add(lane);
+            const paused = timeouts >= HOLD_AFTER_TIMEOUTS;
+            commit(queue.current.map((q) => (q.id === item.id ? { ...q, attempts: q.attempts + 1, lastError: reason, timeouts, held: paused, nextAt: paused ? undefined : Date.now() + RETRY_MS } : q)));
+            if (!paused) defer(RETRY_MS);
+            continue;
           }
           drop(error instanceof Error ? error.message : `${assistantName()} did not accept the message.`);
         }
       }
       flushing.current = false;
-      if (!alive.current || held) return;
+      if (!alive.current) return;
       // Try again later after a network failure; at once if more were queued while this ran.
       if (wait) retryTimer.current = setTimeout(() => setRetryTick((n) => n + 1), wait);
-      else if (queue.current.length) setRetryTick((n) => n + 1);
+      else if (queue.current.some(q => !held.has(queuedThread(q)))) setRetryTick((n) => n + 1);
     })();
   }, [ready, queued.length, retryTick, commit, takePreviews]);
 
@@ -235,13 +245,13 @@ export function useOutbox({
     [queued, previews, thread],
   );
 
-  /** Try every waiting message now instead of after the retry pause ("Retry now" under a failed send, Retry under a
+  /** Try this thread’s waiting messages now instead of after the retry pause ("Retry now" under a failed send, Retry under a
    * held upload, which then gets two more tries). */
   const retryNow = useCallback(() => {
-    commit(queue.current.map((q) => ({ ...q, nextAt: undefined, held: false, timeouts: 0 })));
+    commit(queue.current.map((q) => queuedThread(q) === thread ? { ...q, nextAt: undefined, held: false, timeouts: 0 } : q));
     clearTimeout(retryTimer.current);
     setRetryTick((n) => n + 1);
-  }, [commit]);
+  }, [commit, thread]);
 
   return { queued, bubbles, enqueue, cancel, retryNow };
 }

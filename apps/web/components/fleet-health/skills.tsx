@@ -170,7 +170,7 @@ export function ChangeRow({ change: c, title, compact = false, onReverted }: { c
     }
     setBusy(true);
     try {
-      const res = await revertSkillChange(c.id, newer);
+      const res = await revertSkillChange(c.id, newer, c.sha);
       if (!res.ok) throw new Error(res.error || "Revert failed");
       showToast({ title: "Change reverted", body: res.message || `${title} is back to its earlier version`, tone: "ok", icon: "check" });
       onReverted();
@@ -207,7 +207,8 @@ export function ChangeRow({ change: c, title, compact = false, onReverted }: { c
                 {c.source}
               </p>
               <LazyDiff id={c.id} />
-              {c.canRevert ? (
+              {c.canRevert && !c.sha ? <p className="mt-2 text-caption text-warn">Refresh with a revision-aware ledger before reverting this change.</p> : null}
+              {c.canRevert && c.sha ? (
                 <div className="mt-3 flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
                   {newer ? (
                     <p className={`min-w-0 flex-1 text-caption ${armed ? "text-warn" : "text-fg-3"}`} role={armed ? "alert" : undefined}>

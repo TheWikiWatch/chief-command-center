@@ -20,6 +20,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from . import identity
@@ -43,13 +44,17 @@ def _path() -> Path:
     return chief_home() / FILE
 
 
-def _load() -> dict[str, Any]:
+def _load(*, for_write: bool = False) -> dict[str, Any]:
     try:
         value = json.loads(_path().read_text(encoding="utf-8"))
-        if isinstance(value, dict) and isinstance(value.get("threads"), list):
+        if isinstance(value, dict) and isinstance(value.get("threads"), list) and all(isinstance(t, dict) for t in value["threads"]):
             return value
+    except FileNotFoundError:
+        return {"threads": []}
     except (OSError, ValueError):
         pass
+    if for_write:
+        raise ThreadError("Saved chats are unavailable. Nothing was changed.")
     return {"threads": []}
 
 
@@ -71,7 +76,21 @@ def chat_id(thread: str) -> str:
 
 
 def session_key(thread: str) -> str:
-    return f"agent:main:command_center:dm:{chat_id(thread)}"
+    from . import data
+
+    chat = chat_id(thread)
+    keys = data.command_center_keys(chat)
+    try:
+        from .adapter import get_adapter
+    except ImportError:
+        return keys[0]
+    derive: Callable[[str], str] | None = getattr(get_adapter(), "session_key_for_chat", None)
+    if callable(derive):
+        key = derive(chat)
+        if key not in keys:
+            raise ThreadError("That conversation is unavailable.")
+        return key
+    return keys[0]
 
 
 def thread_of(chat: str) -> str:
@@ -95,13 +114,16 @@ def _sessions(key: str) -> list[dict[str, Any]]:
     if not db.is_file():
         return []
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
+            from .data import _message_session_id
+
+            current = _message_session_id(conn, key)
             rows = conn.execute(
                 "SELECT id, title, started_at, ended_at, last_activity_at, message_count FROM sessions "
-                "WHERE session_key = ? ORDER BY COALESCE(last_activity_at, started_at) DESC",
-                (key,),
+                "WHERE session_key = ? ORDER BY id = ? DESC, COALESCE(last_activity_at, started_at) DESC",
+                (key, current),
             ).fetchall()
         finally:
             conn.close()
@@ -147,6 +169,10 @@ def describe(thread: str, entry: dict[str, Any] | None = None, *, busy=None, que
     }
 
 
+def saved_threads() -> list[str]:
+    return [str(t["id"]) for t in _load()["threads"] if isinstance(t, dict) and _ID.fullmatch(str(t.get("id") or ""))]
+
+
 def any_working(busy) -> bool:
     """Whether any thread other than the main one is working, from the in-memory busy check alone (no database
     read: /snapshot asks every few seconds)."""
@@ -179,7 +205,7 @@ def _clean_title(title: str) -> str:
 def create(title: str = "") -> dict[str, Any]:
     title = _clean_title(title)
     with _lock:
-        state = _load()
+        state = _load(for_write=True)
         thread = f"t-{secrets.token_hex(4)}"
         state["threads"].append({"id": thread, "title": title, "created": time.time(), "archived": False})
         _save(state)
@@ -191,7 +217,7 @@ def _update(thread: str, **changes: Any) -> dict[str, Any]:
     if not valid(thread):
         raise ThreadError("Unknown thread.")
     with _lock:
-        state = _load()
+        state = _load(for_write=True)
         entry = next((t for t in state["threads"] if t.get("id") == thread), None)
         if entry is None:
             if thread != MAIN:

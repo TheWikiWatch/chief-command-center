@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -16,12 +17,13 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from urllib.parse import parse_qs, urlparse
 
 from . import changes
 from . import chat_state
 from . import data
+from . import delivery
 from . import routes
 from . import identity
 from . import learning
@@ -44,7 +46,7 @@ InjectFn = Callable[[str, str], bool]
 _BOUND_MARK = "CHIEF_DASHBOARD_BRIDGE_BOUND"
 # How long a composer send id is remembered, so a retry after a timeout is not a second message.
 # The dashboard's outbox (lib/outbox.ts) retries queued sends for up to 24 hours with the same id.
-_SEND_ID_TTL = 24 * 60 * 60
+_SEND_ID_TTL = delivery._TTL
 # /transcript?wait=N holds the request until something changes, at most this long. It wakes on the change
 # signal (changes.py) and otherwise re-checks every _LONGPOLL_STEP seconds, in case a change has no signal.
 _LONGPOLL_MAX = 25
@@ -99,9 +101,17 @@ def _live_command_center_adapter() -> Any:
     except Exception:
         pass
     for ad in found:
-        if _loop_running(ad):
+        if _loop_running(ad) and _owned_adapter(ad):
             return ad
-    return found[0] if found else None
+    return None
+
+
+def _owned_adapter(adapter):
+    return (
+        getattr(adapter, "_owner_profile", None) in (None, "", "chief")
+        and getattr(adapter, "chat_id", identity.owner_id()) == identity.owner_id()
+        and (not hasattr(adapter, "_loop") or _loop_running(adapter))
+    )
 
 
 # Legacy paths from before the app had its own chat platform (a Discord DM session, an older shared adapter
@@ -144,29 +154,24 @@ def _queue_inbound(adapter: Any, text: str, media: list | None = None, message_t
     """Return once the turn is queued. Do not wait for the model. `chat_id` is the thread's chat (default main)."""
     media = media or []
     queue = getattr(adapter, "queue_user_text", None)
+    if not _owned_adapter(adapter):
+        return False
     if callable(queue):
+        kwargs = {"chat_id": chat_id} if chat_id else {}
+        signature = inspect.signature(queue)
         try:
-            return bool(queue(text, media, message_type, chat_id=chat_id or None)) if chat_id else bool(queue(text, media, message_type))
+            signature.bind(text, media, message_type, **kwargs)
         except TypeError:
             if media or chat_id:
                 return False
+            signature.bind(text)
             return bool(queue(text))
-    if not _loop_running(adapter):
-        return False
+        # A TypeError inside the adapter is an ambiguous dispatch, not an API mismatch.
+        return bool(queue(text, media, message_type, **kwargs))
     submit = getattr(adapter, "submit_user_text", None)
-    if not callable(submit):
+    if media or chat_id or not callable(submit) or not _loop_running(adapter):
         return False
-    if media:
-        return False
-
-    def _call() -> None:
-        try:
-            submit(text)
-        except Exception:
-            logger.exception("command_center inbound failed")
-
-    threading.Thread(target=_call, name="cc-inbound", daemon=True).start()
-    return True
+    return bool(submit(text))
 
 
 class ExclusiveHTTPServer(ThreadingHTTPServer):
@@ -194,8 +199,6 @@ class BridgeServer:
         self._httpd: ThreadingHTTPServer | None = None
         self._subscribers: list[Callable[[dict], None]] = []
         self._sub_lock = threading.Lock()
-        self._send_lock = threading.Lock()
-        self._sent_ids: dict[str, float] = {}
         self._pushed_approvals: dict[str, float] = {}
         self._binding_cache: tuple[bool, float, dict] | None = None
         self._flags_mtime = 0.0
@@ -207,6 +210,9 @@ class BridgeServer:
         self.discord_adapter = adapter
 
     def set_command_center_adapter(self, adapter) -> None:
+        if adapter is not None and not _owned_adapter(adapter):
+            return
+        self._binding_cache = None
         self.command_center_adapter = adapter
         try:
             from . import adapter as cc_mod
@@ -220,8 +226,12 @@ class BridgeServer:
     def _adopt_command_center(self) -> None:
         """Reattach after a platform re-register drops the handler's adapter."""
         live = _live_command_center_adapter()
-        if live is not None:
+        if live is not None and live is not self.command_center_adapter:
+            self._binding_cache = None
             self.command_center_adapter = live
+        elif self.command_center_adapter is not None and not _owned_adapter(self.command_center_adapter):
+            self._binding_cache = None
+            self.command_center_adapter = None
 
     def binding(self) -> dict[str, Any]:
         self._adopt_command_center()
@@ -230,7 +240,9 @@ class BridgeServer:
         cached = self._binding_cache
         if cached and cached[0] == ready and now - cached[1] < _BINDING_TTL:
             return dict(cached[2])
-        bind = data.resolve_session_key(self.session_key_override, command_center_ready=ready)
+        derive: Callable[[], str] | None = getattr(self.command_center_adapter, "session_key_for_home", None)
+        home_key = derive() if callable(derive) else None
+        bind = data.resolve_session_key(self.session_key_override, command_center_ready=ready, home_key=home_key)
         self._binding_cache = (ready, now, bind)
         return dict(bind)
 
@@ -243,8 +255,16 @@ class BridgeServer:
         if not threads.valid(thread) or not threads.exists(thread):
             raise threads.ThreadError("Unknown thread.")
         bind = dict(bind)
-        bind["sessionKey"] = threads.session_key(thread)
-        return bind, threads.chat_id(thread)
+        home_key = bind.get("sessionKey") or ""
+        if home_key not in data.command_center_keys(identity.owner_id()):
+            raise threads.ThreadError("This thread needs the Command Center adapter.")
+        chat = threads.chat_id(thread)
+        key = f"{home_key}.{thread}"
+        derive = getattr(self.command_center_adapter, "session_key_for_chat", None)
+        if callable(derive) and derive(chat) != key:
+            raise threads.ThreadError("That conversation is unavailable.")
+        bind["sessionKey"] = key
+        return bind, chat
 
     def live_transcript(
         self,
@@ -261,6 +281,8 @@ class BridgeServer:
         background: str | None = None,
         draft: str | None = None,
         choice: str | None = None,
+        durable: int = 0,
+        conversation: str = "",
     ) -> dict[str, Any]:
         """The transcript with the chief's state: generating, the pending approval, its open question
         (`clarify`), a choice Hermes offers as buttons (`choice`), notices that aren't replies, the current step
@@ -275,21 +297,25 @@ class BridgeServer:
         if session:
             if session not in {p["id"] for p in threads.previous_sessions(thread)}:
                 raise threads.ThreadError("That conversation isn't part of this thread.")
-            payload = data.transcript(session, limit=400)
+            payload = data.transcript(
+                session, limit=400, before_id=before, after_id=after if not before else 0, durable_id=durable, conversation=conversation, archive_for=sk
+            )
             payload.update({"thread": thread, "session": session, "longpoll": False})
             return payload
         if before:
-            payload = data.transcript(sk, before_id=before, limit=60)
+            payload = data.transcript(sk, before_id=before, limit=60, durable_id=durable, conversation=conversation)
         else:
             deadline = time.monotonic() + max(0.0, min(float(wait or 0), _LONGPOLL_MAX))
             seen = changes.version()
+            previous_head = None
             # `after` 0 is a conversation with no rows yet (a fresh install): hold until the first one.
             while time.monotonic() < deadline:
                 pending = data.pending_approval(sk)
                 # A row after the caller's, or none as new as the one it has: Hermes took rows back (`/undo`).
-                head = data.head_id(sk)
-                if head > after or 0 < head < after:
+                raw_head, head = data.poll_head(sk, with_cursor=previous_head is None)
+                if head != after if previous_head is None else previous_head != raw_head:
                     break
+                previous_head = raw_head
                 if gen in ("0", "1") and ("1" if self.generating(sk) else "0") != gen:
                     break
                 if ((pending or {}).get("requestId") or "") != approval:
@@ -309,7 +335,7 @@ class BridgeServer:
                     bind = self.binding()
                     if (bind.get("sessionKey") or "") != sk:
                         break
-            payload = data.transcript(sk, after_id=after)
+            payload = data.transcript(sk, after_id=after, durable_id=durable, conversation=conversation)
         payload["bind"] = bind
         payload["generating"] = self.generating(sk)
         payload["approval"] = data.pending_approval(sk)
@@ -325,7 +351,7 @@ class BridgeServer:
         payload["draftSig"] = chat_state.draft_signature(draft_chat) if payload["generating"] else ""
         payload["background"] = chat_state.background(sk)
         payload["backgroundSig"] = chat_state.background_signature(payload["background"])
-        if not before:
+        if not before or payload.get("reset"):
             since = notice_since
             if not since:
                 stamps = [float(m.get("timestamp") or 0) for m in payload.get("messages") or []]
@@ -334,16 +360,14 @@ class BridgeServer:
             payload["noticeHead"] = chat_state.notice_head()
             if not after or payload.get("reset"):
                 payload["previous"] = threads.previous_sessions(thread)
-                # Whether Load earlier has anything to show (a new thread has nothing before its first rows).
-                ids = [int(m["id"]) for m in payload.get("messages") or [] if 0 < int(m.get("id") or 0) < 10**12]
-                if ids:
-                    payload["more"] = data.has_rows_before(sk, min(ids))
         payload["thread"] = thread or threads.MAIN
         payload["longpoll"] = True
         return payload
 
     def answer_question(self, clarify_id: str, answer: Any, thread: str = threads.MAIN) -> dict[str, Any]:
         bind, _chat = self.thread_bind(thread)
+        if not bind.get("bound"):
+            return {"ok": False, "error": "The conversation is not attached."}
         return chat_state.resolve_clarify(bind.get("sessionKey") or "", clarify_id, answer)
 
     def choose(self, choice_id: str, value: str, thread: str = threads.MAIN) -> dict[str, Any]:
@@ -368,8 +392,6 @@ class BridgeServer:
             return {"ok": False, "error": "Command Center is not attached. Relaunch Chief Command Center."}
         if self.generating(sk):
             return {"ok": False, "code": "busy", "error": f"{identity.assistant_name()} is working in this thread. Stop it first, or wait."}
-        if not _queue_inbound(cc, "/new", chat_id=chat):
-            return {"ok": False, "error": "Command Center is not ready."}
         try:
             from tools import slash_confirm
         except Exception:
@@ -377,11 +399,31 @@ class BridgeServer:
         # With the confirmation off, Hermes runs /new at once and nothing is asked: no waiting for it.
         if slash_confirm is not None and not _slash_confirm_on():
             slash_confirm = None
+        if slash_confirm and callable(getattr(slash_confirm, "resolve", None)) and slash_confirm.get_pending(sk):
+            return {"ok": False, "error": "Answer the existing confirmation first."}
+        if not _queue_inbound(cc, "/new", chat_id=chat):
+            return {"ok": False, "error": "Command Center is not ready."}
         end = time.monotonic() + 8.0
-        while slash_confirm is not None and time.monotonic() < end:
-            if slash_confirm.get_pending(sk):
-                _queue_inbound(cc, "/approve", chat_id=chat)
+        while slash_confirm is not None:
+            pending = slash_confirm.get_pending(sk)
+            if pending:
+                if pending.get("command") not in ("new", "/new"):
+                    return {"ok": False, "error": "A different confirmation is pending."}
+                # Pin the native confirmation ID. Never answer arbitrary pending work.
+                resolve: Callable[[str, str, str], Coroutine[Any, Any, object]] | None = getattr(slash_confirm, "resolve", None)
+                if callable(resolve):
+                    cid = pending.get("confirm_id")
+                    if not cid or not _loop_running(cc):
+                        return {"ok": False, "error": "Cannot confirm the new conversation."}
+                    future = asyncio.run_coroutine_threadsafe(resolve(sk, cid, "once"), cc._loop)
+                    result = future.result(timeout=8)
+                    if result is None or str(result).startswith("❌"):
+                        return {"ok": False, "error": "The new conversation could not be confirmed."}
+                elif data.pending_approval(sk) or not _queue_inbound(cc, "/approve", chat_id=chat):
+                    return {"ok": False, "error": "Cannot confirm the new conversation."}
                 break
+            if time.monotonic() >= end:
+                return {"ok": False, "error": "The new conversation is unconfirmed. Check the chat."}
             time.sleep(0.2)
         self.broadcast({"type": "thread_fresh", "at": time.time(), "thread": thread})
         return {"ok": True, "thread": thread}
@@ -455,17 +497,19 @@ class BridgeServer:
     def _watch_loop(self) -> None:
         last_sig = ""
         tick = 0
-        try:
-            second_brain.upgrade()
-        except Exception:
-            logger.warning("Second Brain upgrade failed", exc_info=True)
-        try:
-            # Fleet Health: the ledger and its jobs armed, and a first report before the first scheduled run.
-            learning.ensure()
-            if not learning_report_path().is_file():
-                learning.run_now()
-        except Exception:
-            logger.warning("Fleet Health setup failed", exc_info=True)
+        # A guarded desktop update has already verified the existing ledger and must not seed profile data.
+        if os.environ.get("CHIEF_PRESERVE_SETUP") != "1":
+            try:
+                second_brain.upgrade()
+            except Exception:
+                logger.warning("Second Brain upgrade failed", exc_info=True)
+            try:
+                # Fleet Health: the ledger and its jobs armed, and a first report before the first scheduled run.
+                learning.ensure()
+                if not learning_report_path().is_file():
+                    learning.run_now()
+            except Exception:
+                logger.warning("Fleet Health setup failed", exc_info=True)
         while True:
             time.sleep(_WATCH_SECONDS)
             tick += 1
@@ -508,8 +552,18 @@ class BridgeServer:
 
     def _push_new_approval(self) -> None:
         """Phone alert when the chief blocks on an approval (once per request). Locked phones never saw these."""
-        pending = data.pending_approval(self.binding().get("sessionKey") or "")
+        bind = self.binding()
+        self._push_thread_approval(bind.get("sessionKey") or "", threads.MAIN)
+        if bind.get("platform") == "command_center" and bind.get("bound"):
+            for thread in threads.saved_threads():
+                self._push_thread_approval(threads.session_key(thread), thread)
+
+    def _push_thread_approval(self, key: str, thread: str) -> None:
+        pending = data.pending_approval(key)
         rid = (pending or {}).get("requestId") or ""
+        if rid and pending is not None and thread != threads.MAIN:
+            pending = dict(pending, thread=thread)
+            rid = f"{thread}:{rid}"
         if not rid or rid in self._pushed_approvals:
             return
         self._pushed_approvals[rid] = time.time()
@@ -620,42 +674,26 @@ class BridgeServer:
 
     def approve(self, request_id: str, choice: str, thread: str = threads.MAIN) -> dict[str, Any]:
         bind, _chat = self.thread_bind(thread)
-        result = data.resolve_approval(bind.get("sessionKey") or "", request_id, choice)
+        if not bind.get("bound"):
+            return {"ok": False, "error": "The conversation is not attached."}
+        adapter = self.discord_adapter if bind.get("platform") == "discord" else self.command_center_adapter
+        if adapter is None or getattr(adapter, "_owner_profile", None) not in (None, "", "chief"):
+            return {"ok": False, "error": "Approval identity is unavailable."}
+        result = data.resolve_approval(bind.get("sessionKey") or "", request_id, choice, actor=bind.get("userId"), adapter=adapter)
         if result.get("ok") and int(result.get("resolved") or 0) > 0:
             self.broadcast({"type": "approved", "at": time.time()})
         return result
 
-    def _claim_send(self, client_id: str) -> bool:
-        """Reserve a composer send id. False when that send already reached the chief (a retry after a timeout)."""
-        if not client_id:
-            return True
-        now = time.time()
-        with self._send_lock:
-            self._sent_ids = {k: t for k, t in self._sent_ids.items() if now - t < _SEND_ID_TTL}
-            if client_id in self._sent_ids:
-                return False
-            self._sent_ids[client_id] = now
-            return True
-
-    def _release_send(self, client_id: str) -> None:
-        if client_id:
-            with self._send_lock:
-                self._sent_ids.pop(client_id, None)
-
     def send(self, text: str, attachments: list | None = None, client_id: str = "", thread: str = threads.MAIN) -> dict[str, Any]:
-        client_id = str(client_id or "")[:64]
-        if not self._claim_send(client_id):
-            logger.info("duplicate send %s ignored; the chief already has it", client_id)
-            return {"ok": True, "accepted": True, "duplicate": True}
-        try:
-            result = self._send_once(text, attachments, thread)
-        except Exception as exc:
-            # Any failure (a full disk while saving a photo) is a send that didn't happen: the id is released below,
-            # so the dashboard's retry with the same id goes through instead of being dropped as a duplicate.
-            result = {"ok": False, "error": owner_error(exc, (threads.ThreadError, data.UploadError), "Couldn't send that. Try again.", what="send")}
-        if not result.get("ok"):
-            self._release_send(client_id)
-        return result
+        def dispatch():
+            try:
+                return self._send_once(text, attachments, thread)
+            except (threads.ThreadError, data.UploadError) as exc:
+                return {"ok": False, "error": str(exc)}
+            except Exception:
+                return delivery.uncertain()
+
+        return delivery.deliver(data.chief_home(), identity.owner_id(), thread or threads.MAIN, str(client_id or ""), text, attachments or [], dispatch)
 
     _STARTUP_GRACE_S = 60.0
     _ATTACH_WAIT_MAX_S = 45.0
@@ -757,27 +795,35 @@ class BridgeServer:
                 # Temporary: the route answers 503, so the dashboard queues the message and sends it on its own.
                 "retry": True,
             }
-        if not use_cc and not sk:
+        if use_cc and self.command_center_adapter is not None:
+            bind, chat = self.thread_bind(thread)
+            sk = bind.get("sessionKey") or ""
+            if sk not in data.command_center_keys(chat or identity.owner_id()):
+                return {"ok": False, "error": "The conversation is unavailable."}
+        if not use_cc and attachments:
+            return {"ok": False, "error": "Attachments need Command Center."}
+        if not use_cc and (not sk or not bind.get("bound")):
             return {"ok": False, "error": "There's no conversation to send to yet."}
         try:
             staged = data.stage_uploads(attachments or [])
-        except data.UploadError as exc:
-            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": owner_error(exc, (data.UploadError,), "Couldn't send that. Try again.", what="send")}
         try:
             composed = data.compose_user_turn(text, staged)
-        except Exception:
+        except Exception as exc:
             data.discard_staged(staged)
-            raise
+            return {"ok": False, "error": owner_error(exc, (data.UploadError,), "Couldn't send that. Try again.", what="send")}
         text = composed["text"]
         if not text:
+            data.discard_staged(staged)
             return {"ok": False, "error": "Message is empty."}
         if use_cc:
             try:
                 accepted = _queue_inbound(cc, text, composed["media"], composed["message_type"], chat_id=chat)
             except Exception as exc:
-                logger.warning("command_center inbound failed: %s", exc)
-                data.discard_staged(staged)
-                return {"ok": False, "error": "Command Center send failed.", "platform": "command_center"}
+                logger.warning("command_center inbound indeterminate: %s", type(exc).__name__)
+                # Gateway may still consume the files. Keep its reservation and uploads intact.
+                return delivery.uncertain()
             if not accepted:
                 data.discard_staged(staged)
                 return {
@@ -798,8 +844,9 @@ class BridgeServer:
             accepted = bool(self.inject(text, sk))
         except Exception as exc:
             logger.warning("inject_message failed: %s", type(exc).__name__)
-            data.discard_staged(staged)
-            return {"ok": False, "error": "Couldn't send that. Try again."}
+            return delivery.uncertain()
+        if not accepted:
+            return {"ok": False, "error": "Discord did not accept that message."}
         self._quote_from_pc(text, bind)
         self.broadcast({"type": "sent", "at": time.time(), "platform": "discord"})
         return {"ok": accepted, "sessionKey": sk, "kind": bind.get("kind"), "accepted": accepted, "platform": "discord"}
@@ -839,11 +886,13 @@ _KNOWN_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
-def _guarded(fn) -> dict[str, Any]:
+def _guarded(fn) -> dict[str, Any] | tuple[dict[str, Any], int]:
     """Run an action for a route: the bridge's own refusals keep their sentence; anything else (Hermes's text can
     carry a path, a command or a key) becomes a plain one, with only its type in the log."""
     try:
         return fn()
+    except data.TranscriptUnavailable:
+        return {"ok": False, "error": "Conversation history is temporarily unavailable."}, 503
     except _KNOWN_ERRORS as exc:
         return {"ok": False, "error": str(exc)}
     except (hermes_api.HermesMissing, ImportError):

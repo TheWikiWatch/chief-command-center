@@ -419,7 +419,13 @@ function MiniOrbit({
   useFaceClock(box, draw);
   // With reduced motion the clock only draws once: place newly seated faces directly.
   useLayoutEffect(() => {
-    if (reduced) draw(0);
+    if (!reduced) return;
+    draw(0);
+    // A hidden phone tab is initially 0 × 0. The reduced-motion clock never ticks again.
+    if (!box.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => draw(0));
+    observer.observe(box.current);
+    return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, reduced]);
 
@@ -573,14 +579,16 @@ export function StatusPill({ person }: { person: Person }) {
 function FleetRow({ person, onOpen, mood, minted }: { person: Person; onOpen: (p: Person) => void; mood?: FaceMood; minted: boolean }) {
   const { name, role } = splitTitle(person.name);
   return (
-    <button type="button" onClick={() => onOpen(person)} className={`press flex min-h-16 w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-fill-1 ${minted ? "mint-row" : ""}`}>
+    <button type="button" onClick={() => onOpen(person)} className={`fleet-person press flex min-h-16 w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-fill-1 ${minted ? "mint-row" : ""}`}>
       <BotFace {...faceProps(person)} mood={mood} size={42} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-body font-semibold text-fg">{name || person.name}</span>
-        {role ? <span className="block truncate text-callout text-fg-3">{role}</span> : null}
+        {person.ring !== "idle" && person.jobTitle ? (
+          <span className={`block text-callout [overflow-wrap:anywhere] ${person.ring === "working" ? "text-fg-2" : "text-danger"}`}>{person.jobTitle}</span>
+        ) : role ? <span className="block truncate text-callout text-fg-3">{role}</span> : null}
       </span>
-      <span className="max-w-[45%] shrink-0 text-right">
-        <StatusPill person={person} />
+      <span className="shrink-0 text-right">
+        <StatusPill person={{ ...person, jobTitle: "" }} />
       </span>
     </button>
   );

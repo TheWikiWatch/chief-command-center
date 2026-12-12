@@ -70,14 +70,24 @@ export function RoutinesTab({ people }: { people: Person[] }) {
   // re-read every few seconds meanwhile, so "Running now" and "Stop this run" come and go by themselves.
   const [watchUntil, setWatchUntil] = useState(0);
   const anyRunning = !!routines?.some((r) => r.running);
+  const pendingDelivery = !!routines?.some((r) => r.lastStatus === "delivery_queued");
   useEffect(() => {
-    if (!anyRunning && !watchUntil) return;
+    if (!anyRunning && !watchUntil && !pendingDelivery) return;
+    // Once only delivery is pending, refresh less often until the gateway confirms the result.
+    const cadence = anyRunning || watchUntil ? RUN_WATCH_MS : RUN_WATCH_MS * 4;
+    let reading = false;
     const timer = window.setInterval(() => {
-      if (!anyRunning && Date.now() > watchUntil) setWatchUntil(0);
-      else if (!document.hidden) void load(true);
-    }, RUN_WATCH_MS);
+      if (!anyRunning && watchUntil && Date.now() > watchUntil) {
+        setWatchUntil(0);
+        return;
+      }
+      if (!document.hidden && !reading) {
+        reading = true;
+        void load(true).finally(() => { reading = false; });
+      }
+    }, cadence);
     return () => window.clearInterval(timer);
-  }, [anyRunning, watchUntil, load]);
+  }, [anyRunning, pendingDelivery, watchUntil, load]);
   // Back in view after a while (the reading above pauses while the window is hidden): read it fresh.
   useEffect(() => {
     const onVisible = () => {
@@ -233,6 +243,8 @@ function RoutineList({
                     <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden />
                     Running now
                   </span>
+                ) : result?.pending ? (
+                  <span className="mt-0.5 block text-caption text-fg-2">{result.text}</span>
                 ) : result?.bad ? (
                   <span className="mt-0.5 flex items-center gap-1 text-caption text-danger">
                     <CircleAlertIcon className="size-3.5" />
@@ -408,7 +420,7 @@ function RoutineEditor({
                   {routine.running.since ? `since ${whenLabel(routine.running.since).toLowerCase()}` : "started"}
                 </span>
               ) : result ? (
-                <span className={`text-caption ${result.bad ? "text-danger" : result.stopped ? "text-fg-3" : "text-ok"}`}>
+                <span className={`text-caption ${result.bad ? "text-danger" : result.pending || result.stopped ? "text-fg-3" : "text-ok"}`}>
                   {result.text}
                   {result.bad && (routine.failureStreak || 0) > 1 ? ` · ${routine.failureStreak} times in a row` : ""}
                 </span>

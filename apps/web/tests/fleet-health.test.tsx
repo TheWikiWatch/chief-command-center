@@ -10,7 +10,7 @@ import type { Person } from "@/lib/types";
 const now = Date.now() / 1000;
 const stats = (done: number, crashed = 0) => ({ done, crashed, gaveUp: 0, spawned: done + crashed, medianMinutes: 12, success: done / (done + crashed || 1) });
 const change = (id: number, extra = {}) => ({
-  id, file: "SKILL.md", change: "changed", at: now - 20 * 86400 + id, source: "background review (ada, s1)", added: 2, removed: 1, canRevert: true, newer: 0, episode: "ep7", ...extra,
+  id, sha: "c".repeat(64), file: "SKILL.md", change: "changed", at: now - 20 * 86400 + id, source: "background review (ada, s1)", added: 2, removed: 1, canRevert: true, newer: 0, episode: "ep7", ...extra,
 });
 const report: Health = {
   ok: true,
@@ -33,7 +33,7 @@ const report: Health = {
   changes7d: 2,
   runtime: { crashes24h: 0, crashes7d: 3, crashGroups: [{ key: "python.exe · python311.dll · c0000005", count: 3 }], lastCrashAt: null, compactionsToday: 2, curator: null, distill: null, rosterReview: null },
   proposals: [
-    { id: "20260927-1", kind: "revert", target: "#7", change: "Revert the sdlc-review change", why: "success fell 30 points", status: "open" },
+    { id: "20260927-1", proposalHash: "a".repeat(64), kind: "revert", target: "#7", change: "Revert the sdlc-review change", why: "success fell 30 points", status: "open" },
     { id: "20260920-4", kind: "skill", target: "kanban-worker-ops", change: "split it", status: "applied", decision: "approve" },
   ],
   flags: [
@@ -54,7 +54,7 @@ function serve(data: Health = report) {
     calls.push({ url: String(url), body });
     if (String(url).startsWith("/api/fleet/diff")) return Response.json({ ok: true, diff: "@@ -1 +1 @@\n-old rule\n+new rule" });
     if (String(url).startsWith("/api/fleet/revert")) return Response.json({ ok: true, message: "reverted #7" });
-    if (String(url).startsWith("/api/fleet/decide")) return Response.json({ ok: true });
+    if (String(url).startsWith("/api/fleet/decide")) return Response.json({ ok: true, ticket: "b".repeat(64), validUntil: Date.now() + 90_000 });
     if (String(url).startsWith("/api/fleet/flag")) {
       if (body.action === "clear") delete acks[body.subject];
       else acks[body.subject] = { action: body.action, at: Date.now() / 1000 };
@@ -173,7 +173,7 @@ it("reverting an older change arms first and says how many later edits it undoes
     expect(await screen.findByText(/also undoes the 1 later edit/)).toBeInTheDocument();
     expect(calls.filter((c) => c.url === "/api/fleet/revert")).toEqual([]);
     hold(/Hold again to revert and undo 1 later edit/);
-    await waitFor(() => expect(calls.filter((c) => c.url === "/api/fleet/revert").map((c) => c.body)).toEqual([{ id: 7, discardNewer: 1 }]));
+    await waitFor(() => expect(calls.filter((c) => c.url === "/api/fleet/revert").map((c) => c.body)).toEqual([{ id: 7, discardNewer: 1, expectedSha: "c".repeat(64) }]));
   } finally {
     vi.useRealTimers();
   }
@@ -184,10 +184,13 @@ it("Approve sends the proposal to Nova and records it for every device; decided 
   render(<FleetHealth people={people} onSendToChief={send} />);
   fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
   await waitFor(() => expect(send).toHaveBeenCalledWith(approvalMessage(report.proposals[0])));
-  await waitFor(() => expect(calls.find((c) => c.url === "/api/fleet/decide")?.body).toEqual({ id: "20260927-1", decision: "approve" }));
+  await waitFor(() => expect(calls.filter((c) => c.url === "/api/fleet/decide").map(c => c.body)).toEqual([
+    { id: "20260927-1", decision: "approve", proposalHash: "a".repeat(64), checkOnly: true },
+    { id: "20260927-1", decision: "approve", proposalHash: "a".repeat(64), ticket: "b".repeat(64) },
+  ]));
   expect(await screen.findByText("All proposals handled")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Show 2 decided" }));
-  expect(screen.getByText("Applied")).toBeInTheDocument();
+  expect(screen.getByText("Unverified edit")).toBeInTheDocument();
   expect(screen.getByText("Sent to Nova")).toBeInTheDocument();
 });
 
@@ -206,11 +209,14 @@ it("an older ledger's statuses name the chief by any name, and still read as the
   expect(screen.queryByText(/Atlas/)).toBeNull();
 });
 
-it("dismissals from this device's old local list are recorded once for every device", async () => {
+it("legacy dismissals stay local until the owner confirms the current revision", async () => {
   localStorage.setItem("chief-fleet-dismissed", JSON.stringify(["20260927-1"]));
   render(<FleetHealth people={people} />);
-  await waitFor(() => expect(calls.find((c) => c.url === "/api/fleet/decide")?.body).toEqual({ id: "20260927-1", decision: "dismiss" }));
-  await waitFor(() => expect(localStorage.getItem("chief-fleet-dismissed")).toBeNull());
+  await screen.findByText(/Previously dismissed on this device/);
+  expect(calls.find((c) => c.url === "/api/fleet/decide")).toBeUndefined();
+  expect(localStorage.getItem("chief-fleet-dismissed")).toContain("20260927-1");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  await waitFor(() => expect(calls.find((c) => c.url === "/api/fleet/decide")?.body).toEqual({ id: "20260927-1", decision: "dismiss", proposalHash: "a".repeat(64) }));
 });
 
 it("an older report without skills still lists its changes", async () => {

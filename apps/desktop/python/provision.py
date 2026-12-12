@@ -365,17 +365,28 @@ def main() -> int:
 
     # New skills or a new bridge reach the open conversation at its next message, not only after a fresh start: Hermes
     # 0.23 keeps a conversation on the system prompt it started with until asked to rebuild it once.
+    warnings: list[str] = []
     if any(item.startswith(("plugin ", "skill ", TOOLKIT)) for item in changed) and (home / "state.db").is_file():
         try:
-            from hermes_state import SessionDB
+            try:
+                from persistence_assembly import open_persistence, profile_scope
+            except ModuleNotFoundError as exc:
+                if exc.name != "persistence_assembly":
+                    raise
+                # Chief 0.23.1 predates the persistence interface.
+                from hermes_state import SessionDB
 
-            with SessionDB(db_path=home / "state.db") as db:
-                db.request_prompt_refresh()
+                with SessionDB(db_path=home / "state.db") as db:
+                    db.request_prompt_refresh()
+            else:
+                # The 1.x SessionDB compatibility shim lacks prompt refresh.
+                with open_persistence(profile_scope(home=home), eager=True) as store:
+                    store.sessions.request_prompt_refresh()
             changed.append("open conversations: prompt refreshed")
         except Exception:
-            pass
+            warnings.append("Could not refresh existing conversations. Start a new chat to load updated skills.")
 
-    print(json.dumps({"ok": True, "changed": changed}))
+    print(json.dumps({"ok": True, "changed": changed, **({"warnings": warnings} if warnings else {})}))
     return 0
 
 

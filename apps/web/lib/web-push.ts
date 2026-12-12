@@ -52,10 +52,14 @@ export async function pushStatus(): Promise<PushStatus> {
   }
 }
 
-export async function pushCapability(): Promise<{ available: boolean; publicKey?: string }> {
+export async function pushCapability(create = false): Promise<{ available: boolean; publicKey?: string }> {
   try {
-    const data = await requestJson<{ publicKey?: string }>("/api/bridge/push/vapidPublicKey", { cache: "no-store" }, 5000);
-    return { available: !!data.publicKey, publicKey: data.publicKey };
+    const url = "/api/bridge/push/vapidPublicKey";
+    let data = await requestJson<{ publicKey?: string; canCreate?: boolean }>(url, { cache: "no-store" }, 5000);
+    if (create && !data.publicKey && data.canCreate) {
+      data = await requestJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, 8000);
+    }
+    return { available: !!data.publicKey || (!create && !!data.canCreate), publicKey: data.publicKey };
   } catch { return { available: false }; }
 }
 
@@ -67,10 +71,12 @@ export async function enableWebPush(): Promise<{ ok: boolean; error?: string }> 
     if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
       return { ok: false, error: "This browser can't get alerts. On Android, add the app to the home screen from Chrome first." };
     }
-    const capability = await pushCapability();
-    if (!capability.available || !capability.publicKey) return { ok: false, error: "Alerts aren't available from the PC right now. Try again after the app restarts there." };
+    let capability = await pushCapability();
+    if (!capability.available) return { ok: false, error: "Alerts aren’t available from the PC right now." };
     const perm = await Notification.requestPermission();
     if (perm !== "granted") return { ok: false, error: PUSH_DENIED };
+    if (!capability.publicKey) capability = await pushCapability(true);
+    if (!capability.available || !capability.publicKey) return { ok: false, error: "Alerts aren't available from the PC right now. Try again after the app restarts there." };
     const reg = await ensureServiceWorker();
     if (!reg) return { ok: false, error: "This browser couldn't set up alerts. Reload the page and try again." };
     const publicKey = capability.publicKey;

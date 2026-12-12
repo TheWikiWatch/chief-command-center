@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { app } from "electron";
@@ -70,7 +70,8 @@ export function pycacheDir(): string {
 export function envFor(kind: "gateway" | "web"): Record<string, string> {
   const { paths, store, hermesRoot, token, sessionSecret } = ctx;
   const layout = payloadLayout(paths.payload, toolDirs(paths.payload));
-  if (kind === "gateway") {
+  const preserve = store.startup53 === "protected";
+  if (kind === "gateway" && !preserve) {
     // 0.1.22 to 0.1.24 kept a copy of the venv's launchers here; inside an installed app they couldn't start its
     // Python (Access is denied), and the agent's `python` is the interpreter itself now (env.ts).
     try {
@@ -89,6 +90,7 @@ export function envFor(kind: "gateway" | "web"): Record<string, string> {
         HERMES_HOME: hermesRoot,
         ...(store.value.sharedGatewayLock ? {} : { HERMES_GATEWAY_LOCK_DIR: paths.locks }),
         HERMES_BIN: layout.launcher,
+        ...(preserve ? { CHIEF_PRESERVE_SETUP: "1" } : {}),
         CHIEF_DASHBOARD_TOKEN: token,
         CHIEF_DASHBOARD_PORT: String(store.value.ports.bridge),
         CHIEF_LEARNING_DIR: learningDir(),
@@ -154,17 +156,54 @@ export function engine() {
 }
 
 export async function preUpdateBackup(onProgress?: (fraction: number) => void): Promise<{ ok: boolean; error?: string }> {
-  const run = (dest: string) =>
-    engine()([
-      "backup", "--dest", dest, "--parts", "setup", "--kind", "pre-update", "--local", "--keep", "2",
-      "--hermes-root", ctx.hermesRoot, "--app-dir", path.join(ctx.paths.appDir, "settings-backup"), "--app-version", app.getVersion(),
-    ], onProgress);
-  let result = await run(backupsDir());
-  // Its keys are in the clear, so its file must be private: a chosen folder on a FAT or exFAT drive can't be, and the
-  // app's own data folder (on the system drive) always can. Without the backup the update wouldn't start.
-  const own = path.join(ctx.paths.data, "backups");
-  if (!result.ok && result.code === "not-private" && path.resolve(backupsDir()) !== path.resolve(own)) result = await run(own);
-  return { ok: !!result.ok, error: result.error };
+  // The dashboard's settings-backup can belong to a much older manual backup
+  // or an in-progress restore. Never reuse it or archive the whole app directory.
+  let snapshot: string | undefined;
+  try {
+    try {
+      mkdirSync(ctx.paths.appDir, { recursive: true });
+      snapshot = mkdtempSync(path.join(ctx.paths.appDir, ".pre-update-"));
+      const file = path.join(ctx.paths.appDir, "settings.json");
+      const entry = lstatSync(file, { throwIfNoEntry: false, bigint: true });
+      if (entry) {
+        if (!entry.isFile() || entry.nlink !== 1n) throw new Error();
+        const fd = openSync(file, "r");
+        try {
+          // Windows lstat can return zero for dev even when fstat has the volume number.
+          const current = fstatSync(fd, { bigint: true });
+          if ((entry.dev && current.dev !== entry.dev) || current.ino !== entry.ino || current.nlink !== 1n) throw new Error();
+          const bytes = readFileSync(fd);
+          const settings = JSON.parse(bytes.toString("utf8"));
+          if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error();
+          writeFileSync(path.join(snapshot, "settings.json"), bytes, { flag: "wx", mode: 0o600 });
+        } finally {
+          closeSync(fd);
+        }
+      }
+    } catch {
+      return { ok: false, error: "Chief couldn't make a current copy of shared settings. Check settings.json and try the backup again." };
+    }
+    const appDir = snapshot;
+    const run = (dest: string) =>
+      engine()([
+        "backup", "--dest", dest, "--parts", "setup", "--kind", "pre-update", "--local", "--keep", "2",
+        "--hermes-root", ctx.hermesRoot, "--app-dir", appDir, "--app-version", app.getVersion(),
+      ], onProgress);
+    let result = await run(backupsDir());
+    // Keep the same immutable snapshot if the owner's folder cannot protect this private archive.
+    const own = path.join(ctx.paths.data, "backups");
+    if (!result.ok && result.code === "not-private" && path.resolve(backupsDir()) !== path.resolve(own)) result = await run(own);
+    return { ok: !!result.ok, error: result.error };
+  } finally {
+    if (snapshot) {
+      try {
+        rmSync(path.join(snapshot, "settings.json"), { force: true });
+        rmdirSync(snapshot);
+      } catch {
+        // Never remove unexpected contents. This temporary directory stays in the app's own data folder.
+      }
+    }
+  }
 }
 
 /**

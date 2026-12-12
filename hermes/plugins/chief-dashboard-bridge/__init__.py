@@ -12,6 +12,7 @@ import logging
 import os
 import sys
 import threading
+from pathlib import Path
 
 from .server import BridgeServer, note_legacy
 
@@ -26,6 +27,11 @@ def _argv_tokens() -> list[str]:
 
 
 def _is_gateway_run(argv: list[str]) -> bool:
+    # With python -m gateway.run, argv[0] becomes .../gateway/run.py. Require
+    # Python's module spec too so another script named run.py cannot qualify.
+    spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    if getattr(spec, "name", None) == "gateway.run":
+        return True
     try:
         idx = argv.index("gateway")
     except ValueError:
@@ -35,13 +41,20 @@ def _is_gateway_run(argv: list[str]) -> bool:
 
 def _running_in_gateway() -> bool:
     from .data import is_chief_home
+    import hermes_constants
 
     argv = _argv_tokens()
-    if "serve" in argv:
+    if "serve" in argv or "--sessions-only" in argv:
         return False
     if not _is_gateway_run(argv):
         return False
-    return is_chief_home()
+    process_home = getattr(hermes_constants, "get_routing_process_hermes_home", None)
+    if process_home is None:
+        process_home = getattr(hermes_constants, "get_process_hermes_home", None)
+    # Process-wide bearer and voice config must never come from a multiplexer
+    # merely visiting Chief's context on a shared worker.
+    home = process_home() if process_home else os.environ.get("HERMES_HOME")
+    return bool(home and is_chief_home() and is_chief_home(Path(home)))
 
 
 LOG_BYTES = 2 * 1024 * 1024
@@ -160,7 +173,8 @@ def register(ctx):
         return
     with _register_lock:
         if _server is not None:
-            logger.info("chief-dashboard-bridge already bound; ignoring second register()")
+            # Hermes can rediscover plugins while a gateway is already serving.
+            _wire_gateway(ctx, _server)
             return
         _register(ctx)
 
@@ -207,6 +221,32 @@ def _register(ctx):
         inject=lambda content, sk: bool(ctx.inject_message(content, role="user", session_key=sk)),
     )
 
+    _wire_gateway(ctx, bridge)
+
+    try:
+        from . import local_ai
+
+        local_ai.boot_with_gateway()
+    except Exception:
+        logger.warning("chief-dashboard-bridge: local models boot unavailable", exc_info=True)
+
+    try:
+        from . import terminal_tools
+
+        terminal_tools.warm_with_gateway()
+    except Exception:
+        logger.warning("chief-dashboard-bridge: terminal tool copies not started", exc_info=True)
+
+    thread = threading.Thread(target=bridge.serve_forever, name="chief-dashboard-bridge", daemon=True)
+    thread.start()
+    _server = bridge
+    logger.info("chief-dashboard-bridge listening on 127.0.0.1:%s", port)
+
+
+def _wire_gateway(ctx, bridge):
+    """Refresh plugin context after rediscovery without opening a second server or reading a token again."""
+    bridge.inject = lambda content, sk: bool(ctx.inject_message(content, role="user", session_key=sk))
+
     def on_discord(native, adapter):
         note_legacy("Discord platform connected")
         bridge.set_discord_bot(native)
@@ -250,22 +290,3 @@ def _register(ctx):
         ctx.register_tool(name=schema["name"], toolset="fleet", schema=schema, handler=app_look.tool_handler, emoji="🎨", description=schema["description"])
     except Exception:
         logger.warning("chief-dashboard-bridge: app look tool unavailable", exc_info=True)
-
-    try:
-        from . import local_ai
-
-        local_ai.boot_with_gateway()
-    except Exception:
-        logger.warning("chief-dashboard-bridge: local models boot unavailable", exc_info=True)
-
-    try:
-        from . import terminal_tools
-
-        terminal_tools.warm_with_gateway()
-    except Exception:
-        logger.warning("chief-dashboard-bridge: terminal tool copies not started", exc_info=True)
-
-    thread = threading.Thread(target=bridge.serve_forever, name="chief-dashboard-bridge", daemon=True)
-    thread.start()
-    _server = bridge
-    logger.info("chief-dashboard-bridge listening on 127.0.0.1:%s", port)

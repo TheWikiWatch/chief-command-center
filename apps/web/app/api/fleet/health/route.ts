@@ -1,4 +1,4 @@
-import { readDecisions, readFlagAcks, readReport, withDecisions, withFlagAcks } from "@/lib/server/fleet";
+import { loadDecisionFile, readProposalFeed, readFlagAcks, readReport, withDecisions, withFlagAcks } from "@/lib/server/fleet";
 
 import { ledgerConfig } from "@/lib/server/app-config";
 
@@ -19,8 +19,9 @@ export async function GET(req: Request) {
       { status: 404, headers: { "Cache-Control": "no-store" } },
     );
   }
-  const [decisions, acks] = await Promise.all([readDecisions(), readFlagAcks()]);
-  const report = withFlagAcks(withDecisions(raw, decisions), acks);
+  const [decisions, acks, feed] = await Promise.all([loadDecisionFile().catch(() => null), readFlagAcks(), readProposalFeed()]);
+  if (!decisions) return Response.json({ ok: false, error: "Shared decisions could not be read. Check the decision file before reviewing proposals." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  const report = withFlagAcks(withDecisions(raw, decisions.items, feed, decisions.pendingHandoffs), acks);
   const generatedAt = Number(report.generatedAt) || 0;
   const ageSeconds = Math.max(0, Math.round(Date.now() / 1000 - generatedAt));
   const onlyFlags = new URL(req.url).searchParams.get("only") === "flags";

@@ -27,7 +27,7 @@ function Heading({ title, count, hint }: { title: string; count?: number; hint?:
 
 function Rows({ items, start, selectedTitle, onOpen, animate }: RowProps & { items: TodayItem[]; start: number }) {
   return (
-    <ol className="-mx-3.5 border-y border-line">
+    <ol className={start === 0 ? "priority-list" : "priority-list priority-rest"}>
       {items.map((item, i) => (
         <motion.li
           key={item.id}

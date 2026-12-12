@@ -2,7 +2,7 @@
 
 import { friendlyError } from "@/lib/request";
 import { motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { Streamdown } from "streamdown";
 import { LinkIcon, ChevronLeftIcon, CopyIcon, DownloadIcon, ExternalLinkIcon, FileIcon } from "@/components/icons";
 import { SPRING } from "@/lib/motion";
@@ -17,6 +17,7 @@ export function Reader({
   open,
   fontPx,
   canBack,
+  backButtonRef,
   onBack,
   onFollow,
   onFolder,
@@ -24,6 +25,7 @@ export function Reader({
   open: Open;
   fontPx: number;
   canBack: boolean;
+  backButtonRef?: Ref<HTMLButtonElement>;
   onBack: () => void;
   onFollow: (ref: string) => void;
   onFolder: (dir: string) => void;
@@ -37,7 +39,7 @@ export function Reader({
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1.5">
         {canBack ? (
-          <button type="button" aria-label="Back" className="press grid size-11 shrink-0 place-items-center rounded-full text-fg-2 hover:bg-fill-2 hover:text-fg" onClick={onBack}>
+          <button type="button" aria-label="Back" ref={backButtonRef} className="press grid size-11 shrink-0 place-items-center rounded-full text-fg-2 hover:bg-fill-2 hover:text-fg" onClick={onBack}>
             <ChevronLeftIcon size={20} />
           </button>
         ) : (

@@ -143,12 +143,59 @@ class SoulTests(PersonaTestCase):
 
         self.soul().write_text("You are Nova.", encoding="utf-8")
         hermes_api = importlib.import_module("test_persona_plugin.hermes_api")
-        with patch.object(hermes_api, "get", lambda module, name: FakeSessionDB):
+        with patch.dict(sys.modules, {"persistence_assembly": None}), patch.object(hermes_api, "get", lambda module, name: FakeSessionDB):
             persona.write_soul("chief", "You are Nova, the planner.", persona._hash("You are Nova."))  # no conversations yet
             self.assertEqual(refreshed, [])
             (self.soul().parent / "state.db").write_bytes(b"")
             persona.write_soul("chief", "You are Nova, the planner too.", persona._hash("You are Nova, the planner."))
         self.assertEqual(refreshed, [self.soul().parent / "state.db"])
+
+    def test_modern_refresh_targets_only_the_edited_profile(self):
+        calls = []
+        hermes_api = importlib.import_module("test_persona_plugin.hermes_api")
+        store = types.SimpleNamespace(sessions=types.SimpleNamespace(request_prompt_refresh=lambda: calls.append("refreshed")))
+
+        def open_store(scope, *, eager):
+            calls.append((scope, eager))
+            return contextlib.nullcontext(store)
+
+        fake_module(self, "persistence_assembly", profile_scope=lambda *, home: home, open_persistence=open_store)
+        with patch.object(hermes_api, "get") as legacy:
+            persona.request_prompt_refresh(self.ada)
+            self.assertFalse(calls)
+            (self.ada / "state.db").touch()
+            persona.request_prompt_refresh(self.ada)
+            self.assertEqual(calls, [(self.ada, True), "refreshed"])
+            legacy.assert_not_called()
+
+    def test_modern_import_or_write_failure_cannot_fall_back_to_legacy(self):
+        hermes_api = importlib.import_module("test_persona_plugin.hermes_api")
+        (self.ada / "state.db").touch()
+        with patch.object(hermes_api, "get") as legacy:
+            dependency = ModuleNotFoundError("missing dependency", name="persistence.sqlite")
+            with patch.object(hermes_api.importlib, "import_module", side_effect=dependency):
+                persona.request_prompt_refresh(self.ada)
+            fake_module(self, "persistence_assembly", profile_scope=lambda *, home: home)
+            persona.request_prompt_refresh(self.ada)
+            legacy.assert_not_called()
+
+    def test_fresh_prompt_capability_checks_the_selected_method_without_opening_a_store(self):
+        api = importlib.import_module("test_persona_plugin.hermes_api")
+        caps = {"fresh prompts": api.CAPABILITIES["fresh prompts"]}
+        with patch.object(api, "CAPABILITIES", caps), patch.dict(sys.modules, {"persistence_assembly": None}):
+            old = fake_module(self, "hermes_state", SessionDB=types.SimpleNamespace())
+            self.assertFalse(api.run_check()["features"]["fresh prompts"])
+            old.SessionDB.request_prompt_refresh = lambda: None
+            self.assertTrue(api.run_check()["features"]["fresh prompts"])
+            assembled = fake_module(self, "persistence_assembly", profile_scope=lambda: None)
+            self.assertFalse(api.run_check()["features"]["fresh prompts"])
+            opened = []
+            assembled.open_persistence = lambda: opened.append(True)
+            repo = fake_module(self, "persistence.conversation.sessions", SessionRepository=types.SimpleNamespace())
+            self.assertFalse(api.run_check()["features"]["fresh prompts"])
+            repo.SessionRepository.request_prompt_refresh = lambda: None
+            self.assertTrue(api.run_check()["features"]["fresh prompts"])
+            self.assertFalse(opened)
 
     def test_the_first_write_keeps_no_empty_version(self):
         result = persona.write_soul("ada", "You are Ada.", persona._hash(""))

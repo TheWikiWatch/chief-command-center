@@ -58,6 +58,7 @@ export type Bind = {
 export type ApprovalChoice = "once" | "session" | "always" | "deny";
 
 export type ExecApproval = {
+  allowOnce?: boolean;
   requestId: string;
   command: string;
   reason: string;
@@ -85,6 +86,7 @@ export type ChatAttachment = {
 };
 
 export type ChatMessage = {
+  durableId?: number;
   id: number;
   role: string;
   content: string;
@@ -179,6 +181,9 @@ export type BackgroundUnit = { id: string; status: "running" | "stalling" | "fin
 export type PreviousConversation = { id: string; title: string; started: number; ended: number; messages: number };
 
 export type Transcript = {
+  conversationId?: string;
+  lastDurableId?: number;
+  cursorDurableId?: number;
   sessionKey: string;
   messages: ChatMessage[];
   lastId: number;

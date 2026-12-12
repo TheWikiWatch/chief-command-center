@@ -1397,3 +1397,7 @@ in `apps/desktop` two `overrides` for what electron-builder 26 still pins: `tar`
 call only `extract` and `create`, which 8 keeps) and `minimatch` 9/10 to 11 (the range-keyed override leaves the old
 3.x and 5.x copies alone, whose API differs). The minimatch exception in both `osv-scanner.toml` files is gone. `npm
 audit` 0 in both apps; the OSV check (npm and PyPI pins, 1111 packages) 0.
+
+## 2026-12-12
+
+Command Center 0.1.53 keeps Hermes 0.23.1+chief. It improves navigation and readability, separates saved conversations and approvals, and preserves review handoffs across retries. Routine results now show pending delivery until the gateway confirms the outcome. Backup planning keeps data when its destination is a parent of the source. Public installs and protected migrated setups take separate startup paths.

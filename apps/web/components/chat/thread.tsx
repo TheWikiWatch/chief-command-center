@@ -597,7 +597,7 @@ const MessageRow = memo(function MessageRow({ row, chief, animate, onCancelQueue
       <motion.article {...motionProps} style={{ originX: 1, originY: 1 }} className={`flex flex-col items-end ${first ? "mt-4" : "mt-1"}`}>
         <span className="sr-only">You</span>
         <div
-          className={`max-w-[82%] rounded-sheet bg-well px-3.5 py-2 shadow-[inset_0_0_0_1px_rgb(var(--c-ink)/0.04)] [overflow-wrap:anywhere] ${m.refused ? "text-fg-3" : "text-fg"} ${last ? "rounded-br-md" : ""} ${m.id >= OPTIMISTIC ? "opacity-80" : ""}`}
+          className={`owner-message max-w-[82%] rounded-sheet bg-well px-3.5 py-2 shadow-[inset_0_0_0_1px_rgb(var(--c-ink)/0.04)] [overflow-wrap:anywhere] ${m.refused ? "text-fg-3" : "text-fg"} ${last ? "rounded-br-md" : ""} ${m.id >= OPTIMISTIC ? "opacity-80" : ""}`}
         >
           {text ? <EmojiText text={text} /> : null}
           <MessageMedia attachments={m.attachments} />

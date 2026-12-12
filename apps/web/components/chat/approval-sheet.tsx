@@ -78,9 +78,9 @@ export function ApprovalSheet({
               </p>
             ) : null}
             <div className="grid grid-cols-2 gap-2">
-              <button type="button" className="approve-once press" disabled={resolving} onClick={() => onChoose("once")}>
+              {approval.allowOnce !== false ? <button type="button" className="approve-once press" disabled={resolving} onClick={() => onChoose("once")}>
                 Allow once
-              </button>
+              </button> : null}
               {approval.allowSession !== false ? (
                 <button type="button" className="approve-session press" disabled={resolving} onClick={() => onChoose("session")}>
                   Allow for now
@@ -109,7 +109,7 @@ export function ApprovalSheet({
               <p className="text-caption text-fg-3">
                 {mail ? `Press and hold “Always allow” to let your bots ${mail.always} from now on.` : "Press and hold “Always allow” to trust this command pattern from now on."}
               </p>
-            ) : mail ? (
+            ) : mail && approval.allowOnce !== false ? (
               <p className="text-caption text-fg-3">This couldn’t be read exactly, so it can only be allowed once. Check the exact call above.</p>
             ) : null}
           </div>

@@ -337,17 +337,17 @@ def later_versions(conn: sqlite3.Connection, row) -> int:
     return conn.execute("SELECT COUNT(*) FROM versions WHERE file = ? AND id > ?", (row["file"], row["id"])).fetchone()[0]
 
 
-def revert(version_id: int, discard_newer: int = 0) -> str:
+def revert(version_id: int, discard_newer: int = 0, expected_sha: str | None = None) -> str:
     conn = connect()
     try:
         # Record an edit made since the last run first, so it counts as a later edit and is never lost unseen.
         _snapshot(conn)
-        return _revert(conn, version_id, discard_newer)
+        return _revert(conn, version_id, discard_newer, expected_sha)
     finally:
         conn.close()
 
 
-def _revert(conn: sqlite3.Connection, version_id: int, discard_newer: int = 0) -> str:
+def _revert(conn: sqlite3.Connection, version_id: int, discard_newer: int = 0, expected_sha: str | None = None) -> str:
     row = conn.execute("SELECT * FROM versions WHERE id = ?", (version_id,)).fetchone()
     if not row:
         raise SystemExit(f"no change #{version_id}")
@@ -357,23 +357,40 @@ def _revert(conn: sqlite3.Connection, version_id: int, discard_newer: int = 0) -
     newer = later_versions(conn, row)
     # Going back to the version before an older change also throws away every edit after it.
     # Only when the caller saw exactly that many (the dashboard shows the count before the hold).
-    if newer and newer != discard_newer:
+    if newer != discard_newer:
         edits = "edit" if newer == 1 else "edits"
         raise SystemExit(
             f"change #{version_id} has {newer} later {edits} to this file; reverting it would undo them too (pass --discard-newer {newer} to go ahead)"
         )
+    if expected_sha is not None and row["sha"] != expected_sha:
+        raise SystemExit("The selected version changed. Refresh before reverting.")
+    if hashlib.sha256(before["content"].encode("utf-8")).hexdigest() != before["sha"]:
+        raise SystemExit("The previous bytes cannot be verified. Use a reviewed backup.")
     target = Path(row["file"])
     # The database records paths; a tampered one must not make "Revert" write anywhere else.
     resolved = target.resolve(strict=False)
     under = any(root.resolve(strict=False) in resolved.parents for _scope, root in skill_roots())
     if not under or not (resolved.name == "SKILL.md" or (resolved.suffix == ".md" and resolved.parent.name == "references")):
         raise SystemExit(f"change #{version_id} isn't a skill file this tool may write")
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    head = latest(conn, row["file"])
+    current = target.read_bytes() if target.exists() else None
+    expected = None if head["change"] in ("removed", "dropped") else head["sha"]
+    if (hashlib.sha256(current).hexdigest() if current is not None else None) != expected:
+        raise SystemExit("File changed since the snapshot. Refresh before reverting.")
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + str(time.time_ns())
     if target.exists():
         backup = target.with_name(f"{target.name}.bak-ledger-{stamp}")
-        backup.write_bytes(target.read_bytes())
+        backup.write_bytes(current)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(before["content"], encoding="utf-8", newline="")
+    staging = target.with_name(f".{target.name}.rollback-{stamp}")
+    try:
+        with staging.open("xb") as f:
+            f.write(before["content"].encode("utf-8"))
+        if (target.read_bytes() if target.exists() else None) != current:
+            raise SystemExit("Concurrent edit. Refresh before reverting.")
+        os.replace(staging, target)
+    finally:
+        staging.unlink(missing_ok=True)
     data = target.read_bytes()
     with conn:
         conn.execute(
@@ -444,8 +461,9 @@ def memory_fill(profile: str) -> dict:
 
 def kanban_events(conn: sqlite3.Connection, since: float) -> list[sqlite3.Row]:
     return conn.execute(
-        "SELECT e.kind, e.created_at, t.assignee, t.id AS task, t.started_at, t.completed_at "
+        "SELECT e.kind, e.created_at, COALESCE(r.profile, t.assignee) AS assignee, t.id AS task, t.started_at, t.completed_at "
         "FROM task_events e JOIN tasks t ON t.id = e.task_id "
+        "LEFT JOIN task_runs r ON r.task_id=e.task_id AND r.id=e.run_id "
         "WHERE e.kind IN ('completed','crashed','gave_up','spawned') AND e.created_at > ?",
         (since,),
     ).fetchall()
@@ -505,6 +523,7 @@ def recent_changes(conn: sqlite3.Connection, now: float, limit: int = 40) -> lis
         out.append(
             {
                 "id": r["id"],
+                "sha": r["sha"],
                 "scope": r["scope"],
                 "skill": r["skill"],
                 "file": Path(r["file"]).name,
@@ -799,6 +818,7 @@ def skills_summary(conn: sqlite3.Connection, kconn: sqlite3.Connection | None, n
             changes.append(
                 {
                     "id": r["id"],
+                    "sha": r["sha"],
                     "file": Path(r["file"]).name,
                     "change": r["change"],
                     "at": r["mtime"] or r["seen_at"],
@@ -860,34 +880,45 @@ def proposal_date(p: dict) -> float | None:
 
 
 def decided_proposals(conn: sqlite3.Connection, now: float) -> list[dict]:
-    """Proposals with the owner's decision; an approved one is 'applied' once a skill it names changes afterwards."""
+    """Keep the decision, a later edit and a reviewed adoption distinct."""
     made = decisions()
-    names = {r["skill"].split("/")[-1]: r["skill"] for r in conn.execute("SELECT DISTINCT skill FROM versions")}
+    targets = conn.execute("SELECT DISTINCT scope, skill FROM versions").fetchall()
     out = []
-    for p in proposals():
+    pending = proposals()
+    ids = [str(p["id"]) for p in pending]
+    for p in pending:
+        item = {k: p[k] for k in ("id", "target", "kind", "change", "scope", "why") if k in p}
+        item.update(status="open", date=proposal_date(p))
         d = made.get(str(p["id"]))
-        item = dict(p)
         if d:
-            item["decision"] = d["decision"]
-            item["decidedAt"] = d.get("at")
-            if d["decision"] == "approve":
-                target = str(p.get("target") or "")
-                named = [full for short, full in names.items() if short and re.search(rf"(?<![\w-]){re.escape(short)}(?![\w-])", target)]
-                applied = None
-                if named:
-                    marks = ",".join("?" * len(named))
-                    applied = conn.execute(
-                        f"SELECT MIN(seen_at) FROM versions WHERE skill IN ({marks}) AND change IN ('added','changed','removed') AND seen_at > ?",
-                        (*named, float(d.get("at") or 0)),
-                    ).fetchone()[0]
-                item["status"] = "applied" if applied else ("waiting on the chief" if named else "sent to the chief")
-                if applied:
-                    item["appliedAt"] = applied
-            else:
+            fields = [p.get(k) for k in ("id", "kind", "target", "change")] + [p.get("scope") or "", p.get("why") or ""]
+            body = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+            if (
+                not all(isinstance(field, str) for field in fields)
+                or ids.count(str(p["id"])) != 1
+                or d.get("proposalHash") != hashlib.sha256(body.encode()).hexdigest()
+            ):
+                item["decisionConflict"] = True
+                d = None
+        if d:
+            item.update(decision=d["decision"], decidedAt=d.get("at"), proposalHash=d["proposalHash"])
+            if d["decision"] == "dismiss":
                 item["status"] = "dismissed"
-        else:
-            item["status"] = "open"
-        item["date"] = proposal_date(p)
+            else:
+                item["status"] = "sent to the chief"
+                # An unqualified basename may match a different nested skill
+                # tomorrow. Bind to the producer's two exact fields only.
+                hits = [(s, k) for s, k in targets if p.get("kind") == "skill" and p.get("scope") == s and p.get("target") == k]
+                when = d.get("at")
+                if len(hits) == 1 and type(when) in (int, float) and 0 < when <= now:
+                    found = conn.execute(
+                        "SELECT id, seen_at FROM versions WHERE scope=? AND skill=? "
+                        "AND change IN ('added','changed') AND seen_at>? AND seen_at<=? "
+                        "AND mtime>? AND mtime<=? ORDER BY seen_at,id LIMIT 1",
+                        (*hits[0], when, now, when, now),
+                    ).fetchone()
+                    if found:
+                        item.update(editObservedAt=found[1], editVersion=found[0])
         out.append(item)
     return out
 
@@ -1002,7 +1033,7 @@ def flags(skills: list[dict], desk_cards: list[dict], props: list[dict], now: fl
                         "kind": "worse",
                         "severity": "danger",
                         "skill": s["key"],
-                        "title": f"{label} got worse after {ep['edits']} {'edit' if ep['edits'] == 1 else 'edits'}",
+                        "title": f"{label} needs a check after {ep['edits']} {'edit' if ep['edits'] == 1 else 'edits'}",
                         "detail": (f"On {_and(ep['judgedOn'])}'s cards: " if s["scope"] == "shared" else "") + (ep["verdict"].get("why") or ""),
                     }
                 )
@@ -1146,7 +1177,7 @@ def proposals() -> list[dict]:
     try:
         data = json.loads((OUT / "proposals.json").read_text(encoding="utf-8"))
         items = data.get("items", []) if isinstance(data, dict) else data
-        return [i for i in items if isinstance(i, dict) and i.get("id")][:12]
+        return [i for i in items if isinstance(i, dict) and i.get("id")]
     except (OSError, ValueError):
         return []
 
@@ -1271,7 +1302,8 @@ def main(argv: list[str]) -> int:
             conn.close()
     elif cmd == "revert" and len(argv) > 2:
         discard = int(argv[argv.index("--discard-newer") + 1]) if "--discard-newer" in argv[3:-1] else 0
-        print(revert(int(argv[2]), discard))
+        expected = argv[argv.index("--expected-sha") + 1] if "--expected-sha" in argv else None
+        print(revert(int(argv[2]), discard, expected))
         report()
     else:
         print(__doc__)

@@ -147,9 +147,18 @@ def _walk(root: Path, *, skip: Callable[[PurePosixPath, bool], bool]) -> Iterato
                 yield rel, Path(current) / name
 
 
+def _excluded_children(source: Path, folders: list[Path]) -> list[Path]:
+    """A common parent for scratch or backup storage must never hide the whole source."""
+    root = source.resolve()
+    paths = [folder.resolve() for folder in folders]
+    if root in paths:
+        raise BackupError("Choose a different backup or temporary folder from the folder being backed up.")
+    return [p for p in paths if root in p.parents]
+
+
 def plan_setup(hermes_root: Path, app_dir: Path | None, *, secrets: bool, exclude: list[Path]) -> Plan:
     plan = Plan()
-    excluded = [p.resolve() for p in exclude]
+    excluded = _excluded_children(hermes_root, exclude)
 
     def skip(rel: PurePosixPath, is_dir: bool) -> bool:
         parts = rel.parts
@@ -183,14 +192,21 @@ def plan_setup(hermes_root: Path, app_dir: Path | None, *, secrets: bool, exclud
             continue
         plan.entries.append((arc, src, "db" if name.endswith(".db") else "file"))
     if app_dir and app_dir.is_dir():
-        for rel, src in _walk(app_dir, skip=lambda rel, is_dir: (is_dir and rel.name in _SKIP_DIRS) or _matches(rel.name, _SKIP_FILES)):
+        app_excluded = _excluded_children(app_dir, exclude)
+
+        def skip_app(rel: PurePosixPath, is_dir: bool) -> bool:
+            if (is_dir and rel.name in _SKIP_DIRS) or _matches(rel.name, _SKIP_FILES):
+                return True
+            return bool(app_excluded) and (app_dir / Path(*rel.parts)).resolve() in app_excluded
+
+        for rel, src in _walk(app_dir, skip=skip_app):
             plan.entries.append((f"app/{rel}", src, "file"))
     return plan
 
 
 def plan_second_brain(vault: Path, *, exclude: list[Path]) -> Plan:
     plan = Plan()
-    excluded = [p.resolve() for p in exclude]
+    excluded = _excluded_children(vault, exclude)
 
     def skip(rel: PurePosixPath, is_dir: bool) -> bool:
         full = (vault / Path(*rel.parts)).resolve()
@@ -203,7 +219,9 @@ def plan_second_brain(vault: Path, *, exclude: list[Path]) -> Plan:
 
 def _copy_sqlite(src: Path, dst: Path) -> None:
     """A consistent copy of a live database (SQLite's online backup API; WAL content included)."""
-    source = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True, timeout=30)
+    # A literal # begins a URI fragment and %xx denotes an escaped character.
+    # Encode the filesystem path before adding SQLite's read-only query.
+    source = sqlite3.connect(src.absolute().as_uri() + "?mode=ro", uri=True, timeout=30)
     try:
         target = sqlite3.connect(dst)
         try:

@@ -14,6 +14,46 @@ afterEach(() => {
 
 const ctx = (...path: string[]) => ({ params: Promise.resolve({ path }) });
 
+const readProfile = () => GET(new NextRequest("http://127.0.0.1:3000/api/bridge/profile/test_bot"), ctx("profile", "test_bot"));
+
+it("returns only public profile fields from an older paired bridge", async () => {
+  const old = {
+    ok: true, id: "test_bot", soul: "Description", memory: "Notes", user_memory: "Preferences",
+    model: { provider: "local", default: "example", api_key: "private-value", headers: { authorization: "private-value" } },
+    job: { title: "Work", kanban_status: "ready", details: "private-value" },
+    flavor: { statusNote: "Available", secret: "private-value" },
+    toolsets: ["read", { token: "private-value" }], skills: ["example"], extra: "private-value",
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(old, {
+    headers: { "Content-Length": "777", "Content-Disposition": "private-value", "ETag": "private-value" },
+  })));
+  const response = await readProfile();
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  for (const h of ["content-disposition", "content-length", "etag"]) expect(response.headers.has(h)).toBe(false);
+  expect(await response.json()).toEqual({
+    ok: true, id: "test_bot", soul: "Description", memory: "Notes", userMemory: "Preferences",
+    model: { provider: "local", default: "example" }, job: { title: "Work", kanbanStatus: "ready" },
+    flavor: { status_note: "Available" }, toolsets: ["read"], skills: ["example"],
+  });
+});
+
+it("does not forward profile errors, malformed model fields, foreign IDs or malformed JSON", async () => {
+  const upstream = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ok: true, id: "someone_else", soul: "private-value" }))
+    .mockResolvedValueOnce(new Response("private-value"))
+    .mockResolvedValueOnce(Response.json({ error: "private-value" }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ ok: true, id: "test_bot", model: { default: { token: "private-value" } } }))
+    .mockResolvedValueOnce(Response.json({ ok: true, id: "test_bot", model: "model name", provider: "local" }));
+  vi.stubGlobal("fetch", upstream);
+  for (const status of [502, 502, 403, 200]) {
+    const response = await readProfile();
+    expect(response.status).toBe(status);
+    expect(await response.text()).not.toContain("private-value");
+  }
+  expect((await (await readProfile()).json()).model).toEqual({ default: "model name", provider: "local" });
+});
+
 it("lets an answer that has started finish streaming, however long past the limit", async () => {
   vi.useFakeTimers();
   const chunks = ['{"ok":true,', '"lastId":7,', '"messages":[],"sessionKey":"s"}'];

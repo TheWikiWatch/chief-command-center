@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import "./workspace.css";
 
 import { BOOT_SCRIPT } from "@/lib/app-look";
 import { mono, sans } from "@/lib/fonts";

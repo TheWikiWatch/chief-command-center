@@ -255,6 +255,8 @@ def build(bridge) -> list[Route]:
                 background=(req.qs.get("bg") or [None])[0],
                 draft=(req.qs.get("draft") or [None])[0],
                 choice=(req.qs.get("choice") or [None])[0],
+                durable=max(0, int_q(req, "durable", 0)),
+                conversation=req.q("conversation")[:64],
             )
         )
 
@@ -293,7 +295,11 @@ def build(bridge) -> list[Route]:
         return _cc_push().upsert_subscription(sub if isinstance(sub, dict) else req.body)
 
     def push_test(req: Request):
-        return push.send(req.b("title", identity.assistant_name()), req.b("body", "Test push from Chief"), url=req.b("url", "/"), tag="test")
+        result = push.send(req.b("title", identity.assistant_name()), req.b("body", "Test push from Chief"), url="/", tag="test")
+        sent = int(result.get("sent") or 0)
+        if not sent:
+            return {"ok": False, "sent": 0, "error": "No phone accepted the test. Check alerts on the device."}
+        return {"ok": True, "sent": sent, "gone": int(result.get("gone") or 0)}
 
     def outbox_notify(req: Request):
         bridge.broadcast({"type": "cc_outbox", "at": time.time(), "id": req.body.get("id")})
@@ -321,6 +327,7 @@ def build(bridge) -> list[Route]:
                 "voice": True,
                 "profile": "chief",
                 "longpoll": True,
+                "bridgeCapabilities": {"durableCursor": True, "sendReceipts": True, "scopedApprovals": data.approvals_available()},
                 "hermes": hermes_api.check(),
                 "legacy": legacy_in_use(),
             },
@@ -399,7 +406,7 @@ def build(bridge) -> list[Route]:
         # Voice
         Route(G, "/voice-config", lambda r: voice.voice_config()),
         Route(P, "/transcribe", lambda r: voice.transcribe(r.body), limit=voice.MAX_UPLOAD_BYTES * 2, **A),
-        Route(P, "/speak", lambda r: voice.speak(r.b("text")), **A),
+        Route(P, "/speak", lambda r: voice.speak(r.b("text"), preview_voice_id=r.b("preview_voice_id")), **A),
         Route(G, "/voice/model", lambda r: _guarded(speech_model.status)),
         Route(P, "/voice/model/download", lambda r: _guarded(lambda: speech_model.download(r.b("id", speech_model.DEFAULT_MODEL))), **A),
         Route(P, "/voice/model/cancel", lambda r: _guarded(speech_model.cancel), **A),
@@ -574,7 +581,8 @@ def build(bridge) -> list[Route]:
         Route(P, "/tools/test", lambda r: tools_settings.test_tool(r.body), limit=4 * KB, **A),
         Route(G, "/about", lambda r: _about()),
         # Phone alerts
-        Route(G, "/push/vapidPublicKey", push_call(lambda r: {"ok": True, "publicKey": _cc_push().public_key()})),
+        Route(G, "/push/vapidPublicKey", push_call(lambda r: _cc_push().public_status())),
+        Route(P, "/push/vapidPublicKey", push_call(lambda r: _cc_push().public_status(create=True)), **A),
         Route(G, "/push/subscriptions", push_call(lambda r: {"ok": True, "count": len(_cc_push().load_subs())})),
         Route(P, "/push/subscribe", push_call(push_subscribe)),
         Route(P, "/push/unsubscribe", push_call(lambda r: _cc_push().remove_subscription(r.b("endpoint")))),

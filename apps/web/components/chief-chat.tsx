@@ -467,6 +467,9 @@ export function ChiefChat({
   }, [onThinkingChange]);
 
 
+  const conversation = useRef<string | undefined>(undefined);
+  const tailUid = useRef<number | undefined>(undefined);
+  const headUid = useRef<number | undefined>(undefined);
   const applyTranscript = useCallback(
     (data: Transcript, after: number) => {
       setGenerating(!!data.generating);
@@ -484,6 +487,19 @@ export function ChiefChat({
         readingEarlier.current = false;
         stopSpeech();
         if (after) return;
+      }
+      if (after && data.conversationId && conversation.current && data.conversationId !== conversation.current && !data.reset) {
+        // No page from a different conversation may be appended, even if row ids overlap.
+        reread.current = true;
+        generation.current += 1;
+        return;
+      }
+      conversation.current = data.conversationId;
+      tailUid.current = data.lastDurableId ?? data.messages?.find(m => m.id === data.lastId)?.durableId;
+      if (!after || data.reset || !historyPrimed.current) {
+        earlierCursor.current = data.cursor ?? null;
+        headUid.current = data.cursorDurableId;
+        setEarlier({ more: data.more ?? true, loading: false, error: "" });
       }
       const canPrime = !!(data.sessionKey || (data.messages || []).length);
       if (!historyPrimed.current) {
@@ -507,7 +523,6 @@ export function ChiefChat({
         const lastCopy = rows.reduce((n, m) => (m.uid && known.has(m.uid) ? Math.max(n, m.id) : n), 0);
         raiseSpeakFloor(lastCopy || rows.reduce((n, m) => Math.max(n, m.id), data.lastId || 0));
         lastIdRef.current = data.lastId || 0;
-        earlierCursor.current = null;
         generation.current += 1;
         readingEarlier.current = false;
         setMessages(rows);
@@ -524,6 +539,12 @@ export function ChiefChat({
         return;
       }
       if (data.messages?.length) {
+        if (!readingEarlier.current && messagesRef.current.length + data.messages.length > MAX_KEPT_MESSAGES) {
+          // Trimming a previously complete transcript makes earlier history available again.
+          earlierCursor.current = null;
+          headUid.current = undefined;
+          setEarlier(e => e.more ? e : { ...e, more: true });
+        }
         setMessages((prev) => mergeMsgs(prev, data.messages, readingEarlier.current ? Number.POSITIVE_INFINITY : MAX_KEPT_MESSAGES));
         const replays = data.messages.filter((m) => m.replay).length;
         if (replays) {
@@ -557,7 +578,7 @@ export function ChiefChat({
     // An open long-poll is the chat connected and waiting for news, not a chat gone quiet.
     if (live) transcriptHealth.pending();
     try {
-      const data = await fetchTranscript(after, signal, live, after ? noticeSince.current : 0);
+      const data = await fetchTranscript(after, signal, live, after ? noticeSince.current : 0, tailUid.current, conversation.current);
       if (signal.aborted) {
         reread.current ||= fromTop;
         return;
@@ -629,6 +650,7 @@ export function ChiefChat({
     const oldest = messages.reduce((n, m) => (m.id > 0 && m.id < 1e12 ? Math.min(n, m.id) : n), Number.POSITIVE_INFINITY);
     if (!Number.isFinite(oldest)) return;
     let before = Math.min(oldest, earlierCursor.current ?? oldest);
+    let durable = before === earlierCursor.current && headUid.current ? headUid.current : messages.find(m => m.id === before)?.durableId;
     // Earlier pages include the conversation archived at the chief's last compaction; the thread already
     // shows its kept tail as the copies Hermes re-inserted (flagged replay), so skip their originals.
     const copies = new Set(messages.filter(m => m.replay).map(m => `${m.role}|${sameText(m.content || "")}`));
@@ -642,17 +664,30 @@ export function ChiefChat({
       let more = true;
       // A page can be all tool calls or copies: read on (a few pages) until something shows.
       for (let page = 0; page < 3 && more && !found.length; page++) {
-        const data = await fetchEarlier(before);
+        const data = durable || conversation.current ? await fetchEarlier(before, undefined, durable, conversation.current) : await fetchEarlier(before);
         if (asked !== generation.current) break;
+        if (data.reset) {
+          applyTranscript(data, 0);
+          return;
+        }
+        if (data.conversationId && conversation.current && data.conversationId !== conversation.current) {
+          reread.current = true;
+          setEarlier(e => ({ ...e, loading: false, error: "" }));
+          return;
+        }
         found = data.messages.filter(m => !have.has(m.id) && !m.replay && m.id < oldest && !copies.has(`${m.role}|${sameText(m.content || "")}`));
         more = !!data.more;
-        before = typeof data.cursor === "number" ? Math.min(before, data.cursor) : before;
+        const cursor = data.cursor ?? Math.min(...data.messages.map(m => m.id));
+        if (!Number.isFinite(cursor) || cursor >= before) { more = false; break; }
+        before = cursor;
+        durable = data.cursorDurableId ?? data.messages.find(m => m.id === cursor)?.durableId;
       }
       if (asked !== generation.current) {
         setEarlier(e => ({ ...e, loading: false }));
         return;
       }
       earlierCursor.current = before;
+      headUid.current = durable;
       if (found.length) {
         readingEarlier.current = true;
         setMessages(prev => [...found.filter(m => !prev.some(p => p.id === m.id)), ...prev]);
@@ -661,10 +696,12 @@ export function ChiefChat({
     } catch (error) {
       setEarlier(e => ({ ...e, loading: false, error: asked === generation.current ? friendlyError(error, "Couldn't load earlier messages.") : "" }));
     }
-  }, [messages]);
+  }, [messages, applyTranscript]);
 
   // Back at the newest messages: the rows Load earlier added may be trimmed again.
   const releaseEarlier = useCallback(() => {
+    earlierCursor.current = null;
+    headUid.current = undefined;
     readingEarlier.current = false;
   }, []);
 
@@ -818,6 +855,7 @@ export function ChiefChat({
       // another thread is open by now.
       const result = await sendToChief(trimmed, attachments, clientId, thread);
       // Accepted by the bridge but refused: not something a retry fixes.
+      if (result.uncertain) throw Object.assign(new Error("Delivery is unconfirmed. Check this conversation before sending again."), { status: 422 });
       if (!result.ok) throw Object.assign(new Error(result.error || `${assistantName()} did not accept the message.`), { status: 422 });
       retrySend.current = null;
       setPendingFiles(current => current.filter(item => !files.some(file => file.id === item.id)));
@@ -912,8 +950,19 @@ export function ChiefChat({
     setText((current) => (current.trim() ? `${item.text}\n\n${current}` : item.text));
   }
 
+  // A workflow handoff must never answer a clarification, attach a draft, change chats,
+  // run a slash command or enter the offline queue. Only a positive receipt means sent.
   const sendRef = useRef<ChatSend>(sendBody);
-  sendRef.current = sendBody;
+  sendRef.current = async (body) => {
+    if (!connected || authFailed || busyRef.current || inflight.current || questionRef.current || choice || approval ||
+        thread !== currentChatThread() || !body.trim() || body.trimStart().startsWith("/")) {
+      throw Object.assign(new Error("Check the active chat and finish any pending question before sending this request."), { unsent: true });
+    }
+    const result = await sendToChief(body, [], newSendId(), thread);
+    if (result.uncertain || !result.ok) throw new Error(result.error || "Check this chat for a receipt before trying again.");
+    setPendingReply(true);
+    fx("send");
+  };
   useEffect(() => {
     onSendReady?.(body => sendRef.current(body));
     return () => onSendReady?.(null);
@@ -938,7 +987,9 @@ export function ChiefChat({
   }
 
   function chooseApproval(choice: ApprovalChoice) {
-    if (!approval || resolvingRef.current) return;
+    if (!approval || resolvingRef.current || thread !== currentChatThread()) return;
+    if ((choice === "once" && approval.allowOnce === false) || (choice === "session" && approval.allowSession === false) ||
+        (choice === "always" && approval.allowPermanent === false)) return;
     const requestId = approval.requestId;
     resolvingRef.current = true;
     setResolving(true);

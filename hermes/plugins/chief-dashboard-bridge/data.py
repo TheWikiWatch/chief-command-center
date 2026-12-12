@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 import logging
 import os
@@ -14,7 +16,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import yaml
 
@@ -97,6 +99,8 @@ _DENIED_NAMES = {
     "auth.json",
     "state.db",
     "credentials.json",
+    "command_center_vapid.json",
+    "command_center_push_subscriptions.json",
     ".netrc",
     ".token",
     "id_rsa",
@@ -318,8 +322,8 @@ def list_roster() -> dict[str, Any]:
                     "look": looks.read_face(meta.get("ui_meta"), entry.name),
                     "pet": looks.active_pet(entry, entry.name),
                     "avatarUrl": avatar,
-                    "model": str(model.get("default") or ""),
-                    "provider": str(model.get("provider") or ""),
+                    "model": model.get("default") if isinstance(model.get("default"), str) else "",
+                    "provider": model.get("provider") if isinstance(model.get("provider"), str) else "",
                     "flavor": flav.get("flavor") or "",
                     "isChief": entry.name == "chief",
                 }
@@ -424,7 +428,7 @@ def work_status() -> dict[str, Any]:
     if not db_path.is_file():
         return {"workers": workers, "jobs": jobs}
 
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
@@ -494,7 +498,7 @@ def _session_keys_from_db() -> list[str]:
     if not db_path.is_file():
         return []
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True)
         try:
             rows = conn.execute(
                 "SELECT session_key FROM sessions "
@@ -541,7 +545,9 @@ def model_override(session_key: str) -> dict[str, str] | None:
     override = entry.get("model_override") if isinstance(entry, dict) else None
     if not isinstance(override, dict) or not str(override.get("model") or "").strip():
         return None
-    return {"model": str(override["model"]), "provider": str(override.get("provider") or "")}
+    if not isinstance(override["model"], str):
+        return None
+    return {"model": override["model"], "provider": override["provider"] if isinstance(override.get("provider"), str) else ""}
 
 
 def _known_session_keys() -> list[str]:
@@ -561,56 +567,43 @@ def _known_session_keys() -> list[str]:
     return keys
 
 
-def resolve_session_key(override: str = "", *, command_center_ready: bool = False) -> dict[str, Any]:
+def command_center_keys(channel: str) -> tuple[str, str]:
+    return f"agent:main:command_center:dm:{channel}", f"agent:chief:command_center:dm:{channel}"
+
+
+def resolve_session_key(override: str = "", *, command_center_ready: bool = False, home_key: str | None = None) -> dict[str, Any]:
     cc_on = _command_center_enabled()
     cc_home = _cc_home()
-    cc_dm = f"agent:main:command_center:dm:{cc_home}"
-    # A saved Discord session must not receive dashboard sends after Discord is off.
-    if cc_on and override and ":discord:" in override:
-        logger.warning("ignoring discord session override while command center is enabled")
-        override = ""
-    if override and ":command_center:" in override:
-        if not cc_on and not command_center_ready:
+    home_keys = command_center_keys(cc_home)
+    if cc_on or ":command_center:" in override:
+        # Ask the adapter for its actual namespace. Older siblings have no
+        # resolver: match the configured DM exactly, never the first DM on disk.
+        if not cc_on or (home_key is not None and home_key not in home_keys):
             return {"sessionKey": "", "kind": "adapter-unavailable", "bound": False, "platform": "command_center", "userId": cc_home}
-        return {
-            "sessionKey": override,
-            "kind": "command_center" if command_center_ready else "command_center-pending",
-            "bound": bool(command_center_ready),
-            "userId": cc_home,
-            "platform": "command_center",
-        }
-    if override and not cc_on:
-        kind = "override"
-        if ":discord:" in override:
-            kind = "discord"
-        return {"sessionKey": override, "kind": kind, "bound": True, "platform": "discord"}
-    user = _allowed_user_id()
-    keys = _known_session_keys()
-    if cc_on:
-        chosen = cc_dm
-        if cc_dm not in keys:
-            for key in keys:
-                # Another thread's session (dm:<owner>.t-…) is never the main chat.
-                if ":command_center:dm:" in key and not re.search(r":dm:[^:]*\.t-[0-9a-f]+$", key):
-                    chosen = key
-                    break
-        known = chosen in keys
+        chosen = home_key or (override if override in home_keys else None)
+        known = chosen is not None
+        if chosen is None:
+            keys = set(_known_session_keys())
+            chosen = next((k for k in home_keys if k in keys), home_keys[0])
+            known = chosen in keys
+        bound = command_center_ready and known
         return {
             "sessionKey": chosen,
-            "kind": "command_center" if command_center_ready and known else "command_center-pending",
-            "bound": bool(command_center_ready and known),
+            "kind": "command_center" if bound else "command_center-pending",
+            "bound": bound,
             "userId": cc_home,
             "platform": "command_center",
         }
+    user = _allowed_user_id()
+    if user and override in {f"agent:{ns}:discord:dm:{user}" for ns in ("main", "chief")}:
+        return {"sessionKey": override, "kind": "discord", "bound": True, "platform": "discord", "userId": user}
+    keys = [k for k in _known_session_keys() if k.startswith(("agent:main:discord:", "agent:chief:discord:"))]
     dm = f"agent:main:discord:dm:{user}" if user else ""
     if dm and dm in keys:
         return {"sessionKey": dm, "kind": "dm", "bound": True, "userId": user, "platform": "discord"}
     for k in keys:
-        if ":discord:dm:" in k and (not user or k.endswith(":" + user) or k.endswith(user)):
+        if user and k.endswith(":discord:dm:" + user):
             return {"sessionKey": k, "kind": "dm", "bound": True, "userId": user, "platform": "discord"}
-    for k in keys:
-        if ":discord:group:" in k and user and k.endswith(":" + user) and ":thread:" not in k:
-            return {"sessionKey": k, "kind": "group-fallback", "bound": True, "userId": user, "platform": "discord"}
     if dm:
         return {"sessionKey": dm, "kind": "dm-pending", "bound": False, "userId": user, "platform": "discord"}
     return {"sessionKey": "", "kind": "unbound", "bound": False, "userId": user}
@@ -702,11 +695,36 @@ def _content_parts(value: Any) -> bool:
     return False
 
 
-def parse_message_content(content: Any) -> tuple[str, list[dict[str, Any]]]:
+_PRIVATE_BLOCKS = {
+    "thinking",
+    "reasoning",
+    "redacted_thinking",
+    "reasoning_text",
+    "tool_call",
+    "tool_use",
+    "tool_result",
+    "function_call",
+    "function_call_output",
+}
+
+
+def parse_message_content(content: Any, *, decoded: bool = False) -> tuple[str, list[dict[str, Any]]]:
     attachments: list[dict[str, Any]] = []
     if content is None:
         return "", attachments
     if isinstance(content, str):
+        if decoded:
+            return _extract_media_from_text(content)
+        if content.startswith("\x00json:"):
+            # Hermes stores structured blocks behind a NUL sentinel. A string
+            # payload is an escaped literal and must not be decoded twice.
+            try:
+                decoded = json.loads(content[6:])
+            except ValueError:
+                return "", []
+            if isinstance(decoded, str):
+                return _extract_media_from_text(decoded)
+            return parse_message_content(decoded)
         s = content.strip()
         if s.startswith("{") or s.startswith("["):
             try:
@@ -724,6 +742,8 @@ def parse_message_content(content: Any) -> tuple[str, list[dict[str, Any]]]:
                 texts.append(t)
                 attachments.extend(a)
             elif isinstance(item, dict):
+                if item.get("type") in _PRIVATE_BLOCKS:
+                    continue
                 attachments.extend(_lift_blocks(item))
                 if item.get("type") == "text" or "text" in item:
                     t, a = _extract_media_from_text(str(item.get("text") or ""))
@@ -731,13 +751,8 @@ def parse_message_content(content: Any) -> tuple[str, list[dict[str, Any]]]:
                     attachments.extend(a)
         return "".join(texts), attachments
     if isinstance(content, dict):
-        attachments.extend(_lift_blocks(content))
-        if "text" in content:
-            t, a = _extract_media_from_text(str(content.get("text") or ""))
-            attachments.extend(a)
-            return t, attachments
-        return str(content), attachments
-    return str(content), attachments
+        return parse_message_content([content])
+    return "", []
 
 
 _INLINE_EXTS = {
@@ -971,7 +986,7 @@ def _denied_file(path: Path) -> bool:
         return True
     for part in path.parts:
         low = part.lower()
-        if low in {".ssh", ".gnupg", "mcp-tokens"}:
+        if low in {".ssh", ".gnupg", "mcp-tokens", ".aws", ".azure", ".kube", ".docker"}:
             return True
     return False
 
@@ -1074,9 +1089,27 @@ def file_is_allowed(raw: str) -> tuple[Path, str] | None:
 
 
 def _message_session_id(conn: sqlite3.Connection, session_key: str) -> str:
-    """Discord session_key lives on sessions; messages.session_id is sessions.id."""
+    """Prefer Hermes' current routing index over timestamps (e.g. /resume an older chat)."""
     if not session_key:
         return ""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_routing'").fetchone():
+        scope = str((chief_home() / "sessions").resolve())
+        row = conn.execute(
+            "SELECT entry_json FROM gateway_routing WHERE session_key = ? AND scope IN (?, '') ORDER BY scope = ? DESC LIMIT 1",
+            (session_key, scope, scope),
+        ).fetchone()
+        if row:
+            entry = json.loads(row[0])
+            if entry.get("session_key", session_key) != session_key:
+                return ""
+            sid = str(entry.get("session_id") or "")
+            if not sid:
+                return ""
+            # A stale or mismatched mirror must not route a read to another chat.
+            owner = conn.execute("SELECT session_key FROM sessions WHERE id = ?", (sid,)).fetchone()
+            if owner and owner[0] and owner[0] != session_key:
+                raise TranscriptUnavailable("Session ownership changed.")
+            return sid
     try:
         row = conn.execute(
             "SELECT id FROM sessions WHERE session_key = ? ORDER BY last_activity_at DESC LIMIT 1",
@@ -1131,23 +1164,54 @@ def _replay_window(conn: sqlite3.Connection, session_id: str) -> tuple[int, int 
     return int(marker["id"]), (int(end["id"]) if end and end["id"] is not None else None)
 
 
-def head_id(session_key: str) -> int:
-    """The newest row the chat shows (see _shown): a cheap "anything new?" for the long-poll."""
+def _has_display_slots(conn, sid, columns) -> bool:
+    if not {"display_order", "compacted"} <= columns:
+        return False
+    # A read-only plugin must not trigger the legacy backfill write.
+    missing = "display_order IS NULL"
+    if "display_identity" in columns:
+        missing += " OR display_identity IS NULL"
+    return (
+        conn.execute(
+            f"SELECT 1 FROM messages WHERE session_id = ? AND (active=1 OR compacted=1) AND ({missing}) LIMIT 1",
+            (sid,),
+        ).fetchone()
+        is None
+    )
+
+
+def _display_head(conn, sid) -> int:
+    row = conn.execute("SELECT MAX(display_order) FROM messages WHERE session_id = ? AND (active = 1 OR compacted = 1)", (sid,)).fetchone()
+    return int(row[0] or 0)
+
+
+def poll_head(session_key: str, *, with_cursor: bool = False) -> tuple[tuple[str, int], int]:
+    """Probe the logical cursor once per held request. Subsequent polls compare
+    physical row IDs, avoiding schema and display-index scans every half second."""
     db_path = chief_home() / "state.db"
     if not session_key or not db_path.is_file():
-        return 0
+        return ("", 0), 0
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("BEGIN")
             sid = _message_session_id(conn, session_key)
-            row = conn.execute(f"SELECT MAX(id) AS id FROM messages WHERE session_id = ? AND {_shown(conn)}", (sid,)).fetchone()
-            return int(row["id"] or 0) if row else 0
+            raw = int(conn.execute(f"SELECT MAX(id) FROM messages WHERE session_id = ? AND {_shown(conn)}", (sid,)).fetchone()[0] or 0)
+            if with_cursor:
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+                if _has_display_slots(conn, sid, columns):
+                    return (sid, raw), _display_head(conn, sid)
+            return (sid, raw), raw
         finally:
             conn.close()
     except Exception:
         logger.debug("head id read failed", exc_info=True)
-        return 0
+        return ("", 0), 0
+
+
+def head_id(session_key: str) -> int:
+    return poll_head(session_key, with_cursor=True)[1]
 
 
 def has_rows_before(session_key: str, before_id: int) -> bool:
@@ -1157,12 +1221,13 @@ def has_rows_before(session_key: str, before_id: int) -> bool:
     if not session_key or not before_id or not db_path.is_file():
         return False
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
             sid = _message_session_id(conn, session_key)
+            key = "display_order" if _has_display_slots(conn, sid, _message_columns(conn)) else "id"
             row = conn.execute(
-                f"SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ? AND id < ? AND role IN ('user', 'assistant') AND {_displayed(conn)}) AS found",
+                f"SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ? AND {key} < ? AND role IN ('user', 'assistant') AND {_displayed(conn)}) AS found",
                 (sid, before_id),
             ).fetchone()
             return bool(row and row["found"])
@@ -1192,15 +1257,6 @@ def _all_replay_windows(conn: sqlite3.Connection, session_id: str) -> list[tuple
 
 def _message_columns(conn: sqlite3.Connection) -> set[str]:
     return {str(row[1]) for row in conn.execute("PRAGMA table_info(messages)")}
-
-
-def _message_rows(conn: sqlite3.Connection, where: str, params: tuple) -> list[sqlite3.Row]:
-    """Transcript rows with Hermes's `display_kind` (how its own viewers draw a row: `hidden`, `steer`, `failed_turn`…),
-    its `display_metadata`, and `message_uid` (one message across the copies a rewrite or a compaction writes), NULL on a
-    store too old for them."""
-    have = _message_columns(conn)
-    extra = ", ".join(col if col in have else f"NULL AS {col}" for col in ("display_kind", "display_metadata", "message_uid"))
-    return conn.execute(f"SELECT id, role, content, timestamp, tool_calls, {extra} FROM messages WHERE {where}", params).fetchall()
 
 
 _REFUSED = "content_refused"
@@ -1233,12 +1289,12 @@ def _refused_notice(raw: Any) -> str:
     return str(entry.get("notice") or "").strip() if isinstance(entry, dict) else ""
 
 
-def _taken_back(conn: sqlite3.Connection, row_id: int) -> bool:
+def _taken_back(conn: sqlite3.Connection, row_id: int, sid: str) -> bool:
     """Whether the newest row a reader has is no longer in the conversation: Hermes's `/retry` (Send again, Retry)
     deletes the live rows and writes them again with new ids, a rewind or `/undo` archives what was taken back.
     A row compaction archived (`compacted`) is still there: its copies are flagged `replay`."""
     compacted = "compacted" if "compacted" in _message_columns(conn) else "1"
-    row = conn.execute(f"SELECT active, {compacted} AS compacted FROM messages WHERE id = ?", (row_id,)).fetchone()
+    row = conn.execute(f"SELECT active, {compacted} AS compacted FROM messages WHERE id = ? AND session_id = ?", (row_id, sid)).fetchone()
     return row is None or not (row["active"] or row["compacted"])
 
 
@@ -1265,77 +1321,254 @@ def _steer_text(raw: Any) -> str:
         return ""
 
 
-def transcript(session_key: str, after_id: int = 0, limit: int = 120, before_id: int = 0) -> dict[str, Any]:
+def _codex_final(raw: Any) -> str:
+    """Only assistant final output. Never fall back to commentary, reasoning or tool payloads."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return ""
+    finals = []
+    for item in raw if isinstance(raw, (list, tuple)) else ():
+        if (
+            not isinstance(item, dict)
+            or item.get("type") != "message"
+            or item.get("role") != "assistant"
+            or item.get("phase") not in (None, "final", "final_answer")
+            or not isinstance(item.get("content"), list)
+        ):
+            continue
+        text = "".join(
+            block["text"] for block in item["content"] if isinstance(block, dict) and block.get("type") == "output_text" and isinstance(block.get("text"), str)
+        )
+        if text.strip():
+            finals.append(text)
+    return "\n".join(finals)
+
+
+def _visible_row(row: dict) -> bool:
+    if row.get("display_kind") == "hidden" or row.get("_compressed_summary"):
+        return False
+    meta = row.get("display_metadata")
+    for _ in range(2):
+        if not isinstance(meta, str) or not meta:
+            break
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return False
+    return not (isinstance(meta, dict) and meta.get("model_only"))
+
+
+def _display_page(conn, sid, columns, after, before, durable, count, indexed):
+    """Read a bounded page using Hermes' stable display slots on indexed stores.
+
+    The v1 reader owns the projection. Older SQLite releases with complete slots
+    use the same keyset order and prefer the live copy. No writer, migrations or
+    model replay APIs. Unindexed stores keep legacy row cursors and replay guards.
+    """
+    if indexed:
+        try:
+            from persistence_assembly import open_persistence_reader
+        except ImportError:
+            open_persistence_reader = None
+        if open_persistence_reader:
+            with open_persistence_reader(chief_home(), patience_s=1, record_init_error=False) as reader:
+                anchor = before or after
+                page = reader.messages.transcript_segment_page(
+                    sid, latest=bool(before or not after), after=(anchor, durable or anchor) if anchor else None, count=count
+                )
+                rows = [dict(slot.message.as_openai_message(), id=slot.position, decoded=True, durable_id=int(slot.durable_id)) for slot in page.messages]
+                return rows, True, page.full, page.edge, True
+
+    fields = [
+        f
+        for f in ("role", "content", "timestamp", "tool_calls", "display_kind", "display_metadata", "_compressed_summary", "codex_message_items", "message_uid")
+        if f in columns
+    ]
+    key = "display_order" if indexed else "id"
+    params = [sid]
+    criteria = ["session_id = ?"]
+    if indexed or (before and "compacted" in columns):
+        criteria.append("(active = 1 OR compacted = 1)")
+    elif not before:
+        criteria.append(_shown(conn))
+    if before or after:
+        criteria.append(f"{key} {'<' if before else '>'} ?")
+        params.append(before or after)
+    newest = before or not after
+    direction = "DESC" if newest else "ASC"
+    query = f"SELECT {key} FROM messages WHERE {' AND '.join(criteria)} GROUP BY {key} ORDER BY {key} {direction} LIMIT ?"
+    params.append(count)
+    if indexed:
+        query = (
+            f"WITH page AS ({query}) SELECT page.display_order AS id, {', '.join(fields)} "
+            "FROM page JOIN messages ON messages.id = (SELECT id FROM messages WHERE session_id = ? "
+            "AND display_order = page.display_order AND (active = 1 OR compacted = 1) "
+            "ORDER BY active DESC, id DESC LIMIT 1) ORDER BY page.display_order"
+        )
+        params.append(sid)
+    else:
+        query = f"SELECT id, {', '.join(fields)} FROM messages WHERE {' AND '.join(criteria)} ORDER BY id {direction} LIMIT ?"
+    rows = [dict(r) for r in conn.execute(query, params)]
+    if not indexed and newest:
+        rows.reverse()
+    return rows, indexed, len(rows) == count, None, False
+
+
+class TranscriptUnavailable(RuntimeError):
+    pass
+
+
+def transcript(
+    session_key: str, after_id: int = 0, limit: int = 120, before_id: int = 0, *, durable_id: int = 0, conversation: str = "", archive_for: str | None = None
+) -> dict[str, Any]:
     """Rows after `after_id` (oldest first), the latest `limit` (after_id 0), or with `before_id` the
     page before it (Load earlier: `more` says whether older rows exist, `cursor` is the next `before`).
-    Load earlier also reads rows archived by context compaction (active = 0): that is the conversation
-    before the chief's last compaction. The copies each compaction re-inserted are flagged `replay`.
-    When the row at `after_id` was taken back (see _taken_back), the answer is the latest page with `reset`:
-    the reader shows it instead of what it had."""
+    A modern cursor consists of the display position plus a stable durable ID.
+    The newest row of a moved handoff can have a much older durable ID."""
     db_path = chief_home() / "state.db"
     messages: list[dict[str, Any]] = []
     if not session_key or not db_path.is_file():
         return {"sessionKey": session_key, "messages": messages, "lastId": after_id}
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+    except (sqlite3.Error, OSError) as exc:
+        raise TranscriptUnavailable from exc
     conn.row_factory = sqlite3.Row
     cursor = after_id
+    cursor_durable = 0
     older = False
     trimmed = False
-    reset = False
     scanned_from = before_id
+    scanned_durable = 0
+    prior = conversation
+    reset = False
     try:
-        sid = _message_session_id(conn, session_key)
-        fetch = max(limit * 6, 240)
-        if after_id and not before_id and _taken_back(conn, after_id):
-            reset, after_id, cursor = True, 0, 0
-        if before_id:
-            rows = _message_rows(conn, f"session_id = ? AND id < ? AND {_displayed(conn)} ORDER BY id DESC LIMIT ?", (sid, before_id, fetch))
-            rows = list(reversed(rows))
-            older = len(rows) == fetch
-            scanned_from = rows[0]["id"] if rows else before_id
-        elif after_id:
-            rows = _message_rows(conn, f"session_id = ? AND {_shown(conn)} AND id > ? ORDER BY id ASC LIMIT ?", (sid, after_id, fetch))
+        conn.execute("BEGIN")
+        if archive_for is not None:
+            if not archive_for or not conn.execute("SELECT 1 FROM sessions WHERE id = ? AND session_key = ?", (session_key, archive_for)).fetchone():
+                raise TranscriptUnavailable("Archive moved.")
+            sid = session_key
         else:
-            rows = _message_rows(conn, f"session_id = ? AND {_shown(conn)} ORDER BY id DESC LIMIT ?", (sid, fetch))
-            rows = list(reversed(rows))
-        window = _replay_window(conn, sid)
-        windows = _all_replay_windows(conn, sid) if before_id else ([window] if window else [])
+            sid = _message_session_id(conn, session_key)
+        rewinds = 0
+        if "rewind_count" in {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}:
+            record = conn.execute("SELECT rewind_count FROM sessions WHERE id = ?", (sid,)).fetchone()
+            rewinds = int(record[0] or 0) if record else 0
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+        fetch = max(limit * 6, 240)
+        indexed = _has_display_slots(conn, sid, columns)
+        conversation = hashlib.sha256(f"{sid}:{rewinds}:{indexed}".encode()).hexdigest()[:20]
+        reset = bool(prior and conversation != prior)
+        if after_id and not before_id and not reset:
+            if indexed:
+                reset = not conn.execute(
+                    f"SELECT 1 FROM messages WHERE session_id = ? AND display_order = ? AND {_displayed(conn)} LIMIT 1",
+                    (sid, after_id),
+                ).fetchone()
+            else:
+                reset = _taken_back(conn, after_id, sid)
+        if reset:
+            after_id = before_id = durable_id = scanned_from = cursor = 0
+        rows, indexed, full, edge, native = _display_page(conn, sid, columns, after_id, before_id, durable_id, fetch, indexed)
+        if native and after_id:
+            cursor_durable = durable_id
+        if indexed and rows and rows[0]["id"] <= 0:
+            raise TranscriptUnavailable("Invalid display cursor")
+        if not after_id:
+            older = full
+            if edge:
+                scanned_from, scanned_durable = edge
+            elif rows:
+                scanned_from, scanned_durable = rows[0]["id"], rows[0].get("durable_id", 0)
+        windows = []
+        if not indexed and any(not row.get("message_uid") for row in rows):
+            if before_id:
+                windows = _all_replay_windows(conn, sid)
+            elif window := _replay_window(conn, sid):
+                windows = [window]
+        # A compacted logical message keeps its UID even when its timestamp
+        # changes. Probe the page's UIDs in a single pass on older stores.
+        originals = {}
+        uids = {r["message_uid"] for r in rows if r.get("message_uid")} if not indexed else set()
+        if uids:
+            active = "AND (active=1 OR compacted=1)" if "compacted" in columns else ""
+            # Legacy SQLite builds may accept only 999 query parameters.
+            keys = list(uids)
+            for start in range(0, len(keys), 900):
+                batch = keys[start : start + 900]
+                originals.update(
+                    conn.execute(
+                        f"SELECT message_uid, MIN(id) FROM messages WHERE session_id = ? {active} "
+                        f"AND message_uid IN ({','.join('?' for _ in batch)}) GROUP BY message_uid",
+                        (sid, *batch),
+                    )
+                )
         for row in rows:
             if after_id and len(messages) >= limit:
                 break
-            cursor = row["id"]
+            cursor, cursor_durable = row["id"], row.get("durable_id", 0)
             role = str(row["role"] or "")
-            kind = str(row["display_kind"] or "")
-            # Scaffolding for the model that Hermes's own viewers never draw.
-            if role in _SKIP_ROLES or kind == "hidden":
+            if role in _SKIP_ROLES or not _visible_row(row):
                 continue
+            kind = str(row.get("display_kind") or "")
+            props: dict[str, Any] = {}
+            if cursor_durable:
+                props["durableId"] = cursor_durable
+            # A compaction copy of a row the reader has already seen: history, never a new reply.
+            uid = row.get("message_uid")
+            moved = after_id and row.get("durable_id", row["id"]) <= after_id < row["id"]
+            replay = originals[uid] < row["id"] if uid in originals else any(start < row["id"] and (end is None or row["id"] < end) for start, end in windows)
+            if moved or replay:
+                props["replay"] = True
             if role == "tool":
                 # A question the chief asked with `clarify`, and the owner's answer.
                 from .chat_state import asked_from_tool_row
 
-                asked = asked_from_tool_row(row["content"])
+                asked = asked_from_tool_row(row.get("content"))
                 if asked:
                     messages.append(
-                        {"id": row["id"], "role": "assistant", "content": "", "timestamp": row["timestamp"], "tools": [], "attachments": [], "asked": asked}
+                        {
+                            **props,
+                            "id": row["id"],
+                            "role": "assistant",
+                            "content": "",
+                            "timestamp": row.get("timestamp"),
+                            "tools": [],
+                            "attachments": [],
+                            "asked": asked,
+                        }
                     )
                     continue
                 # A bot asking for a connection (Connect card), or a sign-in link from Hermes's own connectors.
                 from .connections import connect_from_tool_row
 
-                connect = connect_from_tool_row(row["content"])
+                connect = connect_from_tool_row(row.get("content"))
                 if connect:
                     messages.append(
-                        {"id": row["id"], "role": "assistant", "content": "", "timestamp": row["timestamp"], "tools": [], "attachments": [], "connect": connect}
+                        {
+                            **props,
+                            "id": row["id"],
+                            "role": "assistant",
+                            "content": "",
+                            "timestamp": row.get("timestamp"),
+                            "tools": [],
+                            "attachments": [],
+                            "connect": connect,
+                        }
                     )
                 continue
             if role not in {"user", "assistant"}:
                 continue
-            names = _tool_names(row["tool_calls"])
-            content, attachments = parse_message_content(row["content"])
+            names = _tool_names(row.get("tool_calls"))
+            content, attachments = parse_message_content(row.get("content"), decoded=row.get("decoded", False))
+            if role == "assistant" and not content.strip() and not attachments:
+                content, attachments = _extract_media_from_text(_codex_final(row.get("codex_message_items")))
             if role == "user":
                 # Sent while the chief worked: what the owner typed, not the frame around it.
                 if kind == "steer":
-                    content = _steer_text(row["content"]) or content
+                    content = _steer_text(row.get("content")) or content
                 content = strip_agent_attachment_notes(strip_origin(content))
                 # A scheduled job's message that Hermes copied into the conversation (`attach_to_session`,
                 # the morning brief) keeps its context for Chief; the chat already shows it as a notice.
@@ -1352,16 +1585,17 @@ def transcript(session_key: str, after_id: int = 0, limit: int = 120, before_id:
                 "id": row["id"],
                 "role": role,
                 "content": content,
-                "timestamp": row["timestamp"],
+                "timestamp": row.get("timestamp"),
                 "tools": names,
                 "attachments": attachments,
             }
-            if row["message_uid"]:
+            item.update(props)
+            if row.get("message_uid"):
                 item["uid"] = row["message_uid"]
             if kind == "steer" and role == "user":
                 item["steered"] = True
             if kind == _REFUSED and role == "user":
-                item["refused"] = {"notice": _refused_notice(row["display_metadata"])}
+                item["refused"] = {"notice": _refused_notice(row.get("display_metadata"))}
             # Hermes's closing line for a failed turn: the chat shows it as a quiet marker, never as a reply (nor reads
             # it aloud). 0.22.5 types it (`failed_turn`), and says why: a restart cut the turn off, or it didn't finish.
             if role == "assistant" and not names:
@@ -1371,30 +1605,51 @@ def transcript(session_key: str, after_id: int = 0, limit: int = 120, before_id:
                     item["failedTurn"] = True
                     if reason := failed_turn_reason(content):
                         item["failedReason"] = reason
-            # A compaction copy of a row the reader has already seen: history, never a new reply.
-            if any(row["id"] > w[0] and (w[1] is None or row["id"] < w[1]) for w in windows):
-                item["replay"] = True
             messages.append(item)
         if after_id:
+            if edge and len(messages) < limit:
+                cursor, cursor_durable = edge
             messages = messages[:limit]
         elif len(messages) > limit:
-            older = older or bool(before_id)
+            older = True
             trimmed = True
             messages = messages[-limit:]
-    except Exception:
-        logger.debug("transcript query failed", exc_info=True)
+        # A native page excludes model-only rows, including trailing slots.
+        # Advance over those only when the requested page is fully consumed.
+        if indexed and not before_id and (not after_id or (not full and len(messages) < limit)):
+            head = _display_head(conn, sid)
+            if head > cursor:
+                cursor, cursor_durable = head, 0
+        if not after_id:
+            if trimmed and messages:
+                scanned_from = messages[0]["id"]
+                scanned_durable = messages[0].get("durableId", 0)
+            if not indexed and not older and not before_id:
+                # Latest uses only active/refused rows. Load earlier includes compacted rows.
+                if scanned_from:
+                    older = bool(
+                        conn.execute(
+                            f"SELECT 1 FROM messages WHERE session_id = ? AND id < ? AND {_displayed(conn)} AND role IN ('user','assistant') LIMIT 1",
+                            (sid, scanned_from),
+                        ).fetchone()
+                    )
+    except Exception as exc:
+        logger.debug("transcript query failed: %s", type(exc).__name__)
+        raise TranscriptUnavailable from exc
     finally:
         conn.close()
-    if before_id:
-        # The next page starts before the oldest row read (or shown, when this page was cut to `limit`),
-        # so rows filtered out here are never read twice. `more` when anything older is left.
-        nxt = messages[0]["id"] if trimmed and messages else scanned_from
-        return {"sessionKey": session_key, "messages": messages, "lastId": nxt, "cursor": nxt, "more": older}
-    last = cursor if after_id else (messages[-1]["id"] if messages else cursor)
-    page = {"sessionKey": session_key, "messages": messages, "lastId": last}
+    result = {"sessionKey": session_key, "conversationId": conversation, "messages": messages, "lastId": scanned_from if before_id else cursor}
+    if not after_id:
+        result.update(cursor=scanned_from, more=older)
+        if scanned_durable:
+            result["cursorDurableId"] = scanned_durable
     if reset:
-        page["reset"] = True
-    return page
+        result["reset"] = True
+    if before_id:
+        return result
+    if cursor_durable:
+        result["lastDurableId"] = cursor_durable
+    return result
 
 
 _NO_SUCH_BOT = "That bot isn't on the team any more."
@@ -1405,7 +1660,7 @@ def profile_peek(name: str) -> dict[str, Any]:
         return {"ok": False, "error": _NO_SUCH_BOT}
     root = install_root()
     home = profiles_dir(root) / name
-    if not home.is_dir() or named_profile_is_deleted(home):
+    if not home.is_dir() or not home.resolve().is_relative_to(profiles_dir(root).resolve()) or named_profile_is_deleted(home):
         return {"ok": False, "error": _NO_SUCH_BOT}
     cfg = load_yaml(home / "config.yaml")
     meta = load_yaml(home / "profile.yaml")
@@ -1428,7 +1683,7 @@ def profile_peek(name: str) -> dict[str, Any]:
     def read_md(rel: str) -> str:
         p = home / rel
         try:
-            return p.read_text(encoding="utf-8") if p.is_file() else ""
+            return p.read_text(encoding="utf-8") if p.is_file() and p.resolve().is_relative_to(home.resolve()) else ""
         except OSError:
             return ""
 
@@ -1438,73 +1693,118 @@ def profile_peek(name: str) -> dict[str, Any]:
         "soul": read_md("SOUL.md"),
         "memory": read_md("memories/MEMORY.md"),
         "userMemory": read_md("memories/USER.md"),
-        "toolsets": [str(t) for t in enabled],
+        "toolsets": [t for t in enabled if isinstance(t, str)],
         "skills": skill_names,
-        "model": (cfg.get("model") or {}) if isinstance(cfg.get("model"), dict) else {},
+        "model": {key: value for key, value in subdict(cfg, "model").items() if key in ("provider", "default") and isinstance(value, str)},
         "description": desc,
         "job": job or None,
         "flavor": flavor,
     }
 
 
+def _approval_api():
+    """Prefer the 1.0 package. Use the older location only when the package is absent."""
+    loaded = sys.modules.get("approval.gate")
+    if loaded is not None:
+        return loaded
+    try:
+        from approval import gate
+    except ModuleNotFoundError as exc:
+        if exc.name != "approval":
+            raise
+        gate = sys.modules.get("tools.approval")
+        if gate is None:
+            from tools import approval as gate
+    return gate
+
+
+def approvals_available() -> bool:
+    try:
+        api = _approval_api()
+        return callable(getattr(api, "get_pending_gateway_approval", None)) and (
+            callable(getattr(api, "resolve_gateway_approval_card", None)) or callable(getattr(api, "resolve_gateway_approval", None))
+        )
+    except Exception:
+        return False
+
+
 def pending_approval(session_key: str) -> dict[str, Any] | None:
-    """Oldest unresolved gateway exec approval for the bound Discord session."""
+    """Oldest unresolved gateway exec approval for the bound Chief session."""
     if not session_key:
         return None
-    from . import hermes_api
-
     try:
-        get_pending_gateway_approval = hermes_api.get("tools.approval", "get_pending_gateway_approval")
-        list_gateway_approvals = hermes_api.get("tools.approval", "list_gateway_approvals")
-    except hermes_api.HermesMissing:
-        return None  # logged once by hermes_api, and reported on /health
+        api = _approval_api()
+    except Exception:
+        return None
     try:
-        pending = get_pending_gateway_approval(session_key)
-        if not pending:
-            items = list_gateway_approvals(session_key)
+        pending = api.get_pending_gateway_approval(session_key)
+        if not pending and callable(getattr(api, "list_gateway_approvals", None)):
+            items = api.list_gateway_approvals(session_key)
             pending = items[0] if items else None
-        if not pending:
+        if not pending or not pending.get("request_id"):
             return None
         smart = bool(pending.get("smart_denied"))
-        allow_permanent = pending.get("allow_permanent")
-        if allow_permanent is None:
-            allow_permanent = not smart
-        allow_session = pending.get("allow_session")
-        if allow_session is None:
-            allow_session = not smart
+        command = str(pending.get("command") or "")
+        allow_once = bool(command.strip()) and pending.get("allow_once", True) is True and not pending.get("deny_only") and not pending.get("card_deny_only")
+        allow_session = allow_once and not smart and pending.get("allow_session", True) is True
+        allow_permanent = allow_session and pending.get("allow_permanent", True) is True
         return {
             "requestId": str(pending.get("request_id") or ""),
-            "command": str(pending.get("command") or ""),
+            "command": command,
             "reason": str(pending.get("description") or pending.get("reason") or ""),
             "patternKey": str(pending.get("pattern_key") or ""),
-            "allowPermanent": bool(allow_permanent),
-            "allowSession": bool(allow_session),
+            "allowOnce": allow_once,
+            "allowPermanent": allow_permanent,
+            "allowSession": allow_session,
         }
     except Exception:
         logger.debug("pending approval read failed", exc_info=True)
         return None
 
 
-def resolve_approval(session_key: str, request_id: str, choice: str) -> dict[str, Any]:
+def resolve_approval(session_key: str, request_id: str, choice: str, *, actor=None, adapter=None) -> dict[str, Any]:
     allowed = {"once", "session", "always", "deny"}
     if not request_id.strip():
-        return {"ok": False, "error": "That request isn't waiting for an answer any more."}
+        return {"ok": False, "error": "request ID required"}
     if choice not in allowed:
-        return {"ok": False, "error": "That isn't one of the request's choices. Pick one of its buttons."}
+        return {"ok": False, "error": "bad choice"}
     if not session_key:
-        return {"ok": False, "error": "There's no conversation to answer in yet."}
-    from . import hermes_api
-
+        return {"ok": False, "error": "no session bound"}
     try:
-        resolve_gateway_approval = hermes_api.get("tools.approval", "resolve_gateway_approval")
-    except hermes_api.HermesMissing:
-        return {"ok": False, "error": "This Hermes can't answer approvals from the app (see Status)."}
-    try:
-        n = resolve_gateway_approval(session_key, choice, request_id=request_id or None)
+        pending = pending_approval(session_key)
+        if not pending or pending["requestId"] != request_id:
+            return {"ok": False, "error": "This approval is no longer pending."}
+        flag = {"once": "allowOnce", "session": "allowSession", "always": "allowPermanent"}.get(choice)
+        if flag and not pending[flag]:
+            return {"ok": False, "error": "This approval does not allow that choice."}
+        api = _approval_api()
+        card: Callable[..., int] | None = getattr(api, "resolve_gateway_approval_card", None)
+        if callable(card):
+            # Detect 0.23.0's three-argument card *before* calling. Newer
+            # resolvers check deny-only state and actor policy under the same
+            # lock. A refusal or exception must never reach a weaker resolver.
+            signature = inspect.signature(card)
+            try:
+                signature.bind(session_key, choice, request_id, actor_id=actor, extra={})
+            except TypeError:
+                if hasattr(api, "list_gateway_approval_authority") or tuple(signature.parameters) != ("session_key", "choice", "request_id"):
+                    return {"ok": False, "error": "Approval authorization is unavailable."}
+                n = card(session_key, choice, request_id)
+            else:
+                extra = getattr(getattr(adapter, "config", None), "extra", None)
+                if not actor or extra is None:
+                    return {"ok": False, "error": "Approval identity is unavailable."}
+                n = card(session_key, choice, request_id, actor_id=actor, extra=extra)
+        elif hasattr(api, "list_gateway_approval_authority"):
+            return {"ok": False, "error": "Approval authorization is unavailable."}
+        else:
+            n = api.resolve_gateway_approval(session_key, choice, request_id=request_id)
+        if not n:
+            return {"ok": False, "error": "Approval expired or was refused by Hermes."}
         return {"ok": True, "resolved": int(n)}
     except Exception:
-        logger.warning("resolve approval failed", exc_info=True)
-        return {"ok": False, "error": "Couldn't answer that request. Try again."}
+        logger.warning("resolve approval failed")
+        return {"ok": False, "error": "resolve failed"}
 
 
 def avatar_bytes(name: str) -> tuple[bytes, str] | None:

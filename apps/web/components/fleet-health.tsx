@@ -203,7 +203,10 @@ export function FleetHealth({
         <RuntimeCard health={data} />
       </Section>
 
-      <Section title="Proposals" count={data.proposals.filter((p) => !p.status || p.status === "open").length} hint="From the weekly distill · Sundays 5pm">
+      <Section title="Proposals" count={data.proposals.filter((p) => !p.status || p.status === "open").length} hint="Weekly review">
+        <p className="mb-2 text-callout text-fg-2">Approval asks {assistant} to apply the reviewed change. A later edit alone does not prove it helped.</p>
+        {data.review?.source === "unavailable" ? <p role="alert" className="mb-3 text-warn">The current queue could not be verified. Decisions are paused.</p> : null}
+        {data.review && data.review.unmatchedApproved + data.review.unmatchedDismissed > 0 ? <p className="mb-3 text-caption text-fg-2">Outside this queue · {data.review.unmatchedApproved} approved · {data.review.unmatchedDismissed} dismissed</p> : null}
         <Proposals items={data.proposals} onSendToChief={onSendToChief} onDecided={reload} />
       </Section>
     </div>
@@ -231,7 +234,9 @@ export const VERDICT: Record<string, string> = {
 };
 
 export const STATUS: Record<string, { label: string; tone: string }> = {
-  applied: { label: "Applied", tone: "bg-ok/15 text-ok" },
+  applied: { label: "Unverified edit", tone: "bg-fill-2 text-fg-2" },
+  conflict: { label: "Check revision", tone: "bg-warn/15 text-warn" },
+  "edit observed": { label: "Edit observed", tone: "bg-fill-2 text-fg-2" },
   // Keys are the ledger's status strings; {name} is the chief's display name.
   "waiting on the chief": { label: "Waiting on {name}", tone: "bg-warn/15 text-warn" },
   "sent to the chief": { label: "Sent to {name}", tone: "bg-fill-2 text-fg-2" },

@@ -158,11 +158,17 @@ def request_prompt_refresh(home: Path) -> None:
     try:
         from . import hermes_api
 
-        session_db = hermes_api.get("hermes_state", "SessionDB")
-        with session_db(db_path=home / "state.db") as db:
-            db.request_prompt_refresh()
-    except Exception:
-        logger.debug("prompt refresh request failed for %s", home.name, exc_info=True)
+        assembly = hermes_api.prompt_backend()
+        if assembly is None:
+            session_db = hermes_api.get("hermes_state", "SessionDB")
+            with session_db(db_path=home / "state.db") as db:
+                db.request_prompt_refresh()
+        else:
+            # v1's compatibility SessionDB lacks this method. Scope to the edited profile, even for a worker.
+            with assembly.open_persistence(assembly.profile_scope(home=home), eager=True) as store:
+                store.sessions.request_prompt_refresh()
+    except Exception as exc:
+        logger.debug("prompt refresh request failed (%s)", type(exc).__name__)
 
 
 def _keep_version(home: Path, text: str) -> None:

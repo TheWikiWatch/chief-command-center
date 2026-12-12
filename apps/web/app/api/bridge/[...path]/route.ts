@@ -93,6 +93,7 @@ async function forward(req: NextRequest, path: string[]) {
     clearTimeout(timer);
     req.signal.removeEventListener("abort", onGone);
   };
+  const profile = req.method === "GET" && path[0] === "profile";
   let upstream: Response;
   try {
     upstream = await fetch(target, {
@@ -103,6 +104,7 @@ async function forward(req: NextRequest, path: string[]) {
       ...(body ? { duplex: "half" as const } : {}),
       cache: "no-store",
       signal: controller.signal,
+      ...(profile ? { redirect: "manual" as const } : {}),
     });
   } catch {
     finish();
@@ -110,6 +112,13 @@ async function forward(req: NextRequest, path: string[]) {
   }
   clearTimeout(timer);
   timer = setTimeout(() => stop(new DOMException("The answer stalled", "TimeoutError")), Math.max(timeoutMs, BODY_GRACE_MS));
+  if (profile) {
+    try {
+      return await profileResponse(upstream, path[1]);
+    } finally {
+      finish();
+    }
+  }
   // A new Second Brain folder takes effect in Today and Vault on the next request.
   if (req.method === "POST" && rel === "setup/second-brain") invalidateSecondBrain();
 
@@ -219,4 +228,66 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
 export async function PUT(req: NextRequest, ctx: Ctx) {
   const { path } = await ctx.params;
   return proxy(req, path);
+}
+
+/** Installed bridges can return the entire model configuration in Look.
+ * Copy only fields used by the profile view and known job metadata. Never
+ * forward upstream errors or headers from the unsanitized representation. */
+const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+
+function unavailable(status = 502) {
+  return Response.json({ ok: false, error: "Profile unavailable." }, { status, headers });
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function text(value: unknown) {
+  return typeof value === "string" ? value : undefined;
+}
+
+function names(value: unknown) {
+  return Array.isArray(value) ? value.filter(item => typeof item === "string") : [];
+}
+
+async function profileResponse(upstream: Response, id: string) {
+  if (upstream.status !== 200) {
+    await upstream.body?.cancel().catch(() => undefined);
+    return unavailable(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502);
+  }
+  const data: unknown = await upstream.json().catch(() => null);
+  if (!record(data)) return unavailable();
+  if (data.ok === false) return unavailable(200);
+  if (data.ok !== true || data.id !== id) return unavailable();
+
+  const model = record(data.model) ? data.model : {};
+  const flavor = record(data.flavor) ? data.flavor : {};
+  const job = record(data.job) ? data.job : null;
+  const started = job?.startedAt ?? job?.started_at;
+  return Response.json({
+    ok: true, id,
+    description: text(data.description),
+    soul: text(data.soul),
+    memory: text(data.memory),
+    userMemory: text(data.userMemory ?? data.user_memory),
+    toolsets: names(data.toolsets),
+    skills: names(data.skills),
+    model: {
+      default: text(model.default) ?? text(data.model),
+      provider: text(model.provider) ?? text(data.provider),
+    },
+    flavor: {
+      flavor: text(flavor.flavor) ?? text(data.flavor),
+      pin: text(flavor.pin),
+      status_note: text(flavor.status_note ?? flavor.statusNote),
+    },
+    job: job && {
+      title: text(job.title),
+      status: text(job.status),
+      kanbanStatus: text(job.kanbanStatus ?? job.kanban_status),
+      taskId: text(job.taskId ?? job.task_id),
+      startedAt: typeof started === "number" && Number.isFinite(started) ? started : text(started),
+    },
+  }, { headers });
 }

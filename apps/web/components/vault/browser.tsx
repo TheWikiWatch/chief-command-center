@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode } from "react";
+import { type ReactNode, type Ref } from "react";
 import { BookOpenIcon, ChevronRightIcon, FileCodeIcon, FileIcon, FileImageIcon, FileTextIcon, FileVideoCameraIcon, FolderIcon, HistoryIcon, HouseIcon, MusicIcon, SearchIcon, XIcon } from "@/components/icons";
 import { displayName, kindOfName, type Recent, type VaultEntry, type VaultHit, type VaultKind } from "@/lib/vault-client";
 import { useAssistantName } from "@/lib/identity";
@@ -18,6 +18,7 @@ export function Browser({
   searchError,
   recents,
   openPath,
+  searchRef,
   onQuery,
   onDir,
   onOpen,
@@ -30,6 +31,7 @@ export function Browser({
   searchError: string;
   recents: Recent[];
   openPath?: string;
+  searchRef?: Ref<HTMLInputElement>;
   onQuery: (q: string) => void;
   onDir: (dir: string) => void;
   onOpen: (entry: VaultEntry) => void;
@@ -42,6 +44,7 @@ export function Browser({
         <label className="flex min-h-11 items-center gap-2.5 rounded-full border border-line-2 bg-card px-4 text-body text-fg-3 focus-within:border-[rgb(var(--c-ink)/0.26)]">
           <SearchIcon size={17} />
           <input
+            ref={searchRef}
             value={query}
             onChange={(e) => onQuery(e.target.value)}
             placeholder="Search the vault"
@@ -153,7 +156,7 @@ export function Row({
     <button
       type="button"
       onClick={onClick}
-      className={`press group flex min-h-12 w-full items-center gap-3 rounded-ctl px-2.5 py-1.5 text-left transition-colors duration-fast ${
+      className={`vault-entry press group flex min-h-12 w-full items-center gap-3 rounded-ctl px-2.5 py-1.5 text-left transition-colors duration-fast ${
         active ? "bg-fill-2" : "hover:bg-fill-1"
       }`}
     >

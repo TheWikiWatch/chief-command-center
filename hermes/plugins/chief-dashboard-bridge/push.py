@@ -77,13 +77,16 @@ def send(
     session: Any = None,
 ) -> dict[str, Any]:
     """Send one alert to every subscribed device now (blocking). Use ``enqueue`` from gateway code."""
-    subs = vapid.load_subs()
+    try:
+        subs = vapid.load_subs()
+    except (OSError, ValueError):
+        return {"ok": False, "error": "Phone subscriptions unavailable.", "sent": 0}
     if not subs:
         return {"ok": True, "sent": 0, "skipped": "no subscriptions"}
     try:
         key = vapid.private_key()
-    except (OSError, ValueError) as exc:
-        return {"ok": False, "error": f"vapid not configured: {exc}", "sent": 0}
+    except (OSError, TypeError, ValueError):
+        return {"ok": False, "error": "Phone alert identity unavailable.", "sent": 0}
     headers = {"Urgency": urgency}
     topic = _topic(tag)
     if topic:
@@ -106,11 +109,11 @@ def send(
         if outcome == "sent":
             sent += 1
         elif outcome == "gone":
-            gone.append(sub.get("endpoint") or "")
+            gone.append(sub)
         else:
-            errors.append(detail)
+            errors.append("Alert could not be delivered.")
     if gone:
-        vapid.save_subs([s for s in vapid.load_subs() if s.get("endpoint") not in gone])
+        vapid.prune_expired(gone)
     if errors:
         logger.warning("push %s: %d sent, %d failed: %s", tag, sent, len(errors), errors[0])
     else:
@@ -178,28 +181,28 @@ def notify_approval(approval: dict) -> bool:
     rid = str(approval.get("requestId") or "")
     if not rid:
         return False
-    command = plain_text(approval.get("command") or approval.get("reason") or "", 160)
+    thread = approval.get("thread")
     return enqueue(
         f"{identity.assistant_name()} needs your approval",
-        command or "Open the app to allow or deny.",
+        "Open the app to review this request.",
         tag=f"approval-{rid}",
         ttl=APPROVAL_TTL,
         urgency="high",
-        open_={"tab": "chat", "approval": rid},
+        open_={"tab": "chat", "approval": rid, **({"thread": thread} if thread else {})},
     )
 
 
-def notify_question(question: str, clarify_id: str) -> bool:
+def notify_question(question: str, clarify_id: str, thread: str = "main") -> bool:
     """The chief asked the owner a question and is waiting. High urgency; tapping opens the chat."""
     if not clarify_id:
         return False
     return enqueue(
         f"{identity.assistant_name()} has a question",
-        plain_text(question or "", 160) or "Open the app to answer.",
+        "Open the app to answer.",
         tag=f"question-{clarify_id}",
         ttl=APPROVAL_TTL,
         urgency="high",
-        open_={"tab": "chat"},
+        open_={"tab": "chat", **({"thread": thread} if thread != "main" else {})},
     )
 
 

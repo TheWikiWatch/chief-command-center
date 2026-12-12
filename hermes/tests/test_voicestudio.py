@@ -181,7 +181,7 @@ class BridgePluginVoiceTests(unittest.TestCase):
         p.last_error = "timed out"
         with patch.object(self.voice, "plugin_tts_provider", return_value=p):
             status = self.voice._fallback_status("voicestudio")
-        self.assertEqual(status["reason"], "timed out")
+        self.assertEqual(status, {"at": p.last_fallback})
         p.last_fallback = time.time() - 3600
         with patch.object(self.voice, "plugin_tts_provider", return_value=p):
             self.assertIsNone(self.voice._fallback_status("voicestudio"))

@@ -36,6 +36,7 @@ import { engine, envFor, hermesCommit, hermesUpstream, logLine, preUpdateBackup,
 import { bridgeToken, legacyTokenFiles, readUpdateKey, rotateBridgeToken } from "./secrets";
 import { assistantName, bootSteps, ctx, hiddenLaunch, log, setStep, uiOrigin, uiUrl } from "./state";
 import { Store } from "./store";
+import { runJsonTool } from "./python";
 import { Supervisor, type SupervisorEvent } from "./supervisor";
 import { APP_ID, type ChiefLook, handOff, helperCopy, lookFromPage, markReady, PACKAGE_NAME, readResult, resultFile, resultMessage, runStage, updaterDir } from "./update-helper";
 import { compareVersions, Updater, type Release } from "./updater";
@@ -176,11 +177,44 @@ async function decideGateway(): Promise<"own" | "external" | "quit"> {
   return "own";
 }
 
+// Preserve the adopted installation on this specific signed bridge-only release.
+function guardedStart() {
+  return ctx.store.startup53 === "protected";
+}
+let preparedKey = "";
+
+async function guardedProvision() {
+  const { ports } = ctx.store.value;
+  const helper = path.join(process.resourcesPath, "python", "chief_upgrade.py");
+  return runJsonTool(payloadLayout(ctx.paths.payload).python, ["-I", "-S", helper, String(ports.bridge), String(ports.ui)], {
+    env: { ...toolEnv("gateway"), HERMES_HOME: profileHome(ctx.hermesRoot) },
+    startError: "The protected update could not start.", badAnswer: "The protected update could not verify this installation.",
+  });
+}
+
 const boot = createBoot({
   setStep,
   showBootPage: () => showBootPage(bootSteps()),
   missing: () => missing(ctx.paths),
   loadToken: () => {
+    if (guardedStart()) {
+      const settings = ctx.store.value;
+      if (ctx.store.problem || !settings.adopted || !settings.sharedGatewayLock || settings.ownLedger ||
+          !process.env.LOCALAPPDATA || path.resolve(settings.hermesRoot).toLowerCase() !== path.join(process.env.LOCALAPPDATA, "hermes").toLowerCase() ||
+          existsSync(path.join(ctx.paths.appDir, "adopt-token.txt")) || !safeStorage.isEncryptionAvailable()) {
+        throw new Error("This update requires a matching adopted profile.");
+      }
+      ctx.hermesRoot = settings.hermesRoot;
+      try {
+        ctx.token = safeStorage.decryptString(readFileSync(path.join(ctx.paths.secrets, "bridge-token.bin")));
+        if (ctx.token.length < 32) throw new Error();
+      } catch {
+        throw new Error("Existing app keys unavailable.");
+      }
+      log.addSecret(ctx.token);
+      log.addSecret(readUpdateKey(ctx.paths.secrets, safeStorage));
+      return;
+    }
     // The migration hands over an existing install's bridge token once (so phones and scripts stay authorized);
     // it is sealed here and the plain copy removed.
     const handover = path.join(ctx.paths.appDir, "adopt-token.txt");
@@ -205,24 +239,30 @@ const boot = createBoot({
     const newer = ctx.store.value.lastVersion;
     return `Your data was last opened by a newer version of the app${newer ? ` (${newer})` : ""}, which this version can't read. Install ${newer || "that version"} or a newer one, and ${assistantName()} opens as before.`;
   },
-  endLeftovers: () => endLeftovers().catch((error) => log.warn("boot.leftovers-failed", { error })),
-  choosePorts,
+  endLeftovers: () => guardedStart() ? Promise.resolve() : endLeftovers().catch((error) => log.warn("boot.leftovers-failed", { error })),
+  choosePorts: async () => {
+    if (!guardedStart()) return choosePorts();
+    const { bridge, ui } = ctx.store.value.ports;
+    if (![bridge, ui].every(p => Number.isInteger(p) && p > 0 && p < 65536) ||
+        gatewayOwner(ctx.hermesRoot, "").state !== "none" || alive(ctx.gateway) || alive(ctx.web) ||
+        !(await isFree(bridge)) || !(await isFree(ui))) throw new Error("The existing app must shut down completely.");
+  },
   restoreJournalExists: () => existsSync(path.join(ctx.paths.appDir, "restore", "restore-journal.json")),
-  recover: () => engine()(["recover", "--state-dir", path.join(ctx.paths.appDir, "restore")]) as Promise<{ ok: boolean; action?: string }>,
+  recover: () => guardedStart() ? Promise.resolve({ ok: false, action: "blocked", error: "Finish the earlier restore first." }) : engine()(["recover", "--state-dir", path.join(ctx.paths.appDir, "restore")]) as Promise<{ ok: boolean; action?: string }>,
   provisionKey,
-  lastProvisionKey: () => ctx.store.value.provisionKey || "",
+  lastProvisionKey: () => guardedStart() ? "" : ctx.store.value.provisionKey || "",
   // About a hundred small files on each side; one that can't be read counts as changed (provisioning puts it back).
   pluginEdited: async () => {
     const digests = await Promise.all([pluginDigest(path.join(ctx.paths.plugins, "chief-dashboard-bridge")), pluginDigest(installedPlugin(ctx.hermesRoot))]).catch(() => null);
     return !digests || digests[0] !== digests[1];
   },
-  provision: () =>
+  provision: () => guardedStart() ? guardedProvision() :
     runPython(ctx.paths.provision, ["--plugins-src", ctx.paths.plugins, "--bridge-port", String(ctx.store.value.ports.bridge), ...(ctx.store.value.adopted ? ["--adopted"] : [])], {
       ...toolEnv("gateway"),
       HERMES_HOME: profileHome(ctx.hermesRoot),
       PYTHONPATH: payloadLayout(ctx.paths.payload).pythonPath.join(";"),
     }),
-  saveProvisionKey: (key) => ctx.store.save({ provisionKey: key }),
+  saveProvisionKey: (key) => { if (guardedStart()) preparedKey = key; else ctx.store.save({ provisionKey: key }); },
   // First launch of a new version that brings a different Hermes: a local backup before Hermes starts and
   // migrates anything. An update that keeps the same Hermes build can't migrate the data, so it skips the
   // backup (it is the whole setup, databases included, and takes minutes on a large install).
@@ -236,10 +276,15 @@ const boot = createBoot({
   },
   backup: (onProgress) => preUpdateBackup(onProgress),
   recordStart: () => {
+    if (guardedStart()) return;
     recordInstall(ctx.paths.appDir, app.getVersion(), ctx.store.value.lastVersion);
     ctx.store.save({ lastVersion: app.getVersion(), dataSchema: DATA_SCHEMA, lastHermes: hermesCommit() });
   },
-  claimGateway,
+  claimGateway: async () => {
+    if (!guardedStart()) return claimGateway();
+    if (gatewayOwner(ctx.hermesRoot, "").state !== "none") throw new Error("Another gateway is running.");
+    return "own" as const;
+  },
   startGateway: () => ctx.gateway.start(),
   gatewayUp: (external) => waitFor(() => bridgeHealth(ctx.store.value.ports.bridge, ctx.token), external ? 10_000 : 1_000),
   gatewayDetail: () => ctx.gateway.detail,
@@ -276,7 +321,18 @@ async function runBoot() {
     version,
     attempts: () => ctx.store.value.bootAttempts,
     healthyVersion: () => ctx.store.value.healthyVersion,
-    saveAttempts: (bootAttempts, healthy) => ctx.store.save({ bootAttempts, ...(healthy ? { healthyVersion: version } : {}) }),
+    saveAttempts: (bootAttempts, healthy) => {
+      if (!guardedStart()) return ctx.store.save({
+        bootAttempts, ...(healthy ? { healthyVersion: version } : {}),
+        ...(app.isPackaged && version === "0.1.53" ? { setup53: "standard" as const } : {}),
+      });
+      // A failed attempt must leave the old version, hash and schema together for retries.
+      if (healthy && preparedKey) {
+        recordInstall(ctx.paths.appDir, version, ctx.store.value.lastVersion);
+        ctx.store.save({ bootAttempts, lastVersion: version, healthyVersion: version, lastHermes: hermesCommit(),
+          dataSchema: DATA_SCHEMA, provisionKey: preparedKey, setup53: "protected" });
+      }
+    },
     boot: () => boot.run(),
     previous: async () => (await ctx.updater.rollbackOptions().catch(() => []))[0]?.version ?? "",
     offer: (to, attempts) => {
@@ -363,7 +419,13 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
   app.setAppUserModelId("org.chiefcommandcenter.desktop");
   app.whenReady().then(async () => {
     ctx.paths = resolvePaths({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), env: process.env });
-    ctx.store = new Store(ctx.paths.appDir);
+    ctx.store = new Store(ctx.paths.appDir, app.isPackaged && app.getVersion() === "0.1.53");
+    if (ctx.store.startup53 === "blocked") {
+      dialog.showErrorBox("Command Center needs its original settings",
+        "The saved installation or its update history could not be verified. Restore the matching desktop settings before reopening. No profile was provisioned.");
+      app.exit(1);
+      return;
+    }
     log.info("app.start", { version: app.getVersion(), packaged: app.isPackaged, hidden: hiddenLaunch() });
     if (ctx.store.problem === "restored") log.warn("settings.restored", { detail: "desktop.json couldn't be read; its backup was used" });
     if (ctx.store.problem === "unreadable") log.error("settings.unreadable", { detail: "desktop.json and its backup couldn't be read; running on defaults, and the file is left as it is" });
@@ -535,7 +597,7 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
     session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) =>
       permissionCheckAllowed(permission, requestingOrigin, uiOrigin(), (details as { mediaType?: string }).mediaType),
     );
-    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: ctx.store.value.startAtLogin, args: ["--hidden"] });
+    if (app.isPackaged && !guardedStart()) app.setLoginItemSettings({ openAtLogin: ctx.store.value.startAtLogin, args: ["--hidden"] });
     registerIpc({ run: runBoot });
     createWindow();
     // A helper waiting on this start (after an update, or a failed one) closes its window once this one is up.

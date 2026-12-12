@@ -177,8 +177,47 @@ it("describes schedules and results in plain words", () => {
   expect(lastResult({ lastRun: "x", lastStatus: "ok" })).toEqual({ text: "Ran fine", bad: false });
   expect(lastResult({ lastRun: "x", lastStatus: "blocked_config" })).toEqual({ text: "Blocked", bad: true });
   expect(lastResult({ lastRun: "x", lastStatus: "delivery_failed" })?.bad).toBe(true);
+  expect(lastResult({ lastRun: "x", lastStatus: "delivery_queued" })).toEqual({ text: "Delivery pending", bad: false, pending: true });
   // Hermes 0.23: a run the owner stopped is not a failure.
   expect(lastResult({ lastRun: "x", lastStatus: "cancelled" })).toEqual({ text: "Stopped", bad: false, stopped: true });
+});
+
+it("a queued result stays pending in the list and details until Hermes confirms delivery", async () => {
+  ROUTINES.push({ ...ROUTINES[0], id: "q5", name: "Queued result", lastRun: "2026-10-01T06:00:00", lastStatus: "delivery_queued", lastError: null });
+  try {
+    route();
+    render(<RoutinesTab people={[]} />);
+    const row = await screen.findByRole("button", { name: /Queued result/ });
+    expect(within(row).getByText("Delivery pending")).toBeTruthy();
+    fireEvent.click(row);
+    await waitFor(() => expect(screen.getByText("Delivery pending")).toHaveClass("text-fg-3"));
+    expect(screen.queryByText(/^(Failed|Ran fine)$/)).toBeNull();
+  } finally {
+    ROUTINES.pop();
+  }
+});
+
+it.each(["ok", "delivery_failed"])("refreshes a previously queued delivery until it becomes %s, then stops", async (status) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const before = ROUTINES[0];
+  try {
+    ROUTINES[0] = { ...before, lastRun: "2026-10-01T06:00:00", lastStatus: "delivery_queued" };
+    route();
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).endsWith("/routines")).length;
+    render(<RoutinesTab people={[]} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Morning brief/ }));
+    await waitFor(() => expect(screen.getByText("Delivery pending")).toHaveClass("text-fg-3"));
+    const pending = reads();
+    ROUTINES[0] = { ...ROUTINES[0], lastStatus: status };
+    await vi.advanceTimersByTimeAsync(RUN_WATCH_MS * 4);
+    expect(await screen.findByText(status === "ok" ? "Ran fine" : "Ran, not delivered")).toBeTruthy();
+    expect(reads()).toBe(pending + 1);
+    await vi.advanceTimersByTimeAsync(RUN_WATCH_MS * 8);
+    expect(reads()).toBe(pending + 1);
+  } finally {
+    ROUTINES[0] = before;
+    vi.useRealTimers();
+  }
 });
 
 it("a run the owner stopped says Stopped, not Failed", async () => {

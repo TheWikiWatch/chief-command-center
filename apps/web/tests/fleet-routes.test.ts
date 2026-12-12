@@ -58,10 +58,12 @@ it("passes the later-edit count the viewer saw to the ledger, and rejects a bad 
     const { POST } = await import("@/app/api/fleet/revert/route");
     const { NextRequest } = await import("next/server");
     const req = (body: unknown) => new NextRequest("http://127.0.0.1:3000/api/fleet/revert", { method: "POST", headers: { origin: "http://127.0.0.1:3000", host: "127.0.0.1:3000" }, body: JSON.stringify(body) });
-    expect((await POST(req({ id: 7, discardNewer: 2 }))).status).toBe(200);
-    expect(runLedger).toHaveBeenLastCalledWith(["revert", "7", "--discard-newer", "2"]);
-    expect((await POST(req({ id: 8 }))).status).toBe(200);
-    expect(runLedger).toHaveBeenLastCalledWith(["revert", "8"]);
+    const expectedSha = "c".repeat(64);
+    expect((await POST(req({ id: 7, discardNewer: 2 }))).status).toBe(409);
+    expect((await POST(req({ id: 7, discardNewer: 2, expectedSha }))).status).toBe(200);
+    expect(runLedger).toHaveBeenLastCalledWith(["revert", "7", "--discard-newer", "2", "--expected-sha", expectedSha]);
+    expect((await POST(req({ id: 8, expectedSha }))).status).toBe(200);
+    expect(runLedger).toHaveBeenLastCalledWith(["revert", "8", "--expected-sha", expectedSha]);
     expect((await POST(req({ id: 7, discardNewer: "all" }))).status).toBe(400);
   } finally {
     vi.doUnmock("@/lib/server/fleet");
@@ -73,7 +75,7 @@ it("decisions are shared through decisions.json and show before the ledger runs 
   try {
     writeFileSync(path.join(dir, "report.json"), JSON.stringify({
       generatedAt: Date.now() / 1000,
-      proposals: [{ id: "20260927-1", status: "open" }, { id: "20260927-2", status: "applied", decision: "approve" }],
+      proposals: [{ id: "20260927-1", kind: "skill", target: "alpha", change: "fix", status: "open" }, { id: "20260927-2", kind: "skill", target: "beta", change: "verify", status: "applied", decision: "approve" }],
       flags: [{ id: "proposal:20260927-1", kind: "proposal", proposal: "20260927-1" }, { id: "churn:x", kind: "churn" }],
     }));
     process.env.CHIEF_LEARNING_DIR = dir;
@@ -84,13 +86,15 @@ it("decisions are shared through decisions.json and show before the ledger runs 
     const req = (body: unknown) => new NextRequest("http://127.0.0.1:3000/api/fleet/decide", { method: "POST", headers: { origin: "http://127.0.0.1:3000", host: "127.0.0.1:3000" }, body: JSON.stringify(body) });
     expect((await POST(req({ id: "../../etc", decision: "approve" }))).status).toBe(400);
     expect((await POST(req({ id: "20260927-1", decision: "maybe" }))).status).toBe(400);
-    expect((await POST(req({ id: "20260927-1", decision: "dismiss" }))).status).toBe(200);
-    expect((await POST(req({ id: "20260927-2", decision: "approve" }))).status).toBe(200);
+    const current = await (await GET(new Request("http://127.0.0.1:3000/api/fleet/health"))).json();
+    expect((await POST(req({ id: "20260927-1", decision: "dismiss" }))).status).toBe(409);
+    expect((await POST(req({ id: "20260927-1", proposalHash: current.proposals[0].proposalHash, decision: "dismiss" }))).status).toBe(200);
+    expect((await POST(req({ id: "20260927-2", proposalHash: current.proposals[1].proposalHash, decision: "approve" }))).status).toBe(409);
     const saved = JSON.parse(readFileSync(path.join(dir, "decisions.json"), "utf8"));
     expect(saved.items["20260927-1"].decision).toBe("dismiss");
 
     const body = await (await GET(new Request("http://127.0.0.1:3000/api/fleet/health"))).json();
-    expect(body.proposals.map((p: { status: string }) => p.status)).toEqual(["dismissed", "applied"]); // the ledger's "applied" is kept
+    expect(body.proposals.map((p: { status: string }) => p.status)).toEqual(["dismissed", "conflict"]); // a disappearing decision cannot turn a stale applied row into a new authorization
     expect(body.flags.map((f: { id: string }) => f.id)).toEqual(["churn:x"]); // a decided proposal is no longer waiting
     const flagsOnly = await (await GET(new Request("http://127.0.0.1:3000/api/fleet/health?only=flags"))).json();
     expect(Object.keys(flagsOnly).sort()).toEqual(["ageSeconds", "flags", "generatedAt", "ok"]);

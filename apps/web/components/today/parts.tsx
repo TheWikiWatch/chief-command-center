@@ -2,7 +2,7 @@
 
 import { animate as animateValue, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
-import { RefreshCwIcon } from "@/components/icons";
+import { ChevronRightIcon, RefreshCwIcon } from "@/components/icons";
 import { EASE } from "@/lib/motion";
 import { type TodayItem } from "@/lib/ops";
 import { StateFace } from "@/components/state-face";
@@ -59,7 +59,7 @@ export function StatTiles({ open, overdue, waiting, animate: run }: { open?: num
     { label: "Waiting", value: waiting, tone: waiting ? "text-warn" : "text-fg" },
   ];
   return (
-    <div className="grid grid-cols-3 gap-2">
+    <div className="today-metrics grid grid-cols-3 gap-2">
       {tiles.map((t, i) => (
         <motion.div
           key={t.label}
@@ -117,12 +117,12 @@ export function TaskRow({ item, rank, selected, onClick }: { item: TodayItem; ra
   return (
     <button
       type="button"
-      className={`press grid w-full grid-cols-[1.75rem_minmax(0,1fr)] items-start gap-2 px-3.5 py-3 text-left hover:bg-fill-1 ${selected ? "bg-fill-2" : ""}`}
+      className={`today-row press grid w-full grid-cols-[1.75rem_minmax(0,1fr)] items-start gap-2 px-3.5 py-3 text-left hover:bg-fill-1 ${selected ? "bg-fill-2" : ""}`}
       onClick={onClick}
     >
-      <span className="pt-px font-mono text-callout tabular text-fg-3">{String(rank).padStart(2, "0")}</span>
+      <span className="priority-number pt-px font-mono text-callout tabular text-fg-3">{String(rank).padStart(2, "0")}</span>
       <span className="min-w-0">
-        <span className="line-clamp-2 text-body font-medium text-fg">{item.text}</span>
+        <span className="priority-name line-clamp-2 text-body font-medium text-fg">{item.text}</span>
         <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="flex items-center gap-1.5 text-caption text-fg-3">
             <span className="h-1.5 w-1.5 rounded-full" style={{ background: item.color }} />
@@ -131,6 +131,7 @@ export function TaskRow({ item, rank, selected, onClick }: { item: TodayItem; ra
           <UrgencyPill item={item} />
         </span>
       </span>
+      <span className="priority-arrow" aria-hidden="true"><ChevronRightIcon size={18}/></span>
     </button>
   );
 }

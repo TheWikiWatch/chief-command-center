@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
-import { useRef, useState, type UIEvent } from "react";
+import { useLayoutEffect, useRef, useState, type UIEvent } from "react";
 import { matches } from "@/lib/palette-match";
 import { ChevronLeftIcon, ChevronRightIcon, SearchIcon, XIcon } from "@/components/icons";
 import { PhoneSettings } from "@/components/phone/phone-settings";
@@ -84,7 +84,15 @@ function SettingsWindow({
   const scroller = useRef<HTMLDivElement>(null);
   const [scrolled, setScrolled] = useState(false);
   const onScroll = (e: UIEvent<HTMLDivElement>) => setScrolled(e.currentTarget.scrollTop > 2);
+  const goBack = useRef<HTMLButtonElement>(null);
+  const findSetting = useRef<HTMLInputElement>(null);
+  const moving = useRef(false);
+  useLayoutEffect(() => {
+    if (moving.current && phone) (current ? goBack : findSetting).current?.focus({ preventScroll: true });
+    moving.current = false;
+  }, [current, phone]);
   const choose = (id: SettingsCategory | null) => {
+    moving.current = phone && current !== id;
     setCurrent(id);
     scroller.current?.scrollTo({ top: 0 });
     setScrolled(false);
@@ -100,9 +108,10 @@ function SettingsWindow({
   const [query, setQuery] = useState("");
   const shown = CATEGORIES.filter((c) => matches({ label: c.label, keywords: `${c.keywords} ${c.blurb}`, group: "Settings" }, query));
   const search = (
-    <label className="mb-2 flex min-h-10 items-center gap-2 rounded-ctl border border-line-2 bg-well px-2.5 text-callout text-fg-3 focus-within:border-line-3">
+    <label className="mb-2 flex shrink-0 min-h-10 items-center gap-2 rounded-ctl border border-line-2 bg-well px-2.5 text-callout text-fg-3 focus-within:border-line-3">
       <SearchIcon size={15} className="shrink-0" />
       <input
+        ref={findSetting}
         type="search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -126,7 +135,7 @@ function SettingsWindow({
       <div className="flex h-full min-h-0 flex-col">
         <header className={`flex shrink-0 items-center gap-2 border-b px-3 pb-2 transition-colors ${scrolled ? "border-line" : "border-transparent"}`}>
           {meta ? (
-            <button type="button" onClick={() => choose(null)} className="press flex min-h-11 items-center gap-1 rounded-full pl-1 pr-3 text-callout text-fg-2 hover:text-fg" aria-label="Back to Settings">
+            <button ref={goBack} type="button" onClick={() => choose(null)} className="press flex min-h-11 items-center gap-1 rounded-full pl-1 pr-3 text-callout text-fg-2 hover:text-fg" aria-label="Back to Settings">
               <ChevronLeftIcon size={18} />
               Settings
             </button>
@@ -134,7 +143,7 @@ function SettingsWindow({
           <h2 id="settings-title" className={`min-w-0 flex-1 truncate text-title text-fg ${meta ? "sr-only" : "pl-2"}`}>
             {meta ? meta.label : "Settings"}
           </h2>
-          <button type="button" onClick={onClose} aria-label="Close settings" className="press grid size-11 place-items-center rounded-full text-fg-2 hover:bg-fill-2 hover:text-fg">
+          <button type="button" onClick={onClose} aria-label="Close settings" className="press ml-auto grid size-11 place-items-center rounded-full text-fg-2 hover:bg-fill-2 hover:text-fg">
             <XIcon size={18} />
           </button>
         </header>
@@ -159,7 +168,7 @@ function SettingsWindow({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block text-body text-fg">{label}</span>
-                          <span className="block truncate text-caption text-fg-3">{blurb}</span>
+                          <span className="block text-caption text-fg-3 break-words">{blurb}</span>
                         </span>
                         <ChevronRightIcon size={16} className="shrink-0 text-fg-3" />
                       </button>
@@ -182,7 +191,7 @@ function SettingsWindow({
         </h2>
         {search}
         {nothing}
-        <ul className="space-y-0.5">
+        <ul data-scroll-region className="min-h-0 space-y-0.5 overflow-y-auto overscroll-contain pb-1">
           {shown.map(({ id, label, Icon }) => {
             const on = current === id;
             return (

@@ -106,12 +106,14 @@ export function whenLabel(iso: string | null | undefined, now = new Date()): str
 }
 
 /** The last run's outcome in a word, and whether it went wrong (a run the owner stopped didn't: it says so plainly). */
-export function lastResult(r: Pick<TeamRoutine, "lastRun" | "lastStatus">): { text: string; bad: boolean; stopped?: true } | null {
+export function lastResult(r: Pick<TeamRoutine, "lastRun" | "lastStatus">): { text: string; bad: boolean; stopped?: true; pending?: true } | null {
   if (!r.lastRun) return null;
   const status = String(r.lastStatus || "");
   if (!status || status === "ok" || status === "success") return { text: "Ran fine", bad: false };
   // Hermes 0.23: stopped from the app (or Hermes's own cancel) before it finished.
   if (status === "cancelled") return { text: "Stopped", bad: false, stopped: true };
+  // Hermes 0.23.1 and 1.0.2 both queue output until the gateway confirms delivery.
+  if (status === "delivery_queued") return { text: "Delivery pending", bad: false, pending: true };
   if (status.startsWith("blocked")) return { text: "Blocked", bad: true };
   if (status === "delivery_failed") return { text: "Ran, not delivered", bad: true };
   return { text: "Failed", bad: true };

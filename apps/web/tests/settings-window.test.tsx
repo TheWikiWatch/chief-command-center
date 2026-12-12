@@ -59,6 +59,19 @@ it("opens at the category it is asked for", async () => {
   expect(await screen.findByRole("button", { name: "Usage" })).toHaveAttribute("aria-current", "page");
 });
 
+it("phone category changes preserve focus and the search query", async () => {
+  render(<SettingsPanel open phone onClose={() => {}} />);
+  const field = await screen.findByRole("searchbox", { name: "Search settings" });
+  field.focus();
+  fireEvent.change(field, { target: { value: "general" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  const back = await screen.findByRole("button", { name: "Back to Settings" });
+  await waitFor(() => expect(back).toHaveFocus());
+  fireEvent.click(back);
+  await waitFor(() => expect(screen.getByRole("searchbox")).toHaveFocus());
+  expect(screen.getByRole("searchbox")).toHaveValue("general");
+});
+
 it("renames a bot, updating its SOUL unless told not to", async () => {
   const onSaved = vi.fn();
   render(<NameEditor profile="research-desk" name="Sam" role="Researcher" onSaved={onSaved} onCancel={() => {}} />);

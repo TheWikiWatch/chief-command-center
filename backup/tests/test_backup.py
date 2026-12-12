@@ -103,6 +103,35 @@ class Case(unittest.TestCase):
 
 
 class BackupContents(Case):
+    def test_parent_scratch_does_not_silently_remove_setup_or_notes(self):
+        names = self.names(self.backup(tmp_dir=self.tmp)["path"])
+        self.assertIn("hermes/profiles/chief/state.db", names)
+        self.assertIn("app/settings.json", names)
+        self.assertIn("second-brain/AGENTS.md", names)
+
+    def test_parent_backup_destination_keeps_child_data(self):
+        self.dest = self.old
+        names = self.names(self.backup()["path"])
+        self.assertIn("hermes/profiles/chief/config.yaml", names)
+        self.assertIn("second-brain/AGENTS.md", names)
+
+    def test_source_as_destination_or_scratch_refused(self):
+        for folder in (self.root, self.app, self.vault):
+            with self.subTest(folder=folder), self.assertRaises(archive.BackupError):
+                self.backup(tmp_dir=folder)
+            self.dest = folder
+            with self.subTest(folder=folder), self.assertRaises(archive.BackupError):
+                self.backup()
+            self.dest = self.tmp / "Backups"
+
+    def test_app_backup_folder_does_not_recopy_old_backups(self):
+        self.dest = self.app / "Backups"
+        self.dest.mkdir()
+        (self.dest / "old.chiefbackup").write_bytes(b"unrelated")
+        names = self.names(self.backup()["path"])
+        self.assertNotIn("app/Backups/old.chiefbackup", names)
+        self.assertIn("app/settings.json", names)
+
     def test_everything_without_passphrase_leaves_secrets_and_junk_out(self):
         result = self.backup()
         names = self.names(result["path"])

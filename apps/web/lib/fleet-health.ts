@@ -38,6 +38,7 @@ export type Verdict = {
 };
 
 export type SkillChange = {
+  sha?: string | null;
   id: number;
   scope?: string;
   skill?: string;
@@ -128,6 +129,10 @@ export type ProposalStatus = "open" | "sent to the chief" | "waiting on the chie
 
 export type Proposal = {
   id: string;
+  proposalHash?: string;
+  /** Shared, unresolved authorization. Never use this to replay a chat send. */
+  handoffAt?: number;
+  scope?: string;
   kind: string;
   target: string;
   change: string;
@@ -136,6 +141,21 @@ export type Proposal = {
   decision?: "approve" | "dismiss";
   decidedAt?: number;
   appliedAt?: number;
+  legacyDecision?: boolean;
+  decisionConflict?: boolean;
+  editObservedAt?: number;
+  editVersion?: number;
+};
+
+/** Decisions outside this queue are counted separately. Their original targets aren't guaranteed
+ * to be available. A later edit in the report is a timing signal, never proof of adoption. */
+export type ReviewSummary = {
+  source: "distill" | "report" | "unavailable";
+  generatedAt?: number;
+  reported: number;
+  unmatchedApproved: number;
+  unmatchedDismissed: number;
+  lastUnmatchedAt?: number;
 };
 
 export type FleetHealth = {
@@ -148,6 +168,7 @@ export type FleetHealth = {
   changes7d: number;
   runtime: Runtime;
   proposals: Proposal[];
+  review?: ReviewSummary;
   flags?: Flag[];
   /** Flags the owner already looked at, hidden until something new happens. */
   hiddenFlags?: Flag[];
@@ -163,27 +184,38 @@ export const fetchFleetFlags = (signal?: AbortSignal) =>
 export const fetchSkillDiff = (id: number, from?: number) =>
   requestJson<{ ok: boolean; diff: string; error?: string }>(`/api/fleet/diff?id=${id}${from && from !== id ? `&from=${from}` : ""}`, {}, 25_000);
 
-const post = <T>(path: string, body: unknown) =>
-  requestJson<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, 90_000);
+const post = <T>(path: string, body: unknown, timeout = 90_000) =>
+  requestJson<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, timeout);
 
 /**
  * Put back the version before change `id` (the ledger backs up the current file first). `discardNewer`
  * must equal the later edits the viewer was warned about, or the ledger refuses.
  */
-export const revertSkillChange = (id: number, discardNewer = 0) =>
-  post<{ ok: boolean; message?: string; error?: string }>("/api/fleet/revert", { id, discardNewer });
+export const revertSkillChange = (id: number, discardNewer = 0, expectedSha?: string | null) =>
+  post<{ ok: boolean; message?: string; error?: string }>("/api/fleet/revert", { id, discardNewer, expectedSha });
 
 /** Run the ledger now (snapshot + report) instead of waiting for the 30-minute cron. */
 export const refreshFleetHealth = () => post<{ ok: boolean; error?: string }>("/api/fleet/refresh", {});
 
 /** Approve or dismiss a proposal for every device (and for the distill, which reads the decisions). */
-export const decideProposal = (id: string, decision: "approve" | "dismiss") =>
-  post<{ ok: boolean; error?: string }>("/api/fleet/decide", { id, decision });
+export const decideProposal = ({ id, proposalHash }: Proposal, decision: "approve" | "dismiss", checkOnly?: boolean, ticket?: string, confirmReceipt?: boolean) =>
+  post<{ ok: boolean; error?: string; ticket?: string; validUntil?: number }>("/api/fleet/decide",
+    { id, decision, proposalHash, checkOnly, ticket, confirmReceipt }, 12_000);
+
+/** Only used for a local refusal before any dispatch was attempted. */
+export const releaseUnsentApproval = ({ id, proposalHash }: Proposal, ticket: string) =>
+  post<{ ok: boolean }>("/api/fleet/decide", { id, decision: "approve", proposalHash, ticket, releaseUnsent: true }, 12_000);
 
 /** The message Approve sends to the chief for one distill proposal. */
 export function approvalMessage(p: Proposal) {
   const why = p.why ? ` Why: ${p.why}` : "";
-  return `Approved from Fleet Health (distill ${p.id}, ${p.kind}): ${p.target} — ${p.change}.${why} Please apply it, following your usual backup and verify rules, and tell me what changed.`;
+  const scope = p.scope ? `, scope ${p.scope}` : ", scope unspecified";
+  const receipt = p.proposalHash ? ` Proposal SHA-256 ${p.proposalHash}.` : "";
+  return `Approved from Fleet Health (proposal ${p.id}, ${p.kind}${scope}): ${p.target} — ${p.change}.${why}${receipt} ` +
+    "Apply only this reviewed change under the existing permissions and backup rules. " +
+    "If the target desk, current version or scope is ambiguous or changed, stop and ask me first. " +
+    "Report the affected scope, before and after revisions, rollback point and an independent check on a fresh example. " +
+    "Mark any missing check pending. Keep private memory and other desks’ data out of the report.";
 }
 
 /** The subject a flag's acknowledgement is filed under. */

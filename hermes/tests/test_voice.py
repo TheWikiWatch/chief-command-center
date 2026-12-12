@@ -129,8 +129,8 @@ class TranscribeTests(VoiceTestCase):
         self.assertEqual(voice.transcribe({"data_url": data_url()}), {"ok": True, "transcript": "", "provider": "local"})
 
     def test_hermes_failures_are_reported_and_the_temp_file_still_goes(self):
-        self.result = {"success": False, "error": "No STT provider configured"}
-        self.assertEqual(voice.transcribe({"data_url": data_url()}), {"ok": False, "error": "No STT provider configured"})
+        self.result = {"success": False, "error": "Unauthorized. token=synthetic-test-value"}
+        self.assertEqual(voice.transcribe({"data_url": data_url()}), {"ok": False, "error": "Transcription failed. Check Hearing in Settings."})
         self.result = RuntimeError("decoder crashed")
         with self.assertLogs("chief-dashboard-bridge", level="WARNING"):
             self.assertEqual(voice.transcribe({"data_url": data_url()}), {"ok": False, "error": "Transcription failed"})
@@ -165,11 +165,31 @@ class SpeakTests(VoiceTestCase):
         self.result: object = {}
         self.spoken: list[str] = []
 
-        def text_to_speech_tool(text):
+        self.clips: dict[str, bytes] = {}
+        self.rendered: list[Path] = []
+
+        def text_to_speech_tool(text, *, output_path):
             self.spoken.append(text)
             if isinstance(self.result, Exception):
                 raise self.result
-            return json.dumps(self.result) if isinstance(self.result, dict) else self.result
+            if not isinstance(self.result, dict):
+                return self.result
+
+            def render(name):
+                if not name or Path(name).is_absolute():
+                    return name
+                path = Path(output_path).parent / name
+                if name in self.clips:
+                    path.write_bytes(self.clips[name])
+                    self.rendered.append(path)
+                return str(path)
+
+            result = dict(self.result)
+            if "file_path" in result:
+                result["file_path"] = render(result["file_path"])
+            if "file_paths" in result:
+                result["file_paths"] = [render(name) for name in result["file_paths"]]
+            return json.dumps(result)
 
         fake_module(self, "tools.tts_tool", text_to_speech_tool=text_to_speech_tool)
         lookup = patch.object(voice, "plugin_tts_provider", return_value=None)
@@ -177,9 +197,12 @@ class SpeakTests(VoiceTestCase):
         self.addCleanup(lookup.stop)
 
     def clip(self, name: str, blob: bytes = AUDIO) -> str:
-        path = self.dir / name
-        path.write_bytes(blob)
-        return str(path)
+        self.clips[name] = blob
+        return name
+
+    def assert_clips_removed(self):
+        self.assertTrue(self.rendered)
+        self.assertFalse(any(path.exists() for path in self.rendered))
 
     def test_empty_text_is_refused(self):
         self.assertEqual(voice.speak("   "), {"ok": False, "error": "Text is required"})
@@ -191,14 +214,14 @@ class SpeakTests(VoiceTestCase):
         with self.assertLogs("chief-dashboard-bridge", level="WARNING"):
             self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Speech synthesis failed"})
         self.result = {"success": False, "error": "Voice not found"}
-        self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Voice not found"})
+        self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Speech synthesis failed. Check Speaking in Settings."})
         self.result = "not json"
         with self.assertLogs("chief-dashboard-bridge", level="WARNING"):
             self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Speech synthesis failed"})
         self.result = {"success": True}
         self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Audio file missing"})
-        self.result = {"success": True, "file_path": str(self.dir / "never-written.mp3")}
-        self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Audio file missing"})
+        self.result = {"success": True, "file_path": "never-written.mp3"}
+        self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Invalid audio file"})
 
     def test_clips_come_back_as_data_urls_and_the_files_are_removed(self):
         first, second = self.clip("a.ogg", b"one"), self.clip("b.ogg", b"two")
@@ -209,27 +232,39 @@ class SpeakTests(VoiceTestCase):
         self.assertEqual(result["data_url"], result["data_urls"][0])
         self.assertEqual((result["mime_type"], result["provider"]), ("audio/ogg", "edge"))
         self.assertNotIn("fallback", result)
-        self.assertFalse(os.path.exists(first) or os.path.exists(second))
+        self.assert_clips_removed()
 
-    def test_the_main_file_goes_first_and_unknown_extensions_are_mp3(self):
-        main, extra = self.clip("main.xyz"), self.clip("extra.wav")
+    def test_the_main_file_goes_first_and_determines_the_primary_mime_type(self):
+        main, extra = self.clip("main.mp3"), self.clip("extra.wav")
         self.result = {"success": True, "file_path": main, "file_paths": [extra]}
         result = voice.speak("hi")
         self.assertTrue(result["data_urls"][0].startswith("data:audio/mpeg;base64,"))
-        self.assertEqual(result["mime_type"], "audio/wav", "the last clip's type")
+        self.assertTrue(result["data_urls"][1].startswith("data:audio/wav;base64,"))
+        self.assertEqual(result["mime_type"], "audio/mpeg")
+        self.assert_clips_removed()
+
+    def test_unknown_extensions_and_other_requests_files_are_refused(self):
+        outside = self.dir / "external.mp3"
+        outside.write_bytes(AUDIO)
+        for clip in (self.clip("unknown.xyz"), str(outside)):
+            with self.subTest(clip=clip):
+                self.result = {"success": True, "file_path": clip}
+                self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Invalid audio file"})
+        self.assertEqual(outside.read_bytes(), AUDIO)
+        self.assert_clips_removed()
 
     def test_one_missing_clip_fails_the_reply_and_removes_the_rest(self):
         kept = self.clip("a.mp3")
-        self.result = {"success": True, "file_paths": [kept, str(self.dir / "gone.mp3")]}
-        self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Audio file missing"})
-        self.assertFalse(os.path.exists(kept))
+        self.result = {"success": True, "file_paths": [kept, "gone.mp3"]}
+        self.assertEqual(voice.speak("hi"), {"ok": False, "error": "Invalid audio file"})
+        self.assert_clips_removed()
 
     def test_a_plugin_fallback_during_this_call_is_reported(self):
         plugin = types.SimpleNamespace(fallback_status=lambda: {"at": time.time() + 1, "reason": "VoiceStudio is not running"})
         self.lookup.return_value = plugin
         self.result = {"success": True, "provider": "voicestudio", "file_path": self.clip("a.mp3")}
         result = voice.speak("hi")
-        self.assertEqual((result["fallback"], result["fallback_reason"]), (True, "VoiceStudio is not running"))
+        self.assertEqual((result["fallback"], result["fallback_reason"]), (True, "The configured voice was unavailable."))
         plugin.fallback_status = lambda: {"at": time.time() - 3600, "reason": "earlier"}
         self.result = {"success": True, "provider": "voicestudio", "file_path": self.clip("b.mp3")}
         self.assertNotIn("fallback", voice.speak("hi"), "an older fallback isn't this reply's")
@@ -270,7 +305,7 @@ class ProviderLookupTests(VoiceTestCase):
             {
                 "ok": True,
                 "stt": {"provider": "elevenlabs", "enabled": True, "model": "scribe_v1"},
-                "tts": {"provider": "voicestudio", "voice": "studio-2", "fallback": {"at": 1.0, "reason": "offline"}},
+                "tts": {"provider": "voicestudio", "voice": "studio-2", "can_preview_voice": False, "fallback": {"at": 1.0}},
             },
         )
 
@@ -279,7 +314,12 @@ class ProviderLookupTests(VoiceTestCase):
         fake_module(self, "tools.tts_tool", None)
         with patch.object(voice, "plugin_tts_provider", return_value=None):
             self.assertEqual(
-                voice.voice_config(), {"ok": True, "stt": {"provider": "local", "enabled": True, "model": ""}, "tts": {"provider": "edge", "voice": ""}}
+                voice.voice_config(),
+                {
+                    "ok": True,
+                    "stt": {"provider": "unavailable", "enabled": False, "model": ""},
+                    "tts": {"provider": "unavailable", "voice": "", "can_preview_voice": False},
+                },
             )
 
 

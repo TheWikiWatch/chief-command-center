@@ -7,12 +7,13 @@ import binascii
 import json
 import logging
 import os
+from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any
 
 from .data import chief_config_scope
-from .util import subdict
 
 logger = logging.getLogger("chief-dashboard-bridge")
 
@@ -39,6 +40,8 @@ _SPEAK_MIME = {
     ".opus": "audio/ogg",
     ".m4a": "audio/mp4",
     ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".amr": "audio/amr",
 }
 
 
@@ -62,7 +65,11 @@ def plugin_tts_provider(name: str) -> Any:
     if not key:
         return None
     try:
-        from tools.tts_command_provider import BUILTIN_TTS_PROVIDERS
+        # The dispatcher re-exports this on both sides of the speech.* move.
+        try:
+            from tools.tts_tool import BUILTIN_TTS_PROVIDERS
+        except ImportError:
+            from tools.tts_command_provider import BUILTIN_TTS_PROVIDERS
 
         if key in BUILTIN_TTS_PROVIDERS:
             return None
@@ -81,7 +88,9 @@ def _fallback_status(provider_name: str) -> dict[str, Any] | None:
         return None
     try:
         result = status()
-        return result if isinstance(result, dict) else None
+        if not isinstance(result, dict):
+            return None
+        return {key: value for key, value in result.items() if key in ("at", "count", "active") and isinstance(value, (float, int, bool))}
     except Exception:
         return None
 
@@ -91,21 +100,53 @@ def voice_config() -> dict[str, Any]:
         return _voice_config_inner()
 
 
+def can_preview_voice() -> bool:
+    """A per-call override is only supported for built-in ElevenLabs on newer Hermes."""
+    try:
+        from tools import tts_tool
+
+        return bool(tts_tool.elevenlabs_voice_selection_active())
+    except Exception:
+        return False
+
+
+def _selection(kind: str, resolved: str, config: dict[str, Any]) -> str:
+    """The managed Nous and direct OpenAI rows share a dispatcher but bill differently."""
+    if resolved != "openai":
+        return resolved
+    try:
+        from tools.tool_backend_helpers import read_selection
+
+        selected = read_selection(kind)
+    except ImportError:
+        selected = None
+    return "nous" if (selected or config.get("provider")) == "nous" else resolved
+
+
 def _voice_config_inner() -> dict[str, Any]:
-    stt_provider = "local"
-    stt_enabled = True
+    stt_provider = "unavailable"
+    stt_enabled = False
     stt_model = ""
-    tts_provider = "edge"
+    tts_provider = "unavailable"
     tts_voice = ""
     try:
-        from tools.transcription_tools import _get_provider, _load_stt_config, is_stt_enabled
+        try:
+            from speech.transcription.transcriber import _get_provider, _load_stt_config, is_stt_enabled
+        except ImportError:  # Hermes 0.21–0.23
+            from tools.transcription_tools import _get_provider, _load_stt_config, is_stt_enabled
 
         stt_cfg = _load_stt_config()
         stt_enabled = is_stt_enabled(stt_cfg)
-        stt_provider = _get_provider(stt_cfg)
-        nested = stt_cfg.get(stt_provider) if isinstance(stt_cfg.get(stt_provider), dict) else {}
-        local = subdict(stt_cfg, "local")
-        stt_model = str((nested or {}).get("model") or (nested or {}).get("model_id") or (local or {}).get("model") or stt_cfg.get("model") or "")
+        resolved = _get_provider(stt_cfg)
+        stt_provider = _selection("stt", resolved, stt_cfg)
+        nested = stt_cfg.get(resolved) if isinstance(stt_cfg.get(resolved), dict) else {}
+        stt_model = str(
+            (nested or {}).get("model")
+            or (nested or {}).get("model_id")
+            or ((stt_cfg.get("local") or {}).get("model") if resolved == "local" else "")
+            or stt_cfg.get("model")
+            or ""
+        )
     except Exception:
         logger.debug("voice-config stt probe failed", exc_info=True)
     try:
@@ -113,14 +154,16 @@ def _voice_config_inner() -> dict[str, Any]:
         from tools.tts_tool import _load_tts_config
 
         tts_cfg = _load_tts_config()
-        tts_provider = _tts_provider(tts_cfg)
-        tts_voice = str(tts_cfg.get("voice") or "")
-        named = tts_cfg.get(tts_provider) if isinstance(tts_cfg.get(tts_provider), dict) else {}
-        if not tts_voice and named:
-            tts_voice = str(named.get("voice") or named.get("voice_id") or "")
+        resolved = _tts_provider(tts_cfg)
+        tts_provider = _selection("tts", resolved, tts_cfg)
+        named = tts_cfg.get(resolved) if isinstance(tts_cfg.get(resolved), dict) else {}
+        tts_voice = str(named.get("voice") or named.get("voice_id") or "")
+        if not tts_voice and plugin_tts_provider(resolved) is not None:
+            tts_voice = str(tts_cfg.get("voice") or "")
     except Exception:
         logger.debug("voice-config tts probe failed", exc_info=True)
     tts: dict[str, Any] = {"provider": tts_provider, "voice": tts_voice}
+    tts["can_preview_voice"] = can_preview_voice()
     fallback = _fallback_status(tts_provider)
     if fallback:
         tts["fallback"] = fallback
@@ -134,7 +177,10 @@ def _voice_config_inner() -> dict[str, Any]:
 def _local_model_missing() -> bool:
     """Hermes's local STT would download its model from the Hub on first use; the app asks first instead."""
     try:
-        from tools.transcription_tools import _get_provider, _load_stt_config
+        try:
+            from speech.transcription.transcriber import _get_provider, _load_stt_config
+        except ImportError:
+            from tools.transcription_tools import _get_provider, _load_stt_config
 
         from .speech_model import local_model_ready
 
@@ -176,23 +222,29 @@ def transcribe(body: dict[str, Any]) -> dict[str, Any]:
     temp_path = ""
     try:
         with tempfile.NamedTemporaryFile(prefix="chief-dashboard-voice-", suffix=_ext_for_mime(mime_type), delete=False) as tmp:
-            tmp.write(audio_bytes)
             temp_path = tmp.name
-        from tools.voice_mode import transcribe_recording
+            tmp.write(audio_bytes)
+        try:
+            from speech.voice.mode import transcribe_recording
+        except ImportError:  # pre-speech package
+            from tools.voice_mode import transcribe_recording
 
         with chief_config_scope():
             result = transcribe_recording(temp_path)
     except Exception as exc:
-        logger.warning("transcribe failed: %s", exc)
+        logger.warning("transcribe failed: %s", type(exc).__name__)
         return {"ok": False, "error": "Transcription failed"}
     finally:
         _unlink(temp_path)
 
+    if not isinstance(result, dict):
+        return {"ok": False, "error": "Invalid transcription response"}
     if not result.get("success"):
         err = str(result.get("error") or "Transcription failed")
         if "empty transcript" in err.lower():
             return {"ok": True, "transcript": "", "provider": result.get("provider")}
-        return {"ok": False, "error": err}
+        # Provider errors can include commands, URLs and credentials.
+        return {"ok": False, "error": "Transcription failed. Check Hearing in Settings."}
     return {
         "ok": True,
         "transcript": str(result.get("transcript") or "").strip(),
@@ -202,7 +254,7 @@ def transcribe(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def speak(text: str) -> dict[str, Any]:
+def speak(text: str, *, preview_voice_id: str = "") -> dict[str, Any]:
     text = (text or "").strip()
     if not text:
         return {"ok": False, "error": "Text is required"}
@@ -210,17 +262,25 @@ def speak(text: str) -> dict[str, Any]:
     try:
         from tools.tts_tool import text_to_speech_tool
 
-        with chief_config_scope():
-            result_json = text_to_speech_tool(text)
-        result = json.loads(result_json) if isinstance(result_json, str) else result_json
+        with chief_config_scope(), tempfile.TemporaryDirectory(prefix="chief-speech-") as tmp:
+            kwargs = {}
+            if preview_voice_id:
+                if not re.fullmatch(r"[A-Za-z0-9]{8,64}", preview_voice_id) or not can_preview_voice():
+                    return {"ok": False, "error": "Voice preview unavailable. Refresh Settings."}
+                kwargs["voice_id"] = preview_voice_id
+            directory = Path(tmp).resolve()
+            raw = text_to_speech_tool(text, output_path=str(directory / "speech.mp3"), **kwargs)
+            result = json.loads(raw) if isinstance(raw, str) else raw
+            return _audio_response(result, directory, started)
     except Exception as exc:
-        logger.warning("speak failed: %s", exc)
+        logger.warning("speak failed: %s", type(exc).__name__)
         return {"ok": False, "error": "Speech synthesis failed"}
+
+
+def _audio_response(result: Any, directory: Path, started: float) -> dict[str, Any]:
+    """Only return this request's audio. Never read or unlink an arbitrary provider path."""
     if not isinstance(result, dict) or not result.get("success"):
-        err = ""
-        if isinstance(result, dict):
-            err = str(result.get("error") or "")
-        return {"ok": False, "error": err or "Speech synthesis failed"}
+        return {"ok": False, "error": "Speech synthesis failed. Check Speaking in Settings."}
     paths = [str(p) for p in (result.get("file_paths") or []) if p]
     file_path = str(result.get("file_path") or "")
     if file_path and file_path not in paths:
@@ -229,20 +289,19 @@ def speak(text: str) -> dict[str, Any]:
         return {"ok": False, "error": "Audio file missing"}
     clips: list[str] = []
     mime_type = "audio/mpeg"
-    try:
-        for path in paths:
-            if not os.path.isfile(path):
-                return {"ok": False, "error": "Audio file missing"}
-            mime_type = _SPEAK_MIME.get(os.path.splitext(path)[1].lower(), "audio/mpeg")
-            try:
-                with open(path, "rb") as fh:
-                    audio_bytes = fh.read()
-            except OSError as exc:
-                return {"ok": False, "error": f"Could not read audio: {exc}"}
-            clips.append(f"data:{mime_type};base64,{base64.b64encode(audio_bytes).decode('ascii')}")
-    finally:
-        for path in paths:
-            _unlink(path)
+    for path in paths:
+        if path.replace("/", "\\").startswith(("\\\\", "\\??\\")):
+            return {"ok": False, "error": "Invalid audio file"}
+        audio = Path(path).resolve()
+        if audio.parent != directory or not audio.is_file() or audio.suffix.lower() not in _SPEAK_MIME:
+            return {"ok": False, "error": "Invalid audio file"}
+        audio_bytes = audio.read_bytes()
+        if not audio_bytes:
+            return {"ok": False, "error": "Empty audio file"}
+        kind = _SPEAK_MIME[audio.suffix.lower()]
+        if not clips:
+            mime_type = kind
+        clips.append(f"data:{kind};base64,{base64.b64encode(audio_bytes).decode('ascii')}")
     out = {
         "ok": True,
         "data_url": clips[0],
@@ -254,7 +313,7 @@ def speak(text: str) -> dict[str, Any]:
     fallback = _fallback_status(str(result.get("provider") or _current_tts_provider()))
     if fallback and float(fallback.get("at") or 0) >= started:
         out["fallback"] = True
-        out["fallback_reason"] = str(fallback.get("reason") or "")
+        out["fallback_reason"] = "The configured voice was unavailable."
     return out
 
 

@@ -96,7 +96,7 @@ class Watcher:
                     if conn is None:
                         if not path.is_file():
                             continue
-                        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+                        conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, check_same_thread=False)
                         conns[key] = conn
                         seen.pop(key, None)
                     current = int(conn.execute("PRAGMA data_version").fetchone()[0])

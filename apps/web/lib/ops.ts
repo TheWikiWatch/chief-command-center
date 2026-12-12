@@ -128,6 +128,7 @@ export type OpsSettings = {
 };
 
 export type LaunchTarget = {
+  board_file?: string;
   kind: "task" | "focus" | "pulse";
   board_name: string;
   ui_label: string;
@@ -136,6 +137,79 @@ export type LaunchTarget = {
   kicker: string;
   card?: TaskCard;
 };
+
+type LaunchResult = {
+  ok?: boolean;
+  kickoff?: string;
+  launch_id?: string;
+  error?: string;
+  packet?: {
+    intent?: Intent;
+    launch_id?: string;
+    area?: { board_name?: string; board_file?: string };
+    item?: Partial<Omit<TaskCard, "kind">> & { kind?: string } | null;
+  };
+};
+
+const stale = "Couldn’t verify this task on the current board. Refresh Today and reopen the task. Nothing was sent.";
+
+/** Ops IDs encode board position. An edit can reuse an ID for a different task. */
+function sameCard(target: LaunchTarget, item?: Partial<Omit<TaskCard, "kind">> & { kind?: string } | null): boolean {
+  const card = target.card;
+  return !!card?.id && !!card.raw_line && !!card.text && !!item && !card.checked && !card.cancelled &&
+    !item.checked && !item.cancelled && item.id === card.id && item.raw_line === card.raw_line &&
+    item.text === card.text && item.column === card.column &&
+    (item.task_note === undefined || item.task_note === card.task_note) &&
+    (item.due === undefined || item.due === card.due) &&
+    (item.blockers === undefined || JSON.stringify(item.blockers) === JSON.stringify(card.blockers));
+}
+
+/** Recheck without creating another persisted Ops launch on a delivery retry. */
+export async function currentCard(target: LaunchTarget): Promise<TaskCard> {
+  const result = await ops.boards(false);
+  const matches = result.boards.filter(b => b.board_name === target.board_name);
+  const board = matches[0];
+  if (matches.length !== 1 || !target.card || (target.board_file && board.board_file !== target.board_file)) throw new Error(stale);
+  const cards = board.columns[target.card.column]?.cards.filter(c => c.id === target.card?.id);
+  if (cards?.length !== 1 || !sameCard(target, cards[0])) throw new Error(stale);
+  return cards[0];
+}
+
+export async function checkedKickoff(result: LaunchResult, target: LaunchTarget, intent: Intent): Promise<string> {
+  const text = typeof result.kickoff === "string" ? result.kickoff.trim() : "";
+  if (!text) throw new Error("Launch did not return a kickoff.");
+  const packet = result.packet;
+  const item = packet?.item;
+  if (packet !== undefined) {
+    if (!packet || packet.area?.board_name !== target.board_name || packet.intent !== intent ||
+        (result.launch_id && packet.launch_id && result.launch_id !== packet.launch_id) ||
+        (target.board_file && [packet.area.board_file, item?.board_file].some(file => file && file !== target.board_file)) ||
+        (target.kind === "task" ? !sameCard(target, item) || (item?.kind && item.kind !== "task" && item.kind !== target.card?.kind) : item?.kind === "task")) {
+      throw new Error(stale);
+    }
+  } else if (target.kind === "task") {
+    // Some compatible endpoints only return a kickoff. Require a fresh, unique
+    // source row AND its literal reference in the prompt. Never relax a bad packet.
+    const card = await currentCard(target);
+    const title = `"${card.text}" (`;
+    const line = `, line ${card.line_no}`;
+    const note = card.task_note ? "; task note `" + card.task_note + "`" : "";
+    const located = Number.isInteger(card.line_no) && (
+      (card.task_note && text.includes(title + "`" + card.task_note + "`" + line + ")")) ||
+      (target.board_file && text.includes(title + "board `" + target.board_file + "`" + line + note + ")"))
+    );
+    if (!located && !(card.raw_line && text.includes(card.raw_line) && target.board_file && text.includes(target.board_file))) {
+      throw new Error(stale);
+    }
+  }
+  const reference = result.launch_id || packet?.launch_id;
+  if (target.card && reference && /^[a-z0-9_-]{1,80}$/i.test(reference)) {
+    return text + "\n\nOps launch " + reference + " for board card " + JSON.stringify(target.card.id) +
+      ". Recheck the card and linked note before writing. If either has changed, pause and ask. Report the files checked and any remaining gaps.";
+  }
+  return text;
+}
+
 
 const PREFIX = "/api/ops";
 
@@ -177,7 +251,7 @@ export const ops = {
     blocker?: string | null;
     mode: "chat_inject";
   }) => {
-    const data = await requestJson<{ ok?: boolean; kickoff?: string; launch_id?: string; error?: string }>(`${PREFIX}/launch`, {
+    const data = await requestJson<LaunchResult>(`${PREFIX}/launch`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     }, 17_000);
     if (data.ok === false) throw new Error(data.error || "Couldn't prepare the task. Try again.");

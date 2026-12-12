@@ -7,7 +7,7 @@ and cron delivery via standalone_sender_fn. Dual-runs beside Discord until Phase
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
+import inspect
 import json
 import logging
 import os
@@ -82,6 +82,8 @@ class CommandCenterAdapter(BasePlatformAdapter):
         self._broadcast = fn
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
+        if getattr(self, "_owner_profile", None) not in (None, "", "chief"):
+            return False
         self._loop = asyncio.get_running_loop()
         _set_adapter(self)
         self._mark_connected()
@@ -89,6 +91,7 @@ class CommandCenterAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
+        self._loop = None
         self._mark_disconnected()
         if get_adapter() is self:
             _set_adapter(None)
@@ -241,13 +244,20 @@ class CommandCenterAdapter(BasePlatformAdapter):
     ) -> SendResult:
         """The chief's question as a card in the chat (the bridge reads it from Hermes's clarify registry
         with the transcript). Typing in the chat answers it too, as with Hermes's text fallback."""
-        from tools.clarify_gateway import mark_awaiting_text
+        from . import threads
+        from .chat_state import _clarify_module
 
-        mark_awaiting_text(clarify_id)
+        chat = chat_id or self.chat_id
+        if session_key != self.session_key_for_chat(chat):
+            return SendResult(success=False, error="Unknown conversation")
+        cg = _clarify_module()
+        if cg is None:
+            return SendResult(success=False, error="Question unavailable")
+        cg.mark_awaiting_text(clarify_id)
         try:
             from . import push
 
-            push.notify_question(question or "", clarify_id)
+            push.notify_question(question or "", clarify_id, threads.thread_of(chat))
         except Exception:
             logger.debug("question push skipped", exc_info=True)
         if self._broadcast:
@@ -296,7 +306,7 @@ class CommandCenterAdapter(BasePlatformAdapter):
         if not text and not files:
             return False
         loop = self._loop
-        if loop is None or not loop.is_running():
+        if loop is None or not loop.is_running() or not getattr(self, "_message_handler", None):
             logger.warning("command_center: no running loop for inbound")
             return False
         kind = {
@@ -306,14 +316,17 @@ class CommandCenterAdapter(BasePlatformAdapter):
             "document": MessageType.DOCUMENT,
         }.get(message_type, MessageType.DOCUMENT if files else MessageType.TEXT)
 
-        async def _run() -> None:
-            source = self.build_source(
-                chat_id=chat,
-                chat_name=identity.owner_label(),
-                chat_type="dm",
-                user_id=self.chat_id,
-                user_name=identity.owner_label(),
-            )
+        expected = self.session_key_for_chat(chat)
+        if not expected or self.chat_id != identity.owner_id():
+            return False
+
+        async def _run() -> bool:
+            if self._loop is not loop or not self._message_handler:
+                return False
+            source = self._chat_source(chat)
+            extras = {}
+            if "media_text_inlined" in inspect.signature(MessageEvent).parameters:
+                extras["media_text_inlined"] = [bool(item.get("inlined")) for item in files]
             event = MessageEvent(
                 text=text,
                 message_type=kind,
@@ -324,28 +337,60 @@ class CommandCenterAdapter(BasePlatformAdapter):
                 timestamp=datetime.now(),
                 media_urls=[str(item["path"]) for item in files],
                 media_types=[str(item.get("mime") or "application/octet-stream") for item in files],
-                media_text_inlined=[bool(item.get("inlined")) for item in files],
+                **extras,
             )
+            if hasattr(event, "media_filenames"):
+                event.media_filenames = [str(item.get("name") or "") for item in files]
+            # Native admission refuses arbitrary metadata (including the internal
+            # plugin-only gateway_session_key). Verify the derived key locally.
+            if getattr(source, "profile_route_rejected", False):
+                return False
+            if hasattr(self, "_event_session_key") and self._event_session_key(event) != expected:
+                return False
+            authorized = getattr(self, "_is_sender_authorized", None)
+            if callable(authorized) and authorized(self.chat_id, "dm", chat) is False:
+                return False
+            busy = expected in self._active_sessions
             await self.handle_message(event)
+            if busy and text.casefold() == "/stop" and getattr(self, "_authorization_check", None) is not None and hasattr(event, "_interrupt_accepted"):
+                return event._interrupt_accepted is True
+            # Busy slash commands, prompt replies and debounce can finish inline
+            # without setting the admission receipt. Older adapters lack it.
+            return busy or getattr(event, "_gateway_accepted", True)
 
-        fut = asyncio.run_coroutine_threadsafe(_run(), loop)
-
-        def _done(done: concurrent.futures.Future[None]) -> None:
-            try:
-                done.result()
-            except Exception:
-                logger.exception("command_center inbound failed")
-
-        fut.add_done_callback(_done)
-        return True
+        # Called by the HTTP worker, never the gateway loop. Admission is short:
+        # handle_message schedules the model in the background. A timeout is
+        # indeterminate, so do not cancel or automatically dispatch a second copy.
+        return asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=8)
 
     def submit_user_text(self, text: str) -> bool:
         """Thread-safe inbound from the HTTP bridge. Does not wait for DeepSeek."""
         return self.queue_user_text(text)
 
+    def _chat_source(self, chat: str):
+        return self.build_source(chat_id=chat, chat_name=identity.owner_label(), chat_type="dm", user_id=self.chat_id, user_name=identity.owner_label())
+
     def session_key_for_home(self) -> str:
-        # Matches Hermes build_session_key for dm with chat_id
-        return f"agent:main:command_center:dm:{self.chat_id}"
+        return self.session_key_for_chat(self.chat_id)
+
+    def session_key_for_chat(self, chat: str) -> str:
+        from . import data, threads
+
+        if (
+            self.chat_id != identity.owner_id()
+            or chat != threads.chat_id(threads.thread_of(chat))
+            or getattr(self, "_owner_profile", None) not in (None, "", "chief")
+        ):
+            return ""
+        keys = data.command_center_keys(chat)
+        derive: Callable[[Any], str] | None = getattr(self, "_source_session_key", None)
+        if callable(derive):
+            source = self._chat_source(chat)
+            key = derive(source)
+            if getattr(source, "profile_route_rejected", False):
+                return ""
+            return key if key in keys else ""
+        return keys[0]
 
 
 def check_requirements() -> bool:

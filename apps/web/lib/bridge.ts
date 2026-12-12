@@ -92,9 +92,11 @@ export async function fetchSnapshot(signal?: AbortSignal): Promise<Snapshot> {
 export type TranscriptWait = { wait: number; gen: boolean; approval: string; clarify: string; notice: string; bg?: string; draft?: string; choice?: string };
 
 /** `noticeSince`: the newest notice the chat has (epoch seconds), so only newer ones come back. */
-export async function fetchTranscript(after = 0, signal?: AbortSignal, live?: TranscriptWait, noticeSince = 0): Promise<Transcript> {
+export async function fetchTranscript(after = 0, signal?: AbortSignal, live?: TranscriptWait, noticeSince = 0, durable?: number, conversation?: string): Promise<Transcript> {
   const q = new URLSearchParams({ after: String(after) });
   // A conversation with no rows yet (after 0) is held too: the bridge waits for its first one.
+  if (after && durable) q.set("durable", String(durable));
+  if (after && conversation) q.set("conversation", conversation);
   const hold = !!live;
   if (hold && live) {
     q.set("wait", String(live.wait));
@@ -114,14 +116,21 @@ export async function fetchTranscript(after = 0, signal?: AbortSignal, live?: Tr
 }
 
 /** Load earlier: the page of rows before `before` (oldest first), and whether older ones remain. */
-export async function fetchEarlier(before: number, signal?: AbortSignal): Promise<Transcript> {
-  const data = await get<Transcript>(`transcript?before=${before}${threadQuery()}`, signal, 15_000);
+export async function fetchEarlier(before: number, signal?: AbortSignal, durable?: number, conversation?: string): Promise<Transcript> {
+  const q = new URLSearchParams({ before: String(before) });
+  if (durable) q.set("durable", String(durable));
+  if (conversation) q.set("conversation", conversation);
+  const data = await get<Transcript>(`transcript?${q}${threadQuery()}`, signal, 15_000);
   if (!Array.isArray(data.messages)) throw new Error("Invalid transcript");
   return data;
 }
 /** One of the thread's earlier conversations (before a fresh start), read-only. */
-export async function fetchPreviousConversation(session: string): Promise<Transcript> {
-  const data = await get<Transcript>(`transcript?after=0&session=${encodeURIComponent(session)}${threadQuery()}`, undefined, 20_000);
+export async function fetchPreviousConversation(session: string, before?: number, durable?: number, conversation?: string, signal?: AbortSignal): Promise<Transcript> {
+  const q = new URLSearchParams({ after: "0", session });
+  if (before) q.set("before", String(before));
+  if (durable) q.set("durable", String(durable));
+  if (conversation) q.set("conversation", conversation);
+  const data = await get<Transcript>(`transcript?${q}${threadQuery()}`, signal, 20_000);
   if (!Array.isArray(data.messages)) throw new Error("That conversation couldn't be read.");
   return data;
 }
@@ -153,7 +162,7 @@ export type OutboundAttachment = { name: string; mime: string; data_url: string 
  */
 export function sendToChief(text: string, attachments: OutboundAttachment[] = [], clientId = "", thread = currentChatThread()) {
   const bytes = attachments.reduce((n, a) => n + a.data_url.length, text.length);
-  return write<{ ok: boolean; error?: string; duplicate?: boolean }>("send", withThread({ text, attachments, client_id: clientId }, thread), attachments.length ? uploadTimeoutMs(bytes) : 20_000);
+  return write<{ ok: boolean; error?: string; duplicate?: boolean; uncertain?: boolean }>("send", withThread({ text, attachments, client_id: clientId }, thread), attachments.length ? uploadTimeoutMs(bytes) : 20_000);
 }
 
 export async function fetchVoiceConfig(): Promise<VoiceConfig> {

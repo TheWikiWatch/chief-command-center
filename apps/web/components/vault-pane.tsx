@@ -2,7 +2,7 @@
 
 import { friendlyError } from "@/lib/request";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { SurfaceTabs, type Surface } from "@/components/surface-tabs";
 import { useDashboardPrefs } from "@/lib/dashboard-prefs";
 import { useLayer } from "@/lib/overlay-stack";
@@ -50,6 +50,27 @@ function VaultBrowser({ phone, surface, onSurface, trailing }: VaultPaneProps) {
   const [trail, setTrail] = useState<Open[]>([]);
   const [recents, setRecents] = useState<Recent[]>([]);
   const prefs = useDashboardPrefs(phone);
+
+  // A narrow pane replaces the focused controls. Hand keyboard users to the
+  // next view without raising the on-screen keyboard after a tap on Back.
+  const narrow = useRef<HTMLDivElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const returnFocus = useRef(false);
+  const rememberFocus = useCallback(() => {
+    const active = document.activeElement;
+    returnFocus.current = !!active && !!narrow.current?.contains(active) && active.matches(":focus-visible");
+  }, []);
+  useLayoutEffect(() => {
+    if (!returnFocus.current) return;
+    returnFocus.current = false;
+    if (wide || (document.activeElement !== document.body && !narrow.current?.contains(document.activeElement))) return;
+    (open ? backButton : search).current?.focus({ preventScroll: true });
+  }, [open, wide]);
+  const closeReader = () => {
+    rememberFocus();
+    setOpen(null);
+  };
 
   useEffect(() => setRecents(loadRecents()), [open]);
 
@@ -103,6 +124,7 @@ function VaultBrowser({ phone, surface, onSurface, trailing }: VaultPaneProps) {
   const openRef = useRef<Open | null>(null);
   openRef.current = open;
   const show = useCallback((next: Open, push = true) => {
+    rememberFocus();
     const current = openRef.current;
     if (push && current && current.path !== next.path) setTrail((t) => [...t.slice(-20), current]);
     openRef.current = next;
@@ -110,7 +132,7 @@ function VaultBrowser({ phone, surface, onSurface, trailing }: VaultPaneProps) {
     rememberRecent(next.path);
     const folder = next.path.split("/").slice(0, -1).join("/");
     setDir((d) => (d === folder ? d : folder));
-  }, []);
+  }, [rememberFocus]);
 
   const follow = useCallback(
     async (ref: string, from?: string) => {
@@ -136,7 +158,7 @@ function VaultBrowser({ phone, surface, onSurface, trailing }: VaultPaneProps) {
     if (prev) {
       setTrail((t) => t.slice(0, -1));
       show(prev, false);
-    } else setOpen(null);
+    } else closeReader();
   };
   // One pane at a time (phone, rail): Back steps out of the reader instead of leaving the tab.
   const backRef = useRef(back);
@@ -153,6 +175,7 @@ function VaultBrowser({ phone, surface, onSurface, trailing }: VaultPaneProps) {
       searchError={searchError}
       recents={recents}
       openPath={open?.path}
+      searchRef={search}
       onQuery={setQuery}
       onDir={(d) => setDir(d)}
       onOpen={(entry) => show({ path: entry.path, kind: entry.kind || kindOfName(entry.name) })}
@@ -164,11 +187,12 @@ function VaultBrowser({ phone, surface, onSurface, trailing }: VaultPaneProps) {
       open={open}
       fontPx={prefs.fontPx}
       canBack={!wide || trail.length > 0}
+      backButtonRef={backButton}
       onBack={back}
       onFollow={(ref) => void follow(ref, open.path)}
       onFolder={(folder) => {
         setDir(folder);
-        if (!wide) setOpen(null);
+        if (!wide) closeReader();
       }}
     />
   ) : wide ? (
@@ -176,7 +200,7 @@ function VaultBrowser({ phone, surface, onSurface, trailing }: VaultPaneProps) {
   ) : null;
 
   return (
-    <div ref={root} className="relative flex h-full min-h-0 flex-col bg-pane">
+    <div ref={root} className="vault-workspace relative flex h-full min-h-0 flex-col bg-pane">
       <header className="app-drag titlebar-clear-phone relative z-20 flex shrink-0 items-center gap-2 border-b border-line px-4 py-2">
         {phone ? (
           <>
@@ -196,7 +220,7 @@ function VaultBrowser({ phone, surface, onSurface, trailing }: VaultPaneProps) {
           <div className="min-w-0 flex-1">{reader}</div>
         </div>
       ) : (
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div ref={narrow} className="relative min-h-0 flex-1 overflow-hidden">
           <AnimatePresence initial={false} mode="popLayout">
             {open ? (
               <motion.div

@@ -1,4 +1,4 @@
-import { closeSync, copyFileSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -11,6 +11,8 @@ import path from "node:path";
  * can't be read either way is never saved over.
  */
 export type DesktopSettings = {
+  /** Persistent provenance for public installs and the separate protected 0.1.51 handoff. */
+  setup53?: "protected" | "standard";
   /** An adopted Hermes root (the migration); empty = the app's own `hermes\` folder. */
   hermesRoot: string;
   /** An adopted install shares its gateway lock with its other launchers; a new install has its own. */
@@ -108,6 +110,83 @@ function writeDurably(file: string, text: string) {
   renameSync(tmp, file);
 }
 
+// Installation ownership is fixed before the first boot attempt. The version and
+// provisioning key alone change during an ordinary retry and cannot identify its origin.
+export type Setup53 = "standard" | "protected" | "blocked";
+
+function hasDuplicateKeys(source: string, parsed: unknown) {
+  // JSON.parse accepts repeated keys. Count actual member separators, excluding strings.
+  const members = (text: string) => text.replace(/"(?:\\.|[^"\\])*"/g, "").split(":").length;
+  return members(source) !== members(JSON.stringify(parsed));
+}
+
+function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettings> | null): Setup53 {
+  const present = (name: string) => {
+    try {
+      lstatSync(path.join(appDir, name));
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw err;
+    }
+  };
+  try {
+    if (present("desktop.json.tmp")) return "blocked";
+    if (!raw || text === null) {
+      const prior = ["desktop.json", "desktop.json.bak", "settings.json", "secrets", "update-history.json",
+        "adopt-token.txt", "phone-devices.json", "../hermes/profiles/chief"];
+      return prior.some(present) ? "blocked" : "standard";
+    }
+    const metadata = lstatSync(path.join(appDir, "desktop.json"));
+    if (!metadata.isFile() || metadata.nlink !== 1 || hasDuplicateKeys(text, raw)) return "blocked";
+    if (typeof raw.adopted !== "boolean" || typeof raw.sharedGatewayLock !== "boolean" ||
+        typeof raw.hermesRoot !== "string" || raw.adopted !== raw.sharedGatewayLock ||
+        raw.adopted !== !!raw.hermesRoot || (raw.ownLedger !== undefined && typeof raw.ownLedger !== "boolean") ||
+        (raw.adopted && (!path.win32.isAbsolute(raw.hermesRoot) || raw.hermesRoot.split(/[\\/]/).includes(".."))) ||
+        !raw.ports || ![raw.ports.ui, raw.ports.bridge].every(p => Number.isInteger(p) && p > 0 && p < 65536) ||
+        raw.ports.ui === raw.ports.bridge) return "blocked";
+
+    const origin = raw.setup53;
+    if (origin !== undefined && origin !== "standard" && origin !== "protected") return "blocked";
+    const version = raw.lastVersion;
+    const released = (v: unknown) => typeof v === "string" && /^0\.1\.(?:[1-9]|[1-4]\d|50)$/.test(v);
+    const retry = origin === "standard" && raw.bootAttempts?.version === "0.1.53" &&
+      Number.isSafeInteger(raw.bootAttempts.count) && raw.bootAttempts.count > 0;
+    const matchingKey = (v: string) => typeof raw.provisionKey === "string" &&
+      raw.provisionKey.startsWith(v + ":") && /^[0-9a-f]{1,8}$/.test(raw.provisionKey.slice(v.length + 1));
+
+    // Never silently turn the guarded upgrade into a regular adoption on a later launch.
+    let from51 = false;
+    if (present("update-history.json")) {
+      const history = readFileSync(path.join(appDir, "update-history.json"), "utf8");
+      const parsed = JSON.parse(history);
+      if (hasDuplicateKeys(history, parsed) || !Array.isArray(parsed?.installs)) return "blocked";
+      const last = parsed.installs.at(-1);
+      from51 = last?.version === "0.1.51" || (last?.version === "0.1.53" && last?.from === "0.1.51");
+    }
+    if (version === "0.1.51" || origin === "protected" || from51) {
+      return origin !== "standard" && (version === "0.1.51" || version === "0.1.53") &&
+        raw.adopted && raw.ownLedger === false && raw.healthyVersion === version &&
+        raw.dataSchema === 1 && matchingKey(version) ? "protected" : "blocked";
+    }
+
+    // A fresh migration from packaging/migrate/adopt.py hands over an existing token.
+    if (version === undefined || version === "") {
+      const adopting = raw.adopted && present("adopt-token.txt") && origin === undefined;
+      return (adopting || retry) && !raw.dataSchema && !raw.healthyVersion && !raw.lastHermes &&
+        (!raw.provisionKey || (retry && matchingKey("0.1.53"))) ? "standard" : "blocked";
+    }
+    if (raw.dataSchema !== 1 || !raw.lastHermes || typeof raw.lastHermes !== "string") return "blocked";
+    if (released(version) && raw.healthyVersion === version &&
+        (matchingKey(version) || (retry && matchingKey("0.1.53")))) return "standard";
+    if (version === "0.1.53" && origin === "standard" && matchingKey(version) &&
+        (raw.healthyVersion === version || (retry && (!raw.healthyVersion || released(raw.healthyVersion))))) return "standard";
+    return "blocked";
+  } catch {
+    return "blocked";
+  }
+}
+
 export class Store {
   private file: string;
   value: DesktopSettings;
@@ -117,7 +196,9 @@ export class Store {
   /** The file on disk is one this store read or wrote, so it may become the backup. */
   private sound = false;
 
-  constructor(appDir: string) {
+  readonly startup53: Setup53;
+
+  constructor(appDir: string, release53 = false) {
     this.file = path.join(appDir, "desktop.json");
     let text: string | null = null;
     let failed = false;
@@ -145,6 +226,7 @@ export class Store {
         if (failed) this.problem = "unreadable";
       }
     }
+    this.startup53 = !release53 ? "standard" : this.problem || failed ? "blocked" : setup53(appDir, text, raw);
     raw ??= {};
     this.value = { ...DEFAULTS, ...raw, ports: { ...DEFAULTS.ports, ...(raw.ports || {}) }, webEnv: { ...(raw.webEnv || {}) } };
   }

@@ -136,7 +136,7 @@ def _rows(home: Path) -> list[dict[str, Any]]:
     if not db.is_file():
         return []
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
     except sqlite3.Error:
         return []
@@ -197,7 +197,7 @@ def _replies(home: Path, sessions: list[str]) -> dict[str, dict[str, int]]:
     if not sessions:
         return out
     try:
-        conn = sqlite3.connect(f"file:{home / 'state.db'}?mode=ro", uri=True, timeout=5)
+        conn = sqlite3.connect((home / "state.db").absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
     except sqlite3.Error:
         return out
     try:

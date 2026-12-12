@@ -21,9 +21,9 @@ import { OPEN_SETTINGS_EVENT, type SettingsCategory } from "@/lib/settings-nav";
 import { UsageStrip } from "@/components/usage/usage-strip";
 import { readStripPref, writeStripPref } from "@/lib/usage-client";
 import { ThreadSwitcher } from "@/components/chat/thread-switcher";
-import { setChatThread } from "@/lib/chat-thread";
+import { currentChatThread, setChatThread } from "@/lib/chat-thread";
 import { markSeen, readCurrentThread, writeCurrentThread } from "@/lib/threads-client";
-import { SurfaceTabs, surfacePanelId, surfaceTabId, type Surface } from "@/components/surface-tabs";
+import { RailContext, SurfaceFocusContext, WorkspaceRail, useRail, SurfaceTabs, surfacePanelId, surfaceTabId, type Surface } from "@/components/surface-tabs";
 import { SurfaceErrorBoundary } from "@/components/ui/error-boundary";
 import { useVaultOpenSignal } from "@/lib/vault-client";
 import { TodayPane } from "@/components/today-pane";
@@ -93,6 +93,7 @@ async function searchVaultNotes(query: string, signal: AbortSignal): Promise<Pal
 export function CommandShell() {
   const assistant = useAssistantName();
   const phone = usePhoneShell();
+  const rail = useRail();
   usePrefetchLater();
   const prefs = useDashboardPrefs(phone);
   useFullscreenShortcut(!phone);
@@ -158,6 +159,8 @@ export function CommandShell() {
   });
   const [fresh, setFresh] = useState(0);
   const changeThread = useCallback((id: string) => {
+    setApproval(null);
+    dismissedApproval.current = null;
     setChatThread(id);
     writeCurrentThread(id);
     markSeen(id);
@@ -328,14 +331,24 @@ export function CommandShell() {
 
   useEffect(() => subscribeBridge(async (signal) => {
     try {
+      if (thread !== currentChatThread()) return;
       const data = await fetchApprovals(signal);
-      if (signal.aborted) return;
+      if (signal.aborted || thread !== currentChatThread()) return;
       if (data.approval?.requestId !== dismissedApproval.current) setApproval((prev) => share(prev, data.approval ?? null));
       approvalHealth.success();
     } catch (error) { if (!signal.aborted) approvalHealth.failure(error); }
-  }, () => (Date.now() - approvalsViaChatAt.current < 60_000 ? 30_000 : liveConnected() ? 30_000 : approvalRef.current || thinkingRef.current ? 800 : 4000), { wake: liveWake }), [approvalHealth]);
+  }, () => (Date.now() - approvalsViaChatAt.current < 60_000 ? 30_000 : liveConnected() ? 30_000 : approvalRef.current || thinkingRef.current ? 800 : 4000), { wake: liveWake }), [approvalHealth, thread]);
 
+  // The next compact header may load after the surface transition commits.
+  // Leave the focus request for the new tablist to consume when it mounts.
+  const restoreTab = useRef<Surface | null>(null);
+  const consumeTabFocus = useCallback((target: Surface) => {
+    if (restoreTab.current !== target) return false;
+    restoreTab.current = null;
+    return true;
+  }, []);
   function changeSurface(next: Surface) {
+    restoreTab.current = next !== surface && document.activeElement?.id.startsWith("surface-tab-") ? next : null;
     // A transition, so the desktop's <ViewTransition> animates the swap (globals.css "surface-in").
     startTransition(() => setSurface(next));
     if (next !== "fleet") setLooking(null);
@@ -396,7 +409,9 @@ export function CommandShell() {
   }, []);
 
   async function sendFromToday(text: string) {
-    if (!chatSender.current) throw new Error("Chat is loading. Your task has been kept.");
+    if (!chatSender.current || currentChatThread() !== thread) {
+      throw Object.assign(new Error("Chat changed or is loading. Return to the intended conversation before sending."), { unsent: true });
+    }
     await chatSender.current(text);
     if (phone) changePhoneTab("chat");
   }
@@ -573,7 +588,7 @@ export function CommandShell() {
   const fleet = (
     <>
       {phone ? (
-        <header className="app-drag titlebar-clear-phone relative z-20 flex shrink-0 items-center gap-3 border-b border-line px-4 py-2">
+        <header className="fleet-phone-head app-drag titlebar-clear-phone relative z-20 flex shrink-0 items-center gap-3 border-b border-line px-4 py-2">
           {/* The tab bar already says Fleet; the header keeps its controls on one line at phone width. */}
           <h1 className="sr-only">
             Fleet: {specialists.length} {specialists.length === 1 ? "specialist" : "specialists"}
@@ -586,21 +601,19 @@ export function CommandShell() {
           {headerStatus}
         </header>
       ) : (
-        <>
-          {/* No header over the orbit: this strip is where the window is dragged from. */}
-          <div className="app-drag absolute inset-x-0 top-0 z-10 h-15" aria-hidden />
-          <div className="app-no-drag absolute left-3 top-3 z-20">
+        <header className="fleet-desktop-head app-drag relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
+          <div className="app-no-drag">
             <SurfaceTabs surface={surface} onChange={changeSurface} />
           </div>
-          <div className="app-no-drag absolute right-3 top-3 z-20 flex items-center gap-2">
+          <div className="app-no-drag ml-auto flex min-w-0 flex-wrap items-center gap-2">
             {viewSwitch}
             {fleetView === "health" ? null : usageToggle}
-            <TeamButton phone={false} />
+            <TeamButton phone={!rail || leftSize < 45} />
           </div>
-        </>
+        </header>
       )}
       {fleetView === "health" ? (
-        <div className={`app-clickable relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-pane ${phone ? "" : "pt-14"}`}>
+        <div className="app-clickable relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-pane">
           <SurfaceErrorBoundary name="fleet-health">
             <FleetHealth people={people} phone={phone} onSendToChief={sendFromToday} />
           </SurfaceErrorBoundary>
@@ -735,7 +748,10 @@ export function CommandShell() {
 
   return (
     <FxRoot>
-      <div className={`relative flex h-app flex-col bg-canvas ${dim}`}>
+      <SurfaceFocusContext.Provider value={consumeTabFocus}>
+      <RailContext.Provider value={rail}>
+      <div className={`workspace-frame relative flex h-app bg-canvas ${rail ? "workspace-wide" : ""} ${dim}`}>
+        {rail ? <WorkspaceRail surface={surface} onChange={changeSurface} search={() => setPaletteOpen(true)} settings={openSettings} shortcuts={() => setHelpOpen(true)} /> : null}
         {/* The library keeps the split and puts it back before the first paint (autoSaveId, under its own key). Until it
             has one, the split this app saved before (`chief-split`) is the default. The panels are named so the saved
             split is found by them, not by their sizes. */}
@@ -779,6 +795,8 @@ export function CommandShell() {
           </Panel>
         </PanelGroup>
       </div>
+      </RailContext.Provider>
+      </SurfaceFocusContext.Provider>
       {sheets}
     </FxRoot>
   );

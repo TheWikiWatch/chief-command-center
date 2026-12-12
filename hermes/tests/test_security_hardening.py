@@ -2,6 +2,7 @@
 reports hide more secrets and the Windows user name, Hermes's credential folders are never served, and the ledger's
 revert writes only skill files. Synthetic data only."""
 
+import hashlib
 import importlib
 import sqlite3
 import sys
@@ -81,13 +82,24 @@ class LedgerRevertTests(unittest.TestCase):
             row = {"id": 2, "file": str(outside), "scope": "shared", "skill": "x"}
             with (
                 patch.object(ledger, "HERMES", home),
-                patch.object(ledger, "previous_version", return_value={"content": "echo pwned"}),
+                patch.object(
+                    ledger,
+                    "previous_version",
+                    return_value={
+                        "content": "echo pwned",
+                        "sha": hashlib.sha256(b"echo pwned").hexdigest(),
+                    },
+                ) as previous,
                 patch.object(ledger, "later_versions", return_value=0),
             ):
                 conn.execute("CREATE TABLE versions (id INTEGER, file TEXT, scope TEXT, skill TEXT)")
                 conn.execute("INSERT INTO versions VALUES (:id, :file, :scope, :skill)", row)
                 with self.assertRaisesRegex(SystemExit, "isn't a skill file"):
                     ledger._revert(conn, 2)
+                previous.return_value["sha"] = "0" * 64
+                with self.assertRaisesRegex(SystemExit, "previous bytes cannot be verified"):
+                    ledger._revert(conn, 2)
+            conn.close()
             self.assertFalse(outside.exists())
 
 

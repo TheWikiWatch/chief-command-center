@@ -587,3 +587,7 @@ Two Hermes profile helpers reach outside the profile they are given:
 - **The whole list is kept an hour per provider** in the bridge (`_all_cache`); a new or removed key forgets it, and a
   failed refresh keeps the last good list. Pinning a bot or its helpers checks `providers.offers` (Hermes's picks or
   the whole list), not only `connected_models`.
+
+## 0.1.53 update checks
+
+A queued delivery can still succeed or fail. Test both transitions and stop polling when the result arrives. Backup source filtering must exclude only nested output folders. Test a common parent and reject equality. Select the installation path before a boot attempt changes the store. A protected upgrade must remain protected on restart, including after a failed attempt. Keep an encrypted recovery point and the matching prior installer before replacing a working setup.

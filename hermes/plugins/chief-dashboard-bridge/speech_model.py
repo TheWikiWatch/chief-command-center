@@ -295,7 +295,10 @@ def delete(model_id: str) -> dict[str, Any]:
 
 
 def _stt_config() -> dict[str, Any]:
-    from tools.transcription_tools import _load_stt_config
+    try:
+        from speech.transcription.transcriber import _load_stt_config
+    except ImportError:
+        from tools.transcription_tools import _load_stt_config
 
     with data.chief_config_scope():
         cfg = _load_stt_config()
@@ -335,7 +338,10 @@ def local_model_ready(stt_cfg: dict[str, Any] | None = None) -> bool:
 def status() -> dict[str, Any]:
     cfg = _stt_config()
     try:
-        from tools.transcription_tools import _get_provider, is_stt_enabled
+        try:
+            from speech.transcription.transcriber import _get_provider, is_stt_enabled
+        except ImportError:
+            from tools.transcription_tools import _get_provider, is_stt_enabled
 
         with data.chief_config_scope():
             provider = _get_provider(cfg)

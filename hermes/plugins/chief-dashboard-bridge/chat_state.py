@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from pathlib import Path
@@ -50,18 +51,33 @@ def _without_skip_hint(question: str) -> str:
     return question
 
 
+def _clarify_module():
+    # Only the gateway's active waiter can be resolved. Do not construct another registry.
+    return sys.modules.get("approval.clarify_gateway") or sys.modules.get("tools.clarify_gateway")
+
+
 def pending_clarify(session_key: str) -> dict[str, Any] | None:
     """The oldest unanswered question the chief asked in this session, or None."""
     if not session_key:
         return None
     try:
-        from tools import clarify_gateway as cg
+        cg = _clarify_module()
+        if cg is None:
+            raise LookupError("Question unavailable")
     except Exception:
         return None
     try:
         entry = cg.get_pending_for_session(session_key, include_choice_prompts=True)
-        if entry is None or entry.event.is_set():
+        if entry is None or entry.event.is_set() or getattr(entry, "session_key", session_key) != session_key:
             return None
+        if cg is sys.modules.get("approval.clarify_gateway") or hasattr(entry, "authority"):
+            from . import identity
+            from .data import _allowed_user_id
+            from gateway import approval_actor
+
+            actor = _allowed_user_id() if ":discord:dm:" in session_key else identity.owner_id()
+            if not actor or approval_actor.clarify_refusal(entry.clarify_id, actor) is not None:
+                return None
         return {
             "id": str(entry.clarify_id),
             "question": _without_skip_hint(str(entry.question or "")),
@@ -85,7 +101,7 @@ def resolve_clarify(session_key: str, clarify_id: str, answer: Any) -> dict[str,
     choices = pending["choices"]
     if isinstance(answer, list):
         picked = [str(a).strip() for a in answer if str(a).strip()]
-        if not pending["multi"] or not picked or any(p not in choices for p in picked):
+        if not pending["multi"] or not picked or len(set(picked)) != len(picked) or any(p not in choices for p in picked):
             return {"ok": False, "error": "Pick from the listed choices."}
         response = json.dumps(picked, ensure_ascii=False)
     else:
@@ -97,7 +113,9 @@ def resolve_clarify(session_key: str, clarify_id: str, answer: Any) -> dict[str,
         if pending["multi"] and response in choices:
             response = json.dumps([response], ensure_ascii=False)
     try:
-        from tools import clarify_gateway as cg
+        cg = _clarify_module()
+        if cg is None:
+            raise LookupError("Question unavailable")
 
         if not cg.resolve_gateway_clarify(clarify_id, response):
             return {"ok": False, "code": "gone", "error": "That question is no longer open."}
@@ -237,7 +255,7 @@ def _reply_texts(session_key: str, since: float) -> tuple[list[str], set[str]]:
     if not session_key or not db_path.is_file():
         return [], set()
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
             sid = _message_session_id(conn, session_key)
@@ -935,7 +953,7 @@ def activity(session_key: str, generating: bool, vault: str = "", chat_id: str =
     if not db_path.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
             sid = _message_session_id(conn, session_key)

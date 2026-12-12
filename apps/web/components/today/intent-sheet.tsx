@@ -2,12 +2,12 @@
 
 import { friendlyError } from "@/lib/request";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { CircleCheckIcon } from "@/components/icons";
 import { Sheet } from "@/components/ui/sheet";
 import { field as fieldClass } from "@/components/ui/field";
 import { SPRING } from "@/lib/motion";
-import { ops, type Intent, type LaunchTarget } from "@/lib/ops";
+import { checkedKickoff, currentCard, ops, type Intent, type LaunchTarget } from "@/lib/ops";
 import { useAssistantName } from "@/lib/identity";
 import { LAYER } from "@/lib/layers";
 import { FOCUS_INTENTS, TASK_INTENTS } from "@/components/today-pane";
@@ -56,6 +56,7 @@ export function IntentBody({
   const [due, setDue] = useState("");
   const [blocker, setBlocker] = useState("");
   const [prepared, setPrepared] = useState<{ key: string; text: string } | null>(null);
+  const guard = useRef(false);
   const [busy, setBusyState] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const setBusy = (v: boolean) => {
@@ -73,26 +74,34 @@ export function IntentBody({
   }, [target.title, target.card?.id]);
 
   async function send(next: Intent) {
+    if (guard.current) return;
+    if (next === "task.block" && !blocker.trim()) { setErr("Add a blocker first."); return; }
+    if (next === "task.reschedule" && (!/^\d{4}-\d{2}-\d{2}$/.test(due) || !Number.isFinite(Date.parse(due)) || new Date(due).toISOString().slice(0,10) !== due)) {
+      setErr("Choose a valid due date."); return;
+    }
+    guard.current = true;
     setBusy(true);
     setErr(null);
     try {
-      const key = JSON.stringify([next, target.board_name, target.card?.id, message, due, blocker]);
+      const key = JSON.stringify([next, target.board_name, target.board_file, target.card?.id, target.card?.raw_line, message, due, blocker]);
+      if (isTask) await currentCard(target);
       const res = prepared?.key === key ? { kickoff: prepared.text } : await ops.launch({
         intent: next,
         board_name: target.board_name,
         card_id: target.card?.id ?? null,
         user_message: message,
-        due: due || null,
-        blocker: blocker || null,
+        due: next === "task.reschedule" ? due : null,
+        blocker: next === "task.block" ? blocker.trim() : null,
         mode: "chat_inject",
       });
-      const kickoff = res.kickoff?.trim();
+      const kickoff = isTask && prepared?.key !== key ? await checkedKickoff(res, target, next) : res.kickoff?.trim();
       if (!kickoff) throw new Error("Launch did not return a kickoff.");
       setPrepared({ key, text: kickoff });
       await onSent(kickoff);
     } catch (e) {
       setErr(friendlyError(e, `Couldn't send to ${assistant}.`));
     } finally {
+      guard.current = false;
       setBusy(false);
     }
   }

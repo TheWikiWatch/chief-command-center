@@ -25,10 +25,14 @@ it("every free-standing drag strip comes with controls marked clickable", () => 
   }
 });
 
-it("the desktop Fleet controls over the strip are marked no-drag", () => {
+it("the desktop Fleet drag header keeps both groups of controls clickable", () => {
   const shell = readFileSync(path.join(root, "command-shell.tsx"), "utf8");
-  const strip = shell.indexOf('className="app-drag absolute inset-x-0 top-0');
-  expect(strip).toBeGreaterThan(-1);
-  const after = shell.slice(strip, strip + 900);
-  expect(after.match(/className="app-no-drag /g)?.length).toBe(2);
+  const header = shell.match(/<header className="fleet-desktop-head app-drag [^"]+">([\s\S]*?)<\/header>/)?.[1];
+  expect(header).toBeDefined();
+  const controls = Array.from(header!.matchAll(/<div className="app-no-drag(?: [^"]*)?">([\s\S]*?)<\/div>/g), m => m[1]);
+  expect(controls).toHaveLength(2);
+  expect(controls[0]).toContain("<SurfaceTabs");
+  expect(controls[1]).toContain("{viewSwitch}");
+  expect(controls[1]).toContain("usageToggle");
+  expect(controls[1]).toContain("<TeamButton");
 });

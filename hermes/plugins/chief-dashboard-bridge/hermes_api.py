@@ -29,6 +29,7 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         "gateway.platforms.base_exec_approval": ("EA_HEADER_TEXT",),
     },
     "questions": {
+        "gateway.approval_actor": (),
         "tools.clarify_gateway": ("mark_awaiting_text", "resolve_gateway_clarify", "get_pending_for_session"),
         # The chat apps' "reply skip" line (0.22), in the owner's language, kept off the question card.
         "agent.i18n": ("t",),
@@ -51,7 +52,9 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         "pm.user_facing": ("user_facing_path",),
     },
     "fresh prompts": {
-        # A new personality reaches an open conversation at its next message (SessionDB.request_prompt_refresh, 0.23).
+        # The modern store and the legacy session database are alternatives, checked without opening either.
+        "persistence_assembly": ("profile_scope", "open_persistence"),
+        "persistence.conversation.sessions": ("SessionRepository",),
         "hermes_state": ("SessionDB",),
     },
     "profiles": {
@@ -129,7 +132,8 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         ),
     },
     "voice": {
-        "tools.tts_tool": ("_get_provider", "_load_tts_config", "text_to_speech_tool"),
+        "tools.tool_backend_helpers": ("read_selection",),
+        "tools.tts_tool": ("_get_provider", "_load_tts_config", "text_to_speech_tool", "BUILTIN_TTS_PROVIDERS"),
         "tools.tts_command_provider": ("BUILTIN_TTS_PROVIDERS",),
         "agent.tts_registry": ("get_provider",),
         "tools.voice_mode": ("transcribe_recording",),
@@ -268,7 +272,23 @@ def get(module: str, name: str = "") -> Any:
     `name` may be "new|old": the first of them the module has."""
     key = f"{module}.{name}" if name else module
     try:
-        mod = importlib.import_module(module)
+        # Keep the legacy import manifest alongside its v1 replacements.
+        replacements = {
+            "tools.approval": "approval.gate",
+            "tools.clarify_gateway": "approval.clarify_gateway",
+            "tools.transcription_tools": "speech.transcription.transcriber",
+            "tools.voice_mode": "speech.voice.mode",
+            "tools.tts_command_provider": "tools.tts_tool",
+        }
+        if replacement := replacements.get(module):
+            try:
+                mod = importlib.import_module(replacement)
+            except ModuleNotFoundError as exc:
+                if exc.name not in (replacement, replacement.split(".")[0]):
+                    raise
+                mod = importlib.import_module(module)
+        else:
+            mod = importlib.import_module(module)
         if not name:
             return mod
         for candidate in name.split("|"):
@@ -278,8 +298,32 @@ def get(module: str, name: str = "") -> Any:
     except Exception as exc:  # ImportError, AttributeError, or an error while importing
         if key not in _warned:
             _warned.add(key)
-            logger.warning("chief-dashboard-bridge: Hermes no longer has %s (%s); the feature that needs it is off", key, exc)
+            logger.warning("chief-dashboard-bridge: Hermes lacks %s (%s)", key, type(exc).__name__)
         raise HermesMissing(key) from exc
+
+
+def prompt_backend() -> Any:
+    """Select by the installed API. A missing dependency inside a modern store must never trigger a legacy write."""
+    try:
+        return importlib.import_module("persistence_assembly")
+    except ModuleNotFoundError as exc:
+        if exc.name != "persistence_assembly":
+            raise
+        return None
+
+
+def _fresh_prompts() -> bool:
+    try:
+        assembly = prompt_backend()
+        if assembly is None:
+            owner = get("hermes_state", "SessionDB")
+        else:
+            if not all(callable(getattr(assembly, key, None)) for key in CAPABILITIES["fresh prompts"]["persistence_assembly"]):
+                return False
+            owner = get("persistence.conversation.sessions", "SessionRepository")
+        return callable(getattr(owner, "request_prompt_refresh", None))
+    except Exception:
+        return False
 
 
 def run_check() -> dict[str, Any]:
@@ -287,6 +331,11 @@ def run_check() -> dict[str, Any]:
     missing: list[str] = []
     features: dict[str, bool] = {}
     for feature, modules in CAPABILITIES.items():
+        if feature == "fresh prompts":
+            features[feature] = _fresh_prompts()
+            if not features[feature]:
+                missing.append("request_prompt_refresh (fresh prompts)")
+            continue
         ok = True
         for module, names in modules.items():
             for name in names or ("",):
