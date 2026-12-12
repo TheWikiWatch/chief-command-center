@@ -72,6 +72,22 @@ class AdapterMediaTests(unittest.TestCase):
     def rows(self):
         return [json.loads(line) for line in self.outbox_file.read_text(encoding="utf-8").splitlines()]
 
+    def test_approval_uses_the_authenticated_sheet_and_wakes_only_the_bound_chat(self):
+        adapter = self.adapter_mod.CommandCenterAdapter.__new__(self.adapter_mod.CommandCenterAdapter)
+        adapter.chat_id = "owner"
+        prompt = types.SimpleNamespace(request_id="r1", session_key="key", chat_id="owner", command="a" * 10000)
+        with patch.object(adapter, "session_key_for_chat", return_value="key"), patch.object(self.adapter_mod.changes, "bump") as bump:
+            self.assertGreater(adapter._EA_CMD_BUDGET, len(prompt.command))
+            result = asyncio.run(adapter._send_exec_approval_prompt(prompt))
+            self.assertTrue(result.success)
+            self.assertEqual(result.message_id, "approval-r1")
+            for key, rid in [("other", "r1"), ("", "r1"), ("key", "")]:
+                prompt.session_key, prompt.request_id = key, rid
+                self.assertFalse(asyncio.run(adapter._send_exec_approval_prompt(prompt)).success)
+            bump.assert_called_once_with("approval")
+            self.adapter_mod._notify_phone.assert_not_called()
+        self.assertFalse(self.outbox_file.exists())
+
     def test_each_kind_of_attachment_becomes_a_media_line(self):
         adapter = self.adapter_mod.CommandCenterAdapter.__new__(self.adapter_mod.CommandCenterAdapter)
         adapter._broadcast, adapter.chat_id = None, "owner"

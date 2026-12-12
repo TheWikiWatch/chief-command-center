@@ -1,0 +1,37 @@
+[
+  {
+    "name": "glob",
+    "version": "15.0.3",
+    "license": "BlueOak-1.0.0",
+    "integrity": "sha512-jS0UFLp3y/7+mmgtCmiEx/MVMXZFkDZrXXBOKwRD12dDrFCH6LAu0m1Px+irJN2ZMkS6GDpl+SWNNbujFicajg==",
+    "signature": "MEYCIQCVCW7ZuD0p6BhcOwqvM28eRQfQdYYBKNgx1U3V8kDuNQIhALxZoWrGN7p8wAJJQR8oD/8zaZj/zTYK56LrvvIGBHL3"
+  },
+  {
+    "name": "minimatch",
+    "version": "11.0.12",
+    "license": "BlueOak-1.0.0",
+    "integrity": "sha512-dGyog28vhmnAFXZovYZ1g2HRZoWBXiVSkNSttBGkPU/1u33JN7ZX/iY+xsXbrDcTkkFfeG9kLrJ89IuHZvoxRg==",
+    "signature": "MEUCIQDeOFt6qafhS+rk5kbxw0MYpPagsuHf62ISYf/IjZAL+wIgWe0yur4onGgyb/gO9H/8meenBNQYGeSat2h0RNTikSg="
+  },
+  {
+    "name": "@isaacs/nonrecursive-glob-match",
+    "version": "1.1.0",
+    "license": "BlueOak-1.0.0",
+    "integrity": "sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==",
+    "signature": "MEYCIQDIXwqgzuOrVD5LiWyD495/ElMoi/TwlPwKSqhNCV3QCQIhAJHSLfh/uRYPeK/QGpxBq5EFaW2HARC+ESDRxr3+gJ+u"
+  },
+  {
+    "name": "brace-expansion",
+    "version": "5.1.4",
+    "license": "MIT",
+    "integrity": "sha512-67xbBmHsLUybwUsV3GakzDq/IcaE7bdwqj3BVasf47RkxthHS8jWUTDVydoODGiIUJbsgqDlII9SAIA83YlfHQ==",
+    "signature": "MEUCIQC48EYgZY5sHCVzntLDMFusALUVZf98J5ZDwV0Uj4cM3AIgZxEXWUWXkk+LHwjCdxN7ulwjQP+3GAecKi2jswZRqas="
+  },
+  {
+    "name": "path-scurry",
+    "version": "4.1.0",
+    "license": "BlueOak-1.0.0",
+    "integrity": "sha512-V/lmmLwmIUkQzwMR7vAvmTfFH6Pq3QLJryRRO7QSEH5ZpjxpWXA5hGVH1fVnUaT8q8qb1J08NGaaTu501JLRnA==",
+    "signature": "MEUCIE9jMXJCdH1JQZ1AvPOSfpYkWUVz06PGL5duWAk2NpKwAiEAoNc7kH2qIcbLg4uBq1/fE4N1WQxyuahqeg66AEXQLdw="
+  }
+]

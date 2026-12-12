@@ -324,7 +324,7 @@ async function runBoot() {
     saveAttempts: (bootAttempts, healthy) => {
       if (!guardedStart()) return ctx.store.save({
         bootAttempts, ...(healthy ? { healthyVersion: version } : {}),
-        ...(app.isPackaged && version === "0.1.53" ? { setup53: "standard" as const } : {}),
+        ...(app.isPackaged && version === "0.1.54" ? { setup53: "standard" as const } : {}),
       });
       // A failed attempt must leave the old version, hash and schema together for retries.
       if (healthy && preparedKey) {
@@ -419,7 +419,7 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
   app.setAppUserModelId("org.chiefcommandcenter.desktop");
   app.whenReady().then(async () => {
     ctx.paths = resolvePaths({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), env: process.env });
-    ctx.store = new Store(ctx.paths.appDir, app.isPackaged && app.getVersion() === "0.1.53");
+    ctx.store = new Store(ctx.paths.appDir, app.isPackaged && app.getVersion() === "0.1.54");
     if (ctx.store.startup53 === "blocked") {
       dialog.showErrorBox("Command Center needs its original settings",
         "The saved installation or its update history could not be verified. Restore the matching desktop settings before reopening. No profile was provisioned.");
@@ -478,6 +478,8 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
       currentVersion: app.getVersion(),
       // The layout the data was last written in: a release that reads only an older one can't be gone back to.
       dataSchema: () => ctx.store.value.dataSchema || 0,
+      rollbackBlock: (release) => ctx.store.rollbackBlock(release.version, !!release.hermes?.commit &&
+        release.hermes.commit === hermesUpstream() && ctx.store.value.lastHermes === hermesCommit()),
       publicKey: RELEASE_KEYS,
       // Beside the backups when the owner moved those off a full system drive.
       updatesDir: ctx.store.value.backupDir ? path.join(path.dirname(ctx.store.value.backupDir), "updates") : path.join(ctx.paths.data, "updates"),

@@ -1,6 +1,6 @@
 {
   "name": "@chief/desktop",
-  "version": "0.1.53",
+  "version": "0.1.54",
   "private": true,
   "description": "Chief Command Center desktop shell: supervises the Hermes gateway and the dashboard server.",
   "license": "MIT",
@@ -19,10 +19,17 @@
     "electron-builder": "^26.15.3",
     "playwright-core": "1.63.0",
     "typescript": "^5.9.2",
-    "vitest": "^5.0.1"
+    "vitest": "^5.0.1",
+    "rimraf": "file:./scripts/temp-rm"
   },
   "overrides": {
     "tar": "^8.0.4",
-    "minimatch@>=7.0.0 <11.0.8": "^11.0.10"
+    "minimatch@>=7.0.0 <11.0.8": "11.0.12",
+    "@electron/asar": "4.3.4",
+    "temp@0.9.4": {
+      "rimraf": "$rimraf"
+    },
+    "glob@^14.0.2": "15.0.3",
+    "minimatch@>=11.0.8 <11.0.12": "11.0.12"
   }
 }

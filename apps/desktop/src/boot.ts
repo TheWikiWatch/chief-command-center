@@ -148,16 +148,7 @@ export function createBoot(deps: BootDeps) {
       // Never start on a folder an interrupted restore left partly put back; the engine keeps its journal for the next try.
       if (!recovered.ok) return fail("prepare", recovered.error || "An interrupted restore couldn't be undone yet. Try again.", `restore recovery: ${recovered.action || "failed"}`);
     }
-    const key = deps.provisionKey();
-    // The key covers the packaged plugin only; the agent's file tools can reach the profile's copy, which the gateway
-    // loads, so an edited copy is put back even when nothing else changed.
-    const edited = key === deps.lastProvisionKey() && (await deps.pluginEdited());
-    if (edited) deps.log("boot.provision.plugin-edited", { reason: "the profile's copy of the bridge plugin isn't the app's; putting it back" });
-    if (key !== deps.lastProvisionKey() || edited) {
-      const provisioned = await deps.provision();
-      if (!provisioned.ok) return fail("prepare", `The app couldn't get ${name} ready for this start. Try again.`, provisioned.error || "provisioning failed");
-      deps.saveProvisionKey(key);
-    } else deps.log("boot.provision.skipped");
+    // Provisioning can open the session database and migrate it before the gateway starts.
     const backupMessage = deps.backupNeeded();
     if (backupMessage) {
       step("prepare", "working", backupMessage);
@@ -168,8 +159,18 @@ export function createBoot(deps: BootDeps) {
         if (pct !== shown) deps.setStep("prepare", "working", `${backupMessage} ${pct}%`);
         shown = pct;
       });
-      if (!saved.ok) return fail("prepare", `The backup before this version's first start failed: ${saved.error}. ${name} wasn't started, so nothing changed.`);
+      if (!saved.ok) return fail("prepare", `The backup before this version's first start failed: ${saved.error}. ${name} hasn't started. Free up space or check the backup folder, then try again.`);
     }
+    const key = deps.provisionKey();
+    // The key covers the packaged plugin only; the agent's file tools can reach the profile's copy, which the gateway
+    // loads, so an edited copy is put back even when nothing else changed.
+    const edited = key === deps.lastProvisionKey() && (await deps.pluginEdited());
+    if (edited) deps.log("boot.provision.plugin-edited", { reason: "the profile's copy of the bridge plugin isn't the app's; putting it back" });
+    if (key !== deps.lastProvisionKey() || edited) {
+      const provisioned = await deps.provision();
+      if (!provisioned.ok) return fail("prepare", `The app couldn't get ${name} ready for this start. Try again.`, provisioned.error || "provisioning failed");
+      deps.saveProvisionKey(key);
+    } else deps.log("boot.provision.skipped");
     deps.recordStart();
     step("prepare", "done");
 
