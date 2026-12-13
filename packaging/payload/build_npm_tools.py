@@ -1,5 +1,8 @@
 """Rebuild the sealed Windows npm distributions from a pinned clean staged payload.
 
+The stage already carries PATCH (hermes/pin.json applies it at stage time); this builder checks it is there and
+replaces the npm dependencies named in npm-tools.json.
+
 No installs, scripts, registry lookups, or changes to the input. Run from a clean
 distributor commit with Git, Python 3.13+ and the pinned cryptography dependency.
 """
@@ -13,7 +16,6 @@ import io
 import json
 import os
 import re
-import subprocess
 import sys
 import tarfile
 from concurrent.futures import ThreadPoolExecutor
@@ -26,20 +28,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import provenance  # noqa: E402
 
-PATCH = "0008-versioned-npm-copies.patch"
+PATCH = "0010-versioned-npm-copies.patch"
 RECEIPT = "chief-npm-tools.json"
 LOCK = "hermes-agent/pm/lock.json"
 FACTS = "tools/facts.json"
-SOURCE_TREE = "4039b1e8d592c9234d7bb8e5e13c029b3ab3493573995d5fd3a9c49ab3310076"
-SOURCE_STAMP = "d938d6ce6ebf75b2c583b21c007f1e1cc55505a6afa176480176c8ea5b890641"
-PM_LOCK = "0097f663ec1846751347c7bd7fa3f7d6f06b20c3061f1fe0cc18e1cf18d6932e"
-PATCHED_PM = "a9ee284b368e9bff22916de2185fb5335fde8775c29df66e708b58896c8ecd7a"
+SOURCE_TREE = "cf5cae4d3fcf254ba73f23fecea2f82963f738d248131c7bdf0cb9cce65ccb90"
+SOURCE_STAMP = "cff7073abf7423ac9fbae99c95b8b7883afc8c5cdbfa5afcf72fa33dcf3f2582"
+PM_LOCK = "992c874b1d3993e8a4343a2b9fb2b109022cd89a3c9b33fc084514e3288a6163"
+PATCHED_PM = "e9b86758831d23b753577e2f4223b826b9dacb1f872dccaa2efa756ace2addaf"
 # npm registry key SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U
 KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY6Ya7W++7aUPzvMTrezH6Ycx3c+HOKYCcNGybJZSCJq/fd7Qa8uuAKtdIkUQtQiEKERhAmE5lMMJhP8OkDOa2g=="
 NPM = "node_modules/npm/"
 MODULES = NPM + "node_modules/"
 PACKLIST = MODULES + "npm-packlist/lib/"
-TOOLS = {"node": "node-26.12.1-win32-x64", "npm": "npm-12.0.2-win32-x64"}
+TOOLS = {"node": "node-26.12.1-win32-x64", "npm": "npm-12.2.2-win32-x64"}
 VERSIONS = {"glob": "15.0.3", "minimatch": "11.0.12", "@isaacs/nonrecursive-glob-match": "1.1.0", "brace-expansion": "5.1.4", "path-scurry": "4.1.0"}
 
 
@@ -95,7 +97,7 @@ def read_source(source: Path) -> tuple[dict, dict]:
     have = stamp["provenance"]
     require(have["tree"] == SOURCE_TREE and not provenance.builder_problems(have), "unrecognized clean builder")
     required = provenance.expected()["patches"]
-    required.pop(PATCH)
+    require(PATCH in required and PATCH in stamp["patches"], "the stage lacks " + PATCH)
     require(
         have["patches"] == required and have["selection"] in provenance.text_digests(provenance.HERE / "selection.json"), "source selection or patch mismatch"
     )
@@ -104,6 +106,7 @@ def read_source(source: Path) -> tuple[dict, dict]:
     for rel, (size, sha) in sorted(index.items()):
         digest.update(f"{rel}\0{size}\0{sha}\n".encode())
     require(digest.hexdigest() == SOURCE_TREE and index[LOCK][1] == PM_LOCK, "source inventory mismatch")
+    require(index["hermes-agent/pm/user_facing.py"][1] == PATCHED_PM, "PM patch mismatch")
     return stamp, index
 
 
@@ -211,8 +214,6 @@ def assemble(source: Path, output: Path, archives: Path) -> None:
         facts = facts.replace(current["digest"].encode(), digest.encode())
         tools[name] = {**current, "digest": digest, "originalDigest": current["digest"]}
     save(output / FACTS, facts)
-    patch = provenance.REPO / "hermes" / "patches" / PATCH
-    subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=error", str(patch)], cwd=output / "hermes-agent", check=True)
     require(provenance.sha256_file(output / "hermes-agent/pm/user_facing.py") == PATCHED_PM, "PM patch mismatch")
     receipt = {
         "schema": 1,
@@ -225,7 +226,6 @@ def assemble(source: Path, output: Path, archives: Path) -> None:
         "guard": {"paths": sorted(packlists), "sha256": hashlib.sha256(guard).hexdigest()},
     }
     save(output / RECEIPT, encode(receipt))
-    stamp["patches"].append(PATCH)
     stamp["npmTools"] = {"receipt": RECEIPT, "sha256": provenance.sha256_file(output / RECEIPT)}
     save(output / provenance.STAMP, encode(stamp))
     require(provenance.builder() == builder, "distribution inputs changed during assembly")
