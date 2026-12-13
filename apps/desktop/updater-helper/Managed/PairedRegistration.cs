@@ -149,9 +149,11 @@ internal sealed class PairedRegistration
             Media(plan.file, plan.version, plan.bytes);
             prior = LockedPackage.Open(plan.prior, PriorPin, false);
             next = LockedPackage.Open(plan.file, plan.hash, false);
-            Require(Bound(Read(owner, lost, Phase.ConsumeIntent)) == plan);
+            var consumed = Read(owner, lost, Phase.ConsumeIntent);
+            Require(Bound(consumed) == plan);
             var current = Inspect(deployment, from, plan.store);
-            Require(!lost.IsCompleted);
+            owner.BeforeDispatch(consumed);
+            Require(!lost.IsCompleted && Bound(consumed) == plan);
             alive();
             Task add = deployment.AddClosedAsync(restore ? plan.prior : plan.file, current, restore);
             if (await Task.WhenAny(add, lost, deployment.ClosedUncertain, Task.Delay(TimeSpan.FromMinutes(20))).ConfigureAwait(false) != add ||
