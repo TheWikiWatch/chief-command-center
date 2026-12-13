@@ -96,6 +96,8 @@ class FakeJobs:
         self.calls.append(("trigger", job_id))
         if self._store()[job_id].get("state") == "completed":
             raise ValueError(f"Cannot run: job '{job_id}' is completed (terminal). Create a new occurrence with 'hermes cron resume {job_id} --run-now'.")
+        self._store()[job_id].update(state="scheduled", enabled=True)
+        return self._store()[job_id]
 
     def remove_job(self, job_id):
         self.calls.append(("remove", job_id))
@@ -235,6 +237,16 @@ class RoutineTestCase(unittest.TestCase):
         outbox._cache.update(path="", offset=0, rows=[], times=[])
         self.jobs = FakeJobs()
         fake_module(self, "cron", jobs=self.jobs)
+        binder = patch.object(importlib.import_module("test_routines_plugin.hermes_api"), "profile_binder", return_value=None)
+        binder.start()
+        self.addCleanup(binder.stop)
+        fake_module(
+            self,
+            "agent.secret_scope",
+            build_profile_secret_scope=lambda home: {},
+            set_secret_scope=lambda *args, **kwargs: 1,
+            reset_secret_scope=lambda token: None,
+        )
         # Which profile's home each Hermes call ran as (Hermes 0.23 keeps a profile's runs under its home).
         self.scoped: list[Path] = []
         constants = sys.modules["hermes_constants"]
@@ -391,6 +403,24 @@ class ListAndChangeTests(RoutineTestCase):
         self.assertTrue(rows["Papers"]["lastOutput"].endswith("…"))
         self.assertEqual([b["id"] for b in result["bots"]], ["chief", "ada"])
 
+    def test_only_current_delivery_uncertainty_is_shown_and_targets_stay_private(self):
+        self.bot["last_delivery_unverified"] = ["private-destination"]
+        for status, quiet, queued, expected in (
+            ("ok", False, None, True),
+            ("ok", True, None, False),
+            ("delivery_queued", False, None, False),
+            ("ok", False, {"private-destination": {}}, False),
+            ("error", False, None, False),
+            (None, False, None, False),
+        ):
+            with self.subTest(status=status, quiet=quiet, queued=queued):
+                self.bot.update(last_status=status, last_run_silent=quiet, last_delivery_queued=queued)
+                view = routines.list_routines()
+                row = next(r for r in view["routines"] if r["name"] == "Papers")
+                self.assertIs(row["deliveryUnverified"], expected)
+                self.assertIs(row["lastRunSilent"], quiet)
+                self.assertNotIn("private-destination", json.dumps(view))
+
     def test_a_bots_running_routine_is_seen_and_stopped_as_that_bot(self):
         self.bot["live_execution"] = {"id": "x1", "status": "running", "started_at": "2026-11-10T08:00:00+00:00"}
         rows = {r["name"]: r for r in routines.list_routines()["routines"]}
@@ -444,12 +474,34 @@ class ListAndChangeTests(RoutineTestCase):
         routines.update("ada", self.bot["id"], thread=thread)
         self.assertEqual(self.mapping(), {f"ada/{self.bot['id']}": thread}, "a bot's thread lives in the chief's profile")
 
-    def test_run_now_turns_a_paused_routine_on_first(self):
-        routines.run_now("chief", self.built_in["id"])
-        self.assertEqual(self.jobs.calls, [("resume", self.built_in["id"]), ("trigger", self.built_in["id"])])
+    def test_trigger_enables_a_paused_routine_in_the_same_write(self):
+        self.assertTrue(routines.run_now("chief", self.built_in["id"])["routine"]["enabled"])
+        self.assertEqual(self.jobs.calls, [("trigger", self.built_in["id"])])
         self.jobs.calls.clear()
         routines.run_now("chief", self.daily["id"])
         self.assertEqual(self.jobs.calls, [("trigger", self.daily["id"])])
+
+    def test_disappearing_or_errored_jobs_are_not_successes_or_completed_one_offs(self):
+        with patch.object(self.jobs, "trigger_job", return_value=None), self.assertRaisesRegex(routines.RoutineError, "no longer exists"):
+            routines.run_now("chief", self.built_in["id"])
+        self.assertEqual(self.built_in["state"], "paused")
+        with patch.object(self.jobs, "trigger_job", side_effect=ValueError("private detail")), self.assertRaisesRegex(routines.RoutineError, "schedule"):
+            routines.run_now("chief", self.daily["id"])
+
+    def test_partial_routine_list_names_only_affected_profiles(self):
+        load = self.jobs.list_jobs
+
+        def flaky(**kwargs):
+            if self.jobs.current == self.ada:
+                raise OSError("private detail")
+            return load(**kwargs)
+
+        with patch.object(self.jobs, "list_jobs", flaky):
+            view = routines.list_routines()
+        self.assertTrue(view["partial"])
+        self.assertEqual(view["unavailableProfiles"], ["ada"])
+        self.assertEqual({row["profile"] for row in view["routines"]}, {"chief"})
+        self.assertNotIn("private detail", json.dumps(view))
 
     def test_a_pause_hermes_made_itself_is_said_plainly(self):
         for reason in ("Canonical cron unknown; no automatic re-execution", "Cron execution unverified; reconcile C:/x/cron/admissions/a.json: boom"):
@@ -538,6 +590,13 @@ class RelayTests(RoutineTestCase):
         self.assertEqual({r["source"] for r in rows}, {"cron"})
         self.assertEqual(routines.relay(), 0, "already relayed")
 
+    def test_backlog_is_drained_from_the_oldest_record_across_multiple_passes(self):
+        routines._set_bot_thread("ada", self.job["id"], "main")
+        for n in range(1, 8):
+            self.run_file(f"2026-10-0{n}_08-00-00.md", f"## Response\nReport {n}")
+        self.assertEqual([routines.relay(limit=3) for _ in range(4)], [3, 3, 1, 0])
+        self.assertEqual([row["message"] for row in outbox.read_outbox()], [f"Report {n}" for n in range(1, 8)])
+
     def test_the_newest_failed_run_carries_hermess_count_and_line(self):
         routines._set_bot_thread("ada", self.job["id"], "main")
         self.job.update(failure_streak=3, last_error="RuntimeError: the provider refused")
@@ -565,6 +624,17 @@ class RelayTests(RoutineTestCase):
             self.assertEqual(routines.relay(), 1)
         self.assertEqual(routines.relay(), 1)
         self.assertEqual([r["message"] for r in outbox.read_outbox()], ["First.", "Second."])
+
+    def test_successful_append_then_failed_cursor_write_is_idempotent_after_restart(self):
+        routines._set_bot_thread("ada", self.job["id"], "main")
+        self.run_file("2026-10-01_08-00-00.md", "## Response\nRepeated text.")
+        with patch.object(routines, "_write", side_effect=OSError("disk full")), self.assertLogs("chief-dashboard-bridge", level="WARNING"):
+            self.assertEqual(routines.relay(), 1)
+        outbox._cache.update(path="", offset=0, rows=[], times=[])
+        self.assertEqual(routines.relay(), 0)
+        self.run_file("2026-10-02_08-00-00.md", "## Response\nRepeated text.")
+        self.assertEqual(routines.relay(), 1)
+        self.assertEqual(len(outbox.read_outbox()), 2)
 
     def test_a_thread_change_during_a_relay_is_kept(self):
         key = f"ada/{self.job['id']}"

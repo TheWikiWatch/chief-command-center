@@ -84,11 +84,16 @@ class ProfileTests(PersonaTestCase):
 
 class SoulTests(PersonaTestCase):
     def test_read_shapes_the_editor_view(self):
+        fake_module(self, "approval.threat_patterns", scan_for_threats=lambda text, scope: [])
         self.soul().write_text("You are Nova.\n", encoding="utf-8")
         view = persona.read_soul("chief")
         self.assertEqual(view["text"], "You are Nova.\n")
         self.assertEqual(view["hash"], persona._hash("You are Nova.\n"))
         self.assertEqual((view["limit"], view["warnings"], view["history"]), (None, [], []))
+
+    def test_unavailable_scanner_is_not_reported_as_a_clean_scan(self):
+        fake_module(self, "approval.threat_patterns", scan_for_threats=lambda text, scope: 1 / 0)
+        self.assertIn("could not check", persona._soul_warnings("A synthetic profile.")[0])
 
     def test_a_missing_soul_reads_as_empty(self):
         view = persona.read_soul("ada")

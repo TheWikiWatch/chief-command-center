@@ -2,7 +2,7 @@
 
 import { friendlyError } from "@/lib/request";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { BotFace, faceProps } from "@/components/bot-face";
 import { ChevronLeftIcon, ChevronRightIcon, CircleAlertIcon, CircleCheckIcon, PlusIcon } from "@/components/icons";
@@ -45,16 +45,25 @@ export function RoutinesTab({ people }: { people: Person[] }) {
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [view, setView] = useState<View>({ mode: "list" });
   const [busy, setBusy] = useState("");
+  const [readIssue, setReadIssue] = useState("");
   const [note, setNote] = useState<Note | null>(null);
+  const changing = useRef(false);
+  const readVersion = useRef(0);
 
   const load = useCallback(async (quiet = false) => {
+    if (changing.current) return;
+    const version = ++readVersion.current;
     try {
       const res = await routinesApi.list();
+      if (version !== readVersion.current) return;
       if (!res.ok) throw new Error(res.error || "Couldn't read the routines.");
+      const missing = res.unavailableProfiles?.map((id) => res.bots.find((bot) => bot.id === id)?.name || id) ?? [];
+      setReadIssue(missing.length ? `Routines may be missing for ${missing.join(", ")}.` : res.partial ? "Some profiles couldn’t be read. This list may be incomplete." : "");
       setRoutines(res.routines);
       setBots(res.bots);
     } catch (e) {
-      if (!quiet) setNote({ tone: "error", text: friendlyError(e, "Couldn't read the routines.") });
+      if (version !== readVersion.current) return;
+      setReadIssue(quiet ? "Couldn’t refresh routines. Some results may be out of date." : friendlyError(e, "Couldn't read the routines."));
       setRoutines((r) => r ?? []);
     }
   }, []);
@@ -100,19 +109,28 @@ export function RoutinesTab({ people }: { people: Person[] }) {
   const personFor = useCallback((profile: string) => (profile === "chief" ? people.find((p) => p.isChief) : people.find((p) => p.id === profile)), [people]);
 
   async function toggle(r: TeamRoutine, on: boolean) {
-    setBusy(r.id);
+    if (changing.current || r.state === "completed") return;
+    changing.current = true;
+    ++readVersion.current; // A pending, older poll must not undo this change.
+    const matches = (x: TeamRoutine) => x.profile === r.profile && x.id === r.id;
+    setBusy(`${r.profile}/${r.id}`);
     setNote(null);
-    // Optimistic: the switch moves at once and goes back if the bridge refuses.
-    setRoutines((list) => list?.map((x) => (x.id === r.id ? { ...x, enabled: on } : x)) ?? null);
+    setRoutines((list) => list?.map((x) => (matches(x) ? { ...x, enabled: on } : x)) ?? null);
+    let refresh = false;
     try {
       const res = await routinesApi.update(r.profile, r.id, { enabled: on });
       if (!res.ok) throw new Error(res.error || "That didn't save.");
-      if (res.routine) setRoutines((list) => list?.map((x) => (x.id === r.id ? res.routine! : x)) ?? null);
+      const saved = res.routine;
+      if (!saved || !matches(saved) || saved.enabled !== on) throw new Error("Couldn’t confirm this routine’s schedule. Check its status before trying again.");
+      setRoutines((list) => list?.map((x) => (matches(x) ? saved : x)) ?? null);
     } catch (e) {
-      setRoutines((list) => list?.map((x) => (x.id === r.id ? { ...x, enabled: !on } : x)) ?? null);
+      refresh = true;
+      setRoutines((list) => list?.map((x) => (matches(x) ? r : x)) ?? null);
       setNote({ tone: "error", text: friendlyError(e, "That didn't save.") });
     } finally {
+      changing.current = false;
       setBusy("");
+      if (refresh) void load(true);
     }
   }
 
@@ -130,8 +148,8 @@ export function RoutinesTab({ people }: { people: Person[] }) {
           exit={{ x: -24, opacity: 0, transition: { duration: 0.12 } }}
           className="space-y-6 px-4 pb-10 pt-3"
         >
-          <div className="flex items-start gap-3">
-            <p className="min-w-0 flex-1 text-callout text-fg-3">Scheduled work for {assistant} and the team. Each routine runs as the bot you pick and reports into a chat thread.</p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <p className="min-w-0 grow basis-40 text-callout text-fg-2">Schedule work for {assistant} and the team. Choose who runs it and where reports go.</p>
             <button
               type="button"
               onClick={() => {
@@ -145,8 +163,14 @@ export function RoutinesTab({ people }: { people: Person[] }) {
             </button>
           </div>
           {note ? <NoteLine note={note} /> : null}
+          {readIssue ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-card border border-warn/30 bg-warn/6 px-3 py-2">
+              <p className="min-w-0 flex-1 basis-36 text-callout text-fg-2 [overflow-wrap:anywhere]" role="status">{readIssue}</p>
+              <button type="button" disabled={!!busy} className="press min-h-11 px-2 text-callout font-medium text-accent-text" onClick={() => void load()}>Check again</button>
+            </div>
+          ) : null}
           {routines === null ? <SkeletonRows rows={3} label="Reading the routines" /> : null}
-          {routines !== null ? (
+          {routines !== null && (!readIssue || mine.length > 0) ? (
             <section className="space-y-2">
               <h3 className="text-body font-medium text-fg">Your routines</h3>
               {mine.length ? (
@@ -169,16 +193,21 @@ export function RoutinesTab({ people }: { people: Person[] }) {
             </section>
           ) : null}
         </motion.div>
+      ) : view.mode === "edit" && !editing ? (
+        <div key="missing" className="space-y-3 p-4">
+          <p role="status">This routine is no longer available.</p>
+          <button type="button" className={btn("primary", "md")} onClick={() => setView({ mode: "list" })}>Back to routines</button>
+        </div>
       ) : (
         <motion.div
-          key={view.mode === "edit" ? `edit-${view.id}` : "new"}
+          key={view.mode === "edit" ? `edit-${view.profile}/${view.id}` : "new"}
           initial={{ x: 32, opacity: 0 }}
           animate={{ x: 0, opacity: 1, transition: { duration: 0.22, ease: EASE.enter } }}
           exit={{ x: 32, opacity: 0, transition: { duration: 0.12 } }}
           className="px-4 pb-10 pt-1"
         >
           <RoutineEditor
-            key={view.mode === "edit" ? view.id : "new"}
+            key={view.mode === "edit" ? `${view.profile}/${view.id}` : "new"}
             routine={editing}
             bots={bots}
             threads={threads}
@@ -223,17 +252,17 @@ function RoutineList({
         const next = r.enabled ? whenLabel(r.nextRun) : "";
         const label = routineLabel(r);
         return (
-          <li key={`${r.profile}/${r.id}`} className={`flex items-center gap-3 pr-3 ${busy === r.id ? "opacity-60" : ""}`}>
-            <button type="button" onClick={() => onOpen(r)} className="press flex min-w-0 flex-1 items-center gap-3 py-3 pl-3 text-left hover:bg-fill-1">
+          <li key={`${r.profile}/${r.id}`} className={`flex items-center gap-2 pr-3 ${busy === `${r.profile}/${r.id}` ? "opacity-60" : ""}`}>
+            <button type="button" disabled={!!busy} onClick={() => onOpen(r)} className="press flex min-w-0 flex-1 items-center gap-2 py-3 pl-3 text-left hover:bg-fill-1">
               <span className="shrink-0" title={`Runs as ${r.bot}`}>
                 {person ? <BotFace {...faceProps(person)} size={30} still /> : <span aria-hidden className="grid size-[30px] place-items-center rounded-full bg-well text-caption text-fg-3">{r.bot.slice(0, 1)}</span>}
               </span>
               <span className="min-w-0 flex-1">
-                <span className={`block truncate text-body ${r.enabled ? "text-fg" : "text-fg-3"}`}>{label.name}</span>
+                <span className={`line-clamp-2 text-body [overflow-wrap:anywhere] ${r.enabled ? "text-fg" : "text-fg-3"}`}>{label.name}</span>
                 <span className="line-clamp-2 text-caption text-fg-3">
                   {label.group ? `${label.group} · ` : ""}
                   {r.schedule.text}
-                  {next ? ` · next ${next}` : r.enabled ? "" : " · off"}
+                  {r.state === "completed" ? " · completed" : next ? ` · next ${next}` : r.enabled ? "" : " · off"}
                   {r.model?.pinned ? ` · pinned to ${r.model.model}` : ""}
                   {r.failureAlerts === "muted" ? " · failure alerts muted" : ""}
                   {r.thread && r.thread !== "main" ? ` · ${threads.find((t) => t.id === r.thread)?.title || "a thread"}` : ""}
@@ -243,7 +272,7 @@ function RoutineList({
                     <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden />
                     Running now
                   </span>
-                ) : result?.pending ? (
+                ) : result?.pending || result?.detail ? (
                   <span className="mt-0.5 block text-caption text-fg-2">{result.text}</span>
                 ) : result?.bad ? (
                   <span className="mt-0.5 flex items-center gap-1 text-caption text-danger">
@@ -268,9 +297,9 @@ function RoutineList({
                   </span>
                 ) : null}
               </span>
-              <ChevronRightIcon size={16} className="shrink-0 text-fg-3" />
+              <ChevronRightIcon size={16} className="hidden shrink-0 text-fg-3 min-[380px]:block" />
             </button>
-            <Switch label={`${r.name} ${r.enabled ? "on" : "off"}`} checked={r.enabled} disabled={!!busy} onChange={(on) => onToggle(r, on)} />
+            {r.state !== "completed" ? <Switch label={`${r.name} ${r.enabled ? "on" : "off"}`} checked={r.enabled} disabled={!!busy} onChange={(on) => onToggle(r, on)} /> : null}
           </li>
         );
       })}
@@ -366,15 +395,25 @@ function RoutineEditor({
   }
   const dirty = creating ? !!(name.trim() && prompt.trim()) : Object.keys(changes).length > 0;
 
-  async function run(label: string, fn: () => Promise<{ ok: boolean; error?: string }>, after: (() => Promise<void>) | null) {
+  async function run(label: string, fn: () => Promise<{ ok: boolean; error?: string; routine?: TeamRoutine; stopped?: boolean }>, after: (() => Promise<void>) | null) {
     setSaving(label);
     setNote(null);
     try {
       const res = await fn();
       if (!res.ok) throw new Error(res.error || "That didn't work.");
+      if (label === "stop" && res.stopped === false) {
+        setNote({ tone: "ok", text: "This run had already finished." });
+        await onChanged();
+        return;
+      }
+      if (routine && (label === "save" || label === "run") &&
+          (!res.routine || res.routine.id !== routine.id || res.routine.profile !== routine.profile)) {
+        throw new Error("Couldn’t confirm the change for this routine. Check its status before trying again.");
+      }
       if (after) await after();
     } catch (e) {
       setNote({ tone: "error", text: friendlyError(e, "That didn't work.") });
+      if (routine && (label === "run" || label === "stop")) await onChanged();
     } finally {
       setSaving("");
     }
@@ -409,7 +448,7 @@ function RoutineEditor({
 
       {routine ? (
         <dl className="grid grid-cols-2 gap-2">
-          <Stat label="Next run" value={routine.enabled ? whenLabel(routine.nextRun) || "Not scheduled" : "Switched off"} />
+          <Stat label="Next run" value={routine.state === "completed" ? "Completed" : routine.enabled ? whenLabel(routine.nextRun) || "Not scheduled" : "Switched off"} />
           <Stat
             label={routine.running ? "Now" : "Last run"}
             value={routine.running ? "Running" : routine.lastRun ? `${whenLabel(routine.lastRun)}` : "Not yet"}
@@ -420,7 +459,7 @@ function RoutineEditor({
                   {routine.running.since ? `since ${whenLabel(routine.running.since).toLowerCase()}` : "started"}
                 </span>
               ) : result ? (
-                <span className={`text-caption ${result.bad ? "text-danger" : result.pending || result.stopped ? "text-fg-3" : "text-ok"}`}>
+                <span className={`text-caption ${result.bad ? "text-danger" : result.pending || result.stopped || result.detail ? "text-fg-3" : "text-ok"}`}>
                   {result.text}
                   {result.bad && (routine.failureStreak || 0) > 1 ? ` · ${routine.failureStreak} times in a row` : ""}
                 </span>
@@ -429,12 +468,13 @@ function RoutineEditor({
           />
         </dl>
       ) : null}
+      {!routine?.running && result?.detail ? <p className="text-callout text-fg-2">{result.detail}</p> : null}
       {routine?.lastError && result?.bad ? (
         <p role="alert" className="rounded-card border border-danger/30 bg-danger/6 px-3 py-2 text-caption text-fg-2">
           {routine.lastError.replace(/^\[[a-z_]+\]\s*/, "")}
         </p>
       ) : null}
-      {routine?.lastOutput ? (
+      {routine?.lastOutput && !routine.lastRunSilent ? (
         <details className="group rounded-card border border-line bg-card">
           <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-callout text-fg-2 hover:text-fg">
             <ChevronRightIcon size={14} className="transition-transform group-open:rotate-90" />
@@ -611,6 +651,9 @@ function RoutineEditor({
 
       {note ? <NoteLine note={note} /> : null}
 
+      {routine && !routine.enabled && !routine.running && routine.state !== "completed" ? (
+        <p className="text-callout text-fg-2">Running this routine also turns its schedule back on.</p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
         <button
           type="button"
@@ -638,7 +681,7 @@ function RoutineEditor({
           >
             {saving === "stop" ? "Stopping…" : "Stop this run"}
           </button>
-        ) : routine ? (
+        ) : routine && routine.state !== "completed" ? (
           <button
             type="button"
             disabled={!!saving}
@@ -647,7 +690,7 @@ function RoutineEditor({
                 "run",
                 () => routinesApi.run(routine.profile, routine.id),
                 async () => {
-                  setNote({ tone: "ok", text: "Started. Its report arrives in the chat when it's done." });
+                  setNote({ tone: "ok", text: "Run requested. Waiting for the scheduler." });
                   onRunStarted?.();
                   await onChanged();
                 },
@@ -655,7 +698,7 @@ function RoutineEditor({
             }
             className="press min-h-11 rounded-full border border-line-2 px-4 text-callout font-medium text-fg-2 hover:text-fg disabled:opacity-50"
           >
-            {saving === "run" ? "Starting…" : "Run now"}
+            {saving === "run" ? "Requesting…" : routine.enabled ? "Run now" : "Resume and run"}
           </button>
         ) : null}
         {routine && !routine.builtIn ? (

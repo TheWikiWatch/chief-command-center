@@ -34,6 +34,35 @@ it("lists a thread's earlier conversations, two at first, and opens one read-onl
   expect(screen.getByText(/read only/)).toBeInTheDocument();
 });
 
+it("searches only this thread’s loaded titles and excerpts, then opens a continued segment read only", async () => {
+  const rows = [...items.slice(0, 2), { ...items[2], continuation: true, preview: "Family itinerary for Lisbon" }];
+  render(<PreviousConversations items={rows} chief={undefined} phone={true} />);
+  const search = screen.getByLabelText("Search titles and previews");
+  fireEvent.change(search, { target: { value: "Lisbon talk continued" } });
+  expect(screen.getByText("Continued ·")).toBeInTheDocument();
+  expect(screen.getByText("Family itinerary for Lisbon")).toBeInTheDocument();
+  expect(screen.queryByText("Talk 2")).toBeNull();
+  expect(fetchPreviousConversation).not.toHaveBeenCalled();
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(search).toHaveValue("");
+  expect(screen.getByText("Talk 2")).toBeInTheDocument();
+  fireEvent.change(search, { target: { value: "Lisbon" } });
+  vi.mocked(fetchPreviousConversation).mockResolvedValueOnce(archived({ sessionKey: "s3", more: false }));
+  fireEvent.click(screen.getByRole("button", { name: /Talk 3/ }));
+  expect(await screen.findByText("A later reply")).toBeInTheDocument();
+  expect(screen.getByText(/Hermes condensed/)).toBeInTheDocument();
+  expect(screen.getByText(/read only/)).toBeInTheDocument();
+  expect(fetchPreviousConversation).toHaveBeenCalledWith("s3", undefined, undefined, undefined, expect.any(AbortSignal));
+});
+
+it("keeps older title-only results available when the list shrinks", () => {
+  const view = render(<PreviousConversations items={items} chief={undefined} phone={false} />);
+  fireEvent.change(screen.getByLabelText("Search titles"), { target: { value: "3" } });
+  expect(screen.getByText("Talk 3")).toBeInTheDocument();
+  view.rerender(<PreviousConversations items={items.slice(0, 1)} chief={undefined} phone={false} />);
+  expect(screen.getByText("Talk 1")).toBeInTheDocument();
+});
+
 it("shows nothing when there is no history", () => {
   const { container } = render(<PreviousConversations items={[]} chief={undefined} phone={false} />);
   expect(container).toBeEmptyDOMElement();

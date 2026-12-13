@@ -8,7 +8,7 @@ Each service is a row; whatever carries it is its *backend*, one of three Hermes
   Outlook and more. Needs a Nous account whose portal has connectors on (`connectors_available()`).
 - `local`: **Google on this PC** (google_local.py): the Chief Google app's sign-in, written where Hermes's own Google
   Workspace skill reads it. Mail stays between this PC and Google.
-- `mcp`: **Hermes's MCP catalog** (`optional-mcps/`, "Nous-approved"): the service's own OAuth 2.1 with dynamic
+- `mcp`: **Hermes's MCP catalog** (older releases only): the service's own OAuth 2.1 with dynamic
   client registration, tokens in the chief's `mcp-tokens/`. Nothing to register, nobody in the middle.
 
 Everything runs in the chief profile's scope (`chief_scope()`: its home and its secret scope), the same pattern
@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import google_local
+from . import google_local, hermes_api
 from .data import chief_config_scope
 from .util import owner_error
 
@@ -445,7 +445,12 @@ def _direct(entry: Any) -> bool:
     return not any("${" in str(v) for v in (oauth.values() if isinstance(oauth, dict) else ()))
 
 
+_CATALOG_NOTICE = "The built-in MCP catalog is unavailable. Manage configured servers directly in Hermes."
+
+
 def _catalog() -> list[Any]:
+    if hermes_api.catalog_status() != "legacy":
+        return []
     from hermes_cli.mcp_catalog import list_catalog
 
     return [e for e in list_catalog() if _offered(e)]
@@ -532,6 +537,9 @@ def _blurb(entry: Any) -> str:
 
 
 def _mcp_installed() -> dict[str, dict]:
+    # Configured MCP servers can be local, disabled or untrusted. Never advertise them as signed-in accounts.
+    if hermes_api.catalog_status() != "legacy":
+        return {}
     from hermes_cli.mcp_catalog import installed_servers
 
     with chief_scope():
@@ -804,6 +812,7 @@ def overview(refresh: bool = False) -> dict[str, Any]:
     result = {
         "ok": True,
         "contract": CONTRACT,
+        "mcpCatalog": hermes_api.catalog_status(),
         "nous": nous,
         "local": {"available": bool(local.get("available")), "account": local.get("account")},
         "services": rows,
@@ -826,6 +835,8 @@ def _listed(view: dict[str, Any], svc: Service) -> dict[str, Any]:
 def connect(service_id: str, backend: str = "", env: dict[str, Any] | None = None, name: str = "", account: str = "") -> dict[str, Any]:
     """Start connecting a service: {op, url} to open (or {needs} for keys, or {state: connected} at once).
     Quick only: `name` adds another account under that name; `account` (an id from the row) signs that one in again."""
+    if backend == "mcp" and hermes_api.catalog_status() != "legacy":
+        raise ConnectionsError(_CATALOG_NOTICE)
     svc = _find(service_id)
     view = overview()
     row = _listed(view, svc)
@@ -913,6 +924,13 @@ def op_cancel(op_id: str) -> dict[str, Any]:
 
 
 def disconnect(service_id: str) -> dict[str, Any]:
+    if hermes_api.catalog_status() == "retired":
+        # A stale catalog card may have the same slug as a new hosted account. Don't disconnect either one.
+        from hermes_cli.mcp_config import _get_mcp_servers
+
+        with chief_scope():
+            if service_id.casefold() in {str(name).casefold() for name in _get_mcp_servers()}:
+                raise ConnectionsError(_CATALOG_NOTICE)
     svc = _find(service_id)
     row = _listed(overview(refresh=True), svc)
     via = row.get("via")
@@ -968,7 +986,7 @@ def tool_status() -> dict[str, Any]:
         "ok": True,
         "connected": connected,
         "can_request": offered,
-        "more": "Any tool from Hermes's MCP catalog can be requested by its id too.",
+        "more": "Any tool from Hermes's MCP catalog can be requested by its id too." if view.get("mcpCatalog") == "legacy" else "",
         "how": _how(connected),
     }
 

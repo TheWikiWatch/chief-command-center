@@ -29,6 +29,10 @@ export type TeamRoutine = {
   nextRun: string | null;
   lastRun: string | null;
   lastStatus: string | null;
+  /** True when this particular run had nothing to report, independent of the routing setting. */
+  lastRunSilent?: boolean;
+  /** At least one destination did not confirm receipt. No destination IDs are needed. */
+  deliveryUnverified?: boolean;
   lastError: string | null;
   lastOutput: string;
   /** The chat thread it reports to; null when it reports nowhere. */
@@ -70,7 +74,7 @@ const post = <T>(path: string, body: unknown) =>
   requestJson<T>(`/api/bridge/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, 20_000);
 
 export const routinesApi = {
-  list: () => requestJson<{ ok: boolean; error?: string; routines: TeamRoutine[]; bots: RoutineBot[] }>("/api/bridge/routines", { cache: "no-store" }, 15_000),
+  list: () => requestJson<{ ok: boolean; error?: string; routines: TeamRoutine[]; bots: RoutineBot[]; partial?: boolean; unavailableProfiles?: string[] }>("/api/bridge/routines", { cache: "no-store" }, 15_000),
   create: (draft: RoutineDraft) => post<One>("routines", draft),
   update: (profile: string, id: string, changes: Partial<Pick<RoutineDraft, "name" | "prompt" | "schedule" | "thread" | "pin" | "alerts" | "catchUp">> & { enabled?: boolean }) =>
     post<One>("routines/update", { profile, id, ...changes }),
@@ -106,10 +110,17 @@ export function whenLabel(iso: string | null | undefined, now = new Date()): str
 }
 
 /** The last run's outcome in a word, and whether it went wrong (a run the owner stopped didn't: it says so plainly). */
-export function lastResult(r: Pick<TeamRoutine, "lastRun" | "lastStatus">): { text: string; bad: boolean; stopped?: true; pending?: true } | null {
+export function lastResult(r: Pick<TeamRoutine, "lastRun" | "lastStatus" | "lastRunSilent" | "deliveryUnverified">): {
+  text: string; bad: boolean; stopped?: true; pending?: true; detail?: string;
+} | null {
   if (!r.lastRun) return null;
   const status = String(r.lastStatus || "");
-  if (!status || status === "ok" || status === "success") return { text: "Ran fine", bad: false };
+  if (!status) return { text: "Result unknown", bad: false, detail: "Hermes recorded a run without a result." };
+  if (status === "ok" || status === "success") {
+    if (r.lastRunSilent === true) return { text: "Quiet run", bad: false, detail: "The routine finished with nothing to report." };
+    if (r.deliveryUnverified === true) return { text: "Delivery unconfirmed", bad: false, detail: "The routine finished, but at least one destination did not confirm receipt. Check there before running it again." };
+    return { text: "Ran fine", bad: false };
+  }
   // Hermes 0.23: stopped from the app (or Hermes's own cancel) before it finished.
   if (status === "cancelled") return { text: "Stopped", bad: false, stopped: true };
   // Hermes 0.23.1 and 1.0.2 both queue output until the gateway confirms delivery.

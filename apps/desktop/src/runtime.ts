@@ -186,7 +186,9 @@ export async function preUpdateBackup(onProgress?: (fraction: number) => void): 
     const appDir = snapshot;
     const run = (dest: string) =>
       engine()([
-        "backup", "--dest", dest, "--parts", "setup", "--kind", "pre-update", "--local", "--keep", "2",
+        // A failed launch can retry after the database has already changed. Keep the
+        // first verified archive through all retries. Scheduled backup rotation is separate.
+        "backup", "--dest", dest, "--parts", "setup", "--kind", "pre-update", "--local", "--keep", "0",
         "--hermes-root", ctx.hermesRoot, "--app-dir", appDir, "--app-version", app.getVersion(),
       ], onProgress);
     let result = await run(backupsDir());

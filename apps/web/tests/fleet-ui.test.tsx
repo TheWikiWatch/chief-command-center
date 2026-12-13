@@ -66,9 +66,99 @@ it("the model picker lists a chosen provider's models and re-pins the bot", asyn
   fireEvent.change(providerSelect, { target: { value: "local-model" } });
   const local = screen.getByRole("group", { name: "Suggested" });
   fireEvent.click(within(local).getByRole("button", { name: /^tiny-local/ }));
+  expect(calls.some((c) => c.path === "fleet/model")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Share and select" }));
   await screen.findByText("Saved. It answers with this model from the next message.");
   expect(calls.find((c) => c.path === "fleet/model")?.body).toEqual({ profile: "research-desk", provider: "local-model", model: "tiny-local", confirm: false });
   expect(changed).toHaveBeenCalled();
+});
+
+it("searches across loaded providers and binds bot consent to one exact choice", async () => {
+  const models = {
+    ...MODELS, confirmProviderGrants: true, favorites: [{ provider: "local-model", model: "tiny-local" }],
+    groups: [{ ...MODELS.groups[0], models: [...MODELS.groups[0].models, "tiny-local"] }, MODELS.groups[1]],
+  };
+  const calls = route({
+    "fleet/models": () => models, "fleet/models/all": ALL, "fleet/effort": () => EFFORT,
+    "fleet/model": (b) => b.confirmId === "second" ? { ok: true, model: b.model, provider: b.provider }
+      : b.confirmId === "first" ? { ok: false, confirm: "The endpoint changed. Share the new one?", confirmId: "second" }
+      : { ok: false, confirm: "Share this provider with Sam?", confirmId: "first" },
+  });
+  render(<ModelPicker profile="research-desk" provider="openrouter" model="deepseek/deepseek-chat" />);
+  await openPicker();
+  const field = screen.getByLabelText("Find a model");
+  fireEvent.change(field, { target: { value: "tiny" } });
+  expect(screen.getByText("2 matches across 2 providers")).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^tiny-local/ })).toHaveLength(2);
+  fireEvent.change(field, { target: { value: "tiny Local model" } });
+  expect(screen.getByText("1 match across 1 provider")).toBeInTheDocument();
+  expect(calls.filter((c) => c.path === "fleet/models/all").map((c) => c.body.provider)).toEqual(["openrouter"]);
+  fireEvent.click(screen.getByRole("button", { name: /^tiny-local Local model/ }));
+  await screen.findByText("Share this provider with Sam?");
+  fireEvent.click(screen.getByRole("button", { name: "Confirm change" }));
+  await screen.findByText("The endpoint changed. Share the new one?");
+  expect(screen.queryByText(/^Saved\./)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm change" }));
+  await screen.findByText(/^Saved\./);
+  const choice = { profile: "research-desk", provider: "local-model", model: "tiny-local" };
+  expect(calls.filter((c) => c.path === "fleet/model").map((c) => c.body)).toEqual([
+    { ...choice, confirm: false }, { ...choice, confirm: true, confirmId: "first" }, { ...choice, confirm: true, confirmId: "second" },
+  ]);
+});
+
+it("keeps helper model grants separate and hands back the bridge’s confirmation ID only after consent", async () => {
+  const calls = route({
+    "fleet/models": () => ({ ...MODELS, confirmProviderGrants: true }), "fleet/effort": () => EFFORT,
+    "fleet/helpers": (b) => b.provider === undefined ? { ok: true, provider: "", model: "" }
+      : b.confirm ? { ok: true, provider: b.provider, model: b.model }
+      : { ok: false, confirm: "Share with Sam’s helpers?", confirmId: "helper" },
+  });
+  render(<ModelPicker profile="research-desk" provider="openrouter" model="deepseek/deepseek-chat" />);
+  const select = await screen.findByLabelText("Helpers use");
+  fireEvent.change(select, { target: { value: "local-model\u0000tiny-local" } });
+  await screen.findByText("Share with Sam’s helpers?");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(select).toHaveValue("");
+  fireEvent.change(select, { target: { value: "local-model\u0000tiny-local" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Confirm helper change" }));
+  await waitFor(() => expect(select).toHaveValue("local-model\u0000tiny-local"));
+  expect(calls.filter((c) => c.body.confirm)).toEqual([{ path: "fleet/helpers", body: {
+    profile: "research-desk", provider: "local-model", model: "tiny-local", confirm: true, confirmId: "helper",
+  } }]);
+});
+
+it("keeps .54 provider access opt-in and clears it when the search or profile changes", async () => {
+  const calls = route({ "fleet/models": () => MODELS, "fleet/models/all": ALL, "fleet/effort": () => EFFORT });
+  const view = render(<ModelPicker profile="research-desk" provider="openrouter" model="deepseek/deepseek-chat" />);
+  await openPicker();
+  const field = screen.getByLabelText("Find a model");
+  fireEvent.change(field, { target: { value: "tiny" } });
+  fireEvent.click(screen.getByRole("button", { name: /^tiny-local/ }));
+  expect(screen.getByText(/copy the provider’s API key/)).toBeInTheDocument();
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(screen.queryByRole("button", { name: "Share and select" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^anthropic/ }));
+  view.rerender(<ModelPicker profile="another" provider="openrouter" model="deepseek/deepseek-chat" />);
+  await openPicker();
+  expect(screen.queryByRole("button", { name: "Share and select" })).toBeNull();
+  expect(calls.filter((c) => c.path === "fleet/model")).toHaveLength(0);
+});
+
+it("shows per-model plan rates, subscription billing and on-demand credits without calling every exhausted model blocked", async () => {
+  const plan = {
+    name: "Example", paused: null, creditsPay: true, featured: [], large: [], free: ["tiny-free"], subscription: ["tiny-sub"],
+    multipliers: { "tiny-paid": 0.4 }, basisName: "Baseline", gauges: [{ label: "week", title: "", used: 100, full: true, scope: "all" }],
+  };
+  const models = { ...MODELS, groups: [{ ...MODELS.groups[0], plan, models: ["tiny-free", "tiny-paid", "tiny-sub"] }] };
+  route({ "fleet/models": () => models, "fleet/models/all": ALL, "fleet/effort": () => EFFORT });
+  render(<ModelPicker profile="chief" provider="openrouter" model="tiny-paid" />);
+  await openPicker();
+  fireEvent.change(screen.getByLabelText("Find a model"), { target: { value: "tiny" } });
+  expect(screen.getByRole("button", { name: /^tiny-paid/ })).toHaveTextContent("0.4×");
+  expect(screen.getByRole("button", { name: /^tiny-paid/ })).toHaveTextContent("Uses credits · 1× = Baseline price");
+  expect(screen.getByRole("button", { name: /^tiny-sub/ })).toHaveTextContent("Subscription");
+  expect(screen.getByRole("button", { name: /^tiny-free/ })).toHaveTextContent("Free");
+  expect(screen.queryByText(/stopped until/)).toBeNull();
 });
 
 it("a provider's whole list comes after Hermes's picks, finds models by name and refreshes", async () => {
@@ -154,6 +244,8 @@ it("helpers use the bot's own model until another is picked", async () => {
   expect(select.value).toBe("");
   expect(within(select).getByRole("option", { name: "The same model" })).toBeInTheDocument();
   fireEvent.change(select, { target: { value: "local-model\u0000tiny-local" } });
+  expect(calls.some((c) => c.path === "fleet/helpers" && c.body.provider !== undefined)).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Share with helpers" }));
   await waitFor(() =>
     expect(calls.find((c) => c.path === "fleet/helpers" && c.body.provider !== undefined)?.body).toEqual({ profile: "research-desk", provider: "local-model", model: "tiny-local" }),
   );
@@ -220,6 +312,12 @@ it("Team: retired bots restore, and removing for good needs a second confirmatio
   fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
   expect(calls.some((c) => c.path === "fleet/archive/remove")).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  expect(screen.getByText(/share your current credentials/)).toBeInTheDocument();
+  expect(calls.some((c) => c.path === "fleet/restore")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(calls.some((c) => c.path === "fleet/restore")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm restore" }));
   await screen.findByText("Sam - Researcher is back on the team.");
   expect(calls.find((c) => c.path === "fleet/restore")?.body).toEqual({ archive_id: "research-desk-20260930" });
   await screen.findByText(/No retired bots/);
@@ -235,6 +333,7 @@ it("Team: proposing a specialist asks the chief to interview and wait for sign-o
   const text = ask.mock.calls[0][0];
   expect(text).toContain("watch supplier invoices");
   expect(text).toContain("fleet-builder");
+  expect(text).toContain("possible costs and shared Second Brain access");
   expect(text).toMatch(/before you mint/);
 });
 

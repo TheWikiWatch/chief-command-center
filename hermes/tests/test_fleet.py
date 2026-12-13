@@ -253,7 +253,13 @@ class ModelTests(FleetTestCase):
             (providers, "connected_models", lambda refresh=False: groups),
             # Each provider's whole list (OpenRouter's whole catalog): a model there can be pinned too.
             (providers, "_listing", lambda slug, refresh=False: {"models": ["nova-new"]} if slug == "nova" else None),
-            (providers, "grant_provider", lambda slug, home: self.hermes_calls.append(("grant", slug, Path(home).name)) or {"keys": 2}),
+            (providers, "provider_change", lambda slug, home: (True, "before")),
+            (providers, "model_warning", lambda slug, model: "Extra cost."),
+            (
+                providers,
+                "grant_provider",
+                lambda slug, home, revision, assign: self.hermes_calls.append(("grant", slug, Path(home).name)) or {**assign(), "keys_granted": 2},
+            ),
             (
                 providers,
                 "choose_model",
@@ -282,9 +288,31 @@ class ModelTests(FleetTestCase):
         self.assertEqual(self.hermes_calls, [("choose", "orbit", "orbit-1", None)])
 
     def test_a_bot_gets_the_providers_key_with_its_model(self):
-        result = fleet.set_model("ADA", "nova", "nova-large")
+        ask = fleet.set_model("ADA", "nova", "nova-large")
+        self.assertIn("Extra cost", ask["confirm"])
+        self.assertEqual(self.hermes_calls, [])
+        result = fleet.set_model("ADA", "nova", "nova-large", confirm_expensive=True, confirm_id=ask["confirmId"])
         self.assertEqual(result, {"ok": True, "keys_granted": 2})
         self.assertEqual(self.hermes_calls, [("grant", "nova", "ada"), ("choose", "nova", "nova-large", self.ada)])
+        with self.assertRaises(fleet.FleetError):
+            fleet.set_model("ADA", "nova", "nova-large", confirm_expensive=True, confirm_id=ask["confirmId"])
+        self.assertEqual(len(self.hermes_calls), 2)
+
+    def test_consent_cannot_transfer_to_another_model_helper_profile_or_revision(self):
+        self.assertTrue(fleet.models()["confirmProviderGrants"])
+        for call in (
+            lambda token: fleet.set_model("ada", "nova", "nova-small", confirm_expensive=True, confirm_id=token),
+            lambda token: fleet.set_model("chief", "nova", "nova-large", confirm_expensive=True, confirm_id=token),
+            lambda token: fleet.set_helpers("ada", "nova", "nova-large", confirm=True, confirm_id=token),
+            lambda token: fleet.set_model("ada", "nova", "nova-large", confirm_expensive=True, confirm_id=token, tool=True),
+        ):
+            token = fleet.set_model("ada", "nova", "nova-large")["confirmId"]
+            with self.assertRaises(fleet.FleetError):
+                call(token)
+        token = fleet.set_model("ada", "nova", "nova-large")["confirmId"]
+        with patch.object(providers, "provider_change", return_value=(True, "after")), self.assertRaises(fleet.FleetError):
+            fleet.set_model("ada", "nova", "nova-large", confirm_expensive=True, confirm_id=token)
+        self.assertEqual(self.hermes_calls, [])
 
     def test_an_unknown_bot_is_refused(self):
         with self.assertRaises(persona.PersonaError):
@@ -297,7 +325,9 @@ class ModelTests(FleetTestCase):
         ):
             with self.assertRaises(fleet.FleetError):
                 fleet.set_helpers("ada", "nova", "orbit-1")
-            self.assertEqual(fleet.set_helpers("ADA", "orbit", "orbit-1")["model"], "orbit-1")
+            ask = fleet.set_helpers("ADA", "orbit", "orbit-1")
+            self.assertEqual(self.hermes_calls, [])
+            self.assertEqual(fleet.set_helpers("ADA", "orbit", "orbit-1", confirm=True, confirm_id=ask["confirmId"])["model"], "orbit-1")
             self.assertEqual(fleet.set_helpers("chief", "nova", "nova-small")["model"], "nova-small")
             fleet.set_helpers("ada", "", "")  # back to the bot's own model: nothing to check or grant
         self.assertEqual(saved, [("orbit", "orbit-1", self.ada), ("nova", "nova-small", None), ("", "", self.ada)])

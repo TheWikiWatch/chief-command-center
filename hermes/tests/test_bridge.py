@@ -648,6 +648,18 @@ class BridgeTests(unittest.TestCase):
     def test_approval_requires_specific_request(self):
         self.assertFalse(data.resolve_approval("session", "", "always")["ok"])
 
+    def test_mail_preview_cannot_authorize_other_actions(self):
+        current = {"request_id": "mail", "command": "<terminal> (plugin approval rule)", "description": "Preview… (42 more characters)"}
+        api = types.SimpleNamespace(get_pending_gateway_approval=lambda sk: current)
+        with patch.object(data, "_approval_api", return_value=api):
+            for kind in ("mail-send", "mail-other:opaque", "file-share", "calendar-invite"):
+                current["pattern_key"] = f"plugin_rule:chief:{kind}"
+                card = data.pending_approval("session")
+                self.assertTrue(card["allowOnce"])
+                self.assertFalse(card["allowSession"] or card["allowPermanent"])
+                for choice in ("session", "always"):
+                    self.assertFalse(data.resolve_approval("session", "mail", choice)["ok"])
+
     def test_events_reaches_sse_not_avatar_handler(self):
         bridge = server.BridgeServer(token="test", port=0, session_key_override="", inject=lambda *_: False)
         handler_class = server._make_handler(bridge)
@@ -995,6 +1007,25 @@ class LivePathTests(unittest.TestCase):
             asked = self.bridge.live_transcript(150, wait=5, gen="0", approval="")
             self.assertLess(time.monotonic() - started, 0.2)
             self.assertEqual(asked["approval"]["requestId"], "r1")
+
+    def test_change_or_detach_during_poll_never_returns_old_chat_or_approval(self):
+        for key, bound in (("other", True), ("session", False), ("", False)):
+            with self.subTest(key=key, bound=bound):
+                current = {"sessionKey": "session", "bound": True}
+                self.bridge.binding = lambda current=current: dict(current)
+                self.approval = None
+
+                def switch(*args, key=key, bound=bound, current=current):
+                    self.approval = {"requestId": "old", "command": "private-command"}
+                    current.update(sessionKey=key, bound=bound)
+                    return 1
+
+                with patch.object(server.changes, "wait", switch):
+                    page = self.bridge.live_transcript(150, wait=2, gen="0", approval="")
+                self.assertTrue(page["reset"] and page["rebind"])
+                self.assertEqual(page["messages"], [])
+                self.assertIsNone(page["approval"])
+                self.assertNotIn("private-command", json.dumps(page))
 
     def test_an_empty_conversation_holds_until_the_first_row(self):
         # A fresh install has no rows, so the dashboard asks with after=0. That used to answer at

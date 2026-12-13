@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { BellIcon, CheckIcon, CircleAlertIcon, CopyIcon, ExternalLinkIcon, LinkIcon, SmartphoneIcon, UsersIcon } from "@/components/icons";
 import { PairPhones } from "@/components/phone/pair-phones";
@@ -43,6 +43,21 @@ export function PhoneSettings() {
 /* ------------------------------------------------------------------ the PC */
 
 type StepStatus = "done" | "todo" | "waiting" | "warn";
+type PendingPhone = { target: "on" | "off" | PhoneState["access"]; deferred: boolean };
+
+function awaitingPhone(state: PhoneState, request: PendingPhone | null) {
+  if (state.pending === true || (request && state.error)) return true;
+  const target = request?.target;
+  if (target === "off" && state.url) return true;
+  if (target === "on" && (!state.url || state.moved)) return true;
+  if ((target === "owner" || target === "tailnet") && state.access !== target) return true;
+  // A legacy controller can read the saved choice and Serve entry only.
+  if (state.pending === undefined && state.effectiveAccess === undefined) return !!request?.deferred;
+  if (state.pending !== false) return true;
+  if (!state.url && state.effectiveAccess === "off") return false;
+  if (target === "off" || state.effectiveAccess !== state.access) return true;
+  return state.access === "owner" && (!state.allowed || state.allowed !== state.effectiveAllowed);
+}
 
 function PcSetup() {
   const api = desktop()!.phone!;
@@ -52,12 +67,23 @@ function PcSetup() {
   const [error, setError] = useState("");
   const [consent, setConsent] = useState("");
   const [confirmOff, setConfirmOff] = useState(false);
+  const [request, setRequest] = useState<PendingPhone | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
+  const readVersion = useRef(0);
 
   const load = useCallback(() => {
+    const version = ++readVersion.current;
     void api
       .state()
-      .then(setState)
-      .catch(() => setError("Couldn't read Tailscale's state."));
+      .then((next) => {
+        if (version !== readVersion.current) return;
+        setReadFailed(false);
+        setState(next);
+        setRequest((current) => awaitingPhone(next, current) ? current : null);
+      })
+      .catch(() => {
+        if (version === readVersion.current) setReadFailed(true);
+      });
   }, [api]);
 
   // Live: sign-in and the admin page happen outside the app, so look again when the window comes back and,
@@ -73,13 +99,21 @@ function PcSetup() {
     };
   }, [load]);
   const complete = !!state?.url && !state.moved;
+  const waiting = !!request || !!(state && awaitingPhone(state, null));
   useEffect(() => {
-    if (complete || busy) return;
-    const t = setInterval(load, 5000);
+    if ((complete && !waiting && !readFailed) || busy) return;
+    const t = setInterval(() => {
+      if (!document.hidden) load();
+    }, 5000);
     return () => clearInterval(t);
-  }, [complete, busy, load]);
+  }, [complete, busy, waiting, readFailed, load]);
 
   const open = (url: string) => void api.open(url);
+  function checkChange(target: PendingPhone["target"], result: PhoneResult) {
+    if (result.ok) setRequest({ target, deferred: result.deferred === true });
+    setBusy("");
+    load();
+  }
   const turnOn = async () => {
     setBusy("on");
     setError("");
@@ -89,8 +123,7 @@ function PcSetup() {
       setError(r.error || "Phone access couldn't be turned on.");
       setConsent(r.consentUrl || "");
     }
-    setBusy("");
-    load();
+    checkChange("on", r);
   };
   const turnOff = async () => {
     setConfirmOff(false);
@@ -98,25 +131,21 @@ function PcSetup() {
     setError("");
     const r: PhoneResult = await api.disable().catch((e: unknown) => ({ ok: false, error: friendlyError(e, "Phone access couldn't be turned off. Try again.") }));
     if (!r.ok) setError(r.error || "Phone access couldn't be turned off.");
-    setBusy("");
-    load();
+    checkChange("off", r);
   };
   const setAccess = async (mode: "owner" | "tailnet") => {
-    if (state?.access === mode) return;
+    if (state?.access === mode || waiting || busy) return;
     setBusy("access");
     setError("");
     const r: PhoneResult = await api.setAccess(mode).catch((e: unknown) => ({ ok: false, error: friendlyError(e, "That wasn't changed. Try again.") }));
     if (!r.ok && !r.cancelled) setError(r.error || "That couldn't be changed.");
-    // The dashboard server restarted to read it: give it a moment, then look again.
-    await new Promise((res) => setTimeout(res, 1500));
-    setBusy("");
-    load();
+    checkChange(mode, r);
   };
 
   if (!state) {
     return (
       <Group icon={<SmartphoneIcon className="size-4" />} title="Phone access">
-        <Row label="Checking Tailscale…" hint={error} />
+        <Row label="Checking Tailscale…" hint={readFailed ? "Couldn't read Tailscale's state. Checking again shortly." : error} />
       </Group>
     );
   }
@@ -125,6 +154,9 @@ function PcSetup() {
   const s1: StepStatus = running ? "done" : "todo";
   const s2: StepStatus = !running ? "waiting" : state.https ? "done" : "todo";
   const s3: StepStatus = !running || !state.https ? "waiting" : state.moved ? "warn" : state.url ? "done" : "todo";
+  const effective = state.effectiveAccess;
+  const narrowing = (request?.target || state.access) === "owner" && effective !== "off";
+  const canPair = complete && !waiting && !readFailed && !busy;
 
   return (
     <>
@@ -156,8 +188,8 @@ function PcSetup() {
         }>
           {s2 === "todo" ? <Action primary onClick={() => open(LINKS.dns)} icon={<ExternalLinkIcon className="size-3.5" />}>Open DNS settings</Action> : null}
         </Step>
-        <Step n={3} status={s3} title="Phone access" hint={
-          s3 === "done"
+        <Step n={3} status={waiting || readFailed ? "warn" : s3} title="Phone access" hint={
+          waiting || readFailed ? "Waiting for the desktop to verify the active rule." : s3 === "done"
             ? state.url
             : s3 === "warn"
               ? `${assistant} moved to port ${state.uiPort} (the old one was busy), so the phone address points nowhere. Fix it to point it here again.`
@@ -168,19 +200,27 @@ function PcSetup() {
                   : `Adds one private address for ${assistant} to Tailscale Serve${state.port !== 443 ? ` on port ${state.port} (443 is in use)` : ""}. Other Serve entries on this PC are left alone.`
         }>
           {s3 === "todo" && state.port !== null ? (
-            <Action primary disabled={!!busy} onClick={() => void turnOn()}>
+            <Action primary disabled={!!busy || waiting || readFailed} onClick={() => void turnOn()}>
               {busy === "on" ? "Turning on…" : "Turn on"}
             </Action>
           ) : s3 === "warn" ? (
-            <Action primary disabled={!!busy} onClick={() => void turnOn()}>
+            <Action primary disabled={!!busy || waiting || readFailed} onClick={() => void turnOn()}>
               {busy === "on" ? "Fixing…" : "Fix it"}
             </Action>
           ) : s3 === "done" ? (
-            <Action disabled={!!busy || confirmOff} onClick={() => setConfirmOff(true)}>
+            <Action disabled={!!busy || confirmOff || request?.target === "off"} onClick={() => setConfirmOff(true)}>
               {busy === "off" ? "Turning off…" : "Turn off"}
             </Action>
           ) : null}
         </Step>
+        {waiting || readFailed ? (
+          <div role="status" className="space-y-1 bg-warn/6 px-3.5 py-3 text-callout text-fg-2 [overflow-wrap:anywhere]">
+            <p className="font-medium text-warn">{readFailed ? "Couldn’t verify phone access." : request?.deferred ? "Change saved. Waiting for the backup to finish." : "Phone access change pending."}</p>
+            <p>{request?.target === "off" ? "Turning off access is not yet confirmed." : narrowing ? "“Only you” is not yet confirmed. Other paired phones on your network may still have access." : "The previous rule may still apply."}</p>
+            {!readFailed && effective === "owner" && state.effectiveAllowed ? <p>Active account · {state.effectiveAllowed}</p> : null}
+            <p>Pairing is paused here while the app checks again.</p>
+          </div>
+        ) : null}
         {confirmOff ? (
           <div className="px-3.5 py-3">
             <ConfirmRow confirm="Turn off access" busy={busy === "off"} busyLabel="Turning off…" onConfirm={() => void turnOff()} onCancel={() => setConfirmOff(false)}>
@@ -204,9 +244,9 @@ function PcSetup() {
         ) : null}
       </Group>
 
-      {state.url ? <YourPhone url={state.url} login={state.login} onOpen={open} /> : null}
-      {state.url ? <PairPhones url={state.url} /> : null}
-      {running ? <WhoCanOpen state={state} busy={busy === "access"} onChange={(m) => void setAccess(m)} /> : null}
+      {canPair ? <YourPhone url={state.url} login={state.login} onOpen={open} /> : null}
+      {canPair ? <PairPhones url={state.url} /> : null}
+      {running ? <WhoCanOpen state={state} busy={!!busy || waiting || readFailed} onChange={(m) => void setAccess(m)} /> : null}
       {state.url ? <AlertsGroup /> : null}
     </>
   );
@@ -265,14 +305,14 @@ function YourPhone({ url, login, onOpen }: { url: string; login: string; onOpen:
 function WhoCanOpen({ state, busy, onChange }: { state: PhoneState; busy: boolean; onChange: (mode: "owner" | "tailnet") => void }) {
   const assistant = useAssistantName();
   const options: { mode: "owner" | "tailnet"; title: string; hint: string }[] = [
-    { mode: "owner", title: "Only you", hint: state.access === "owner" && state.allowed ? state.allowed : state.login || "Your Tailscale account" },
+    { mode: "owner", title: "Only you", hint: busy && state.effectiveAllowed ? state.effectiveAllowed : state.access === "owner" && state.allowed ? state.allowed : state.login || "Your Tailscale account" },
     { mode: "tailnet", title: "Anyone on your Tailscale network", hint: "Includes people you've shared devices with, and everyone on a work network." },
   ];
   return (
-    <Group icon={<UsersIcon className="size-4" />} title={`Who can open ${assistant}`} hint={busy ? "Applying… the dashboard restarts for a second." : `Anyone allowed here has full use of ${assistant}.`}>
+    <Group icon={<UsersIcon className="size-4" />} title={`Who can open ${assistant}`} hint={busy ? "Checking the active rule. Every phone must still be paired." : state.pending === undefined ? "Saved setting only. This desktop version can’t verify the active rule. Every phone must still be paired." : "Phones must also be paired with this PC."}>
       <div role="radiogroup" aria-label={`Who can open ${assistant}`} className="grid gap-2 p-2 sm:grid-cols-2">
         {options.map((o) => {
-          const on = state.access === o.mode;
+          const on = (busy ? state.effectiveAccess : state.access) === o.mode;
           return (
             <button
               key={o.mode}

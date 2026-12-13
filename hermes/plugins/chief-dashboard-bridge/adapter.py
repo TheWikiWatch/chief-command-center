@@ -101,6 +101,34 @@ class CommandCenterAdapter(BasePlatformAdapter):
     # A short preview budget would also send long commands into chat and phone alerts.
     _EA_CMD_BUDGET = 2**31 - 1
 
+    async def send_exec_approval(
+        self,
+        chat_id: str,
+        command: str,
+        session_key: str,
+        description: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        allow_permanent: bool = True,
+        allow_session: bool = True,
+        smart_denied: bool = False,
+        request_id: str | None = None,
+    ) -> SendResult:
+        # Hermes lifts the deny-only mark *before* invoking the renderer. Check
+        # ownership before that transition as well as when presenting the card.
+        if not request_id or not session_key or self.session_key_for_chat(chat_id) != session_key:
+            return SendResult(success=False, error="Approval is not attached to this chat")
+        return await super().send_exec_approval(
+            chat_id,
+            command,
+            session_key,
+            description=description,
+            metadata=metadata,
+            allow_permanent=allow_permanent,
+            allow_session=allow_session,
+            smart_denied=smart_denied,
+            request_id=request_id,
+        )
+
     async def _send_exec_approval_prompt(self, prompt: Any) -> SendResult:
         """Use Hermes's native card lifecycle for our existing transcript approval sheet.
 

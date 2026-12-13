@@ -13,7 +13,12 @@ export type PlanGauge = { label: string; title: string; used: number; full: bool
 /** A Nous plan with usage windows: its allowances, the plan's picks, which models are Large or Free, a pause, and
  * whether credits pay once an allowance is full. */
 /** `subscription` (Hermes 0.23): models a subscription the account holds pays for; they are in `free` too. */
-export type NousPlan = { name: string; gauges: PlanGauge[]; paused: string | null; creditsPay: boolean | null; featured: string[]; large: string[]; free: string[]; subscription?: string[] };
+export type NousPlan = {
+  name: string; gauges: PlanGauge[]; paused: string | null; creditsPay: boolean | null;
+  featured: string[]; large: string[]; free: string[]; subscription?: string[];
+  /** Gateway-provided usage rates relative to the named model. Absent on earlier plans. */
+  multipliers?: Record<string, number>; basis?: string; basisName?: string;
+};
 export type ModelGroup = {
   provider: string;
   name: string;
@@ -40,15 +45,15 @@ export type AllModels = {
   hidden: number;
   fetchedAt: number | null;
 };
-export type ModelsResult = { ok: boolean; error?: string; current: { provider: string; model: string }; groups: ModelGroup[]; favorites?: FavoriteModel[] };
+export type ModelsResult = { ok: boolean; error?: string; current: { provider: string; model: string }; groups: ModelGroup[]; favorites?: FavoriteModel[]; confirmProviderGrants?: boolean };
 /** A profile's thinking level for its current model: its own ("" = not set), the profile's general one, and the levels the route takes. */
 export type Effort = { ok: boolean; error?: string; provider: string; model: string; effort: string; general: string; levels: string[] };
 export type Worker = { id: string; title: string; description: string; model: { provider: string; model: string }; cwd: string; working: boolean };
 export type Archive = { id: string; title: string; description: string; retired_at: string; model: { provider: string; model: string } };
 export type Roster = { ok: boolean; error?: string; workers: Worker[]; archives: Archive[] };
-export type FleetResult = { ok: boolean; error?: string; confirm?: string; archive?: string; title?: string };
+export type FleetResult = { ok: boolean; error?: string; confirm?: string; confirmId?: string; archive?: string; title?: string };
 /** The model a profile's background helpers (Hermes's delegated tasks) run on; "" for both means the profile's own. */
-export type HelpersModel = { ok: boolean; error?: string; provider: string; model: string };
+export type HelpersModel = { ok: boolean; error?: string; provider: string; model: string; confirm?: string; confirmId?: string };
 
 const PREFIX = "/api/bridge/fleet";
 const post = <T>(path: string, body: unknown, timeout = 60_000) =>
@@ -60,12 +65,14 @@ export const fleetApi = {
   /** One provider's whole model list; `refresh` asks the provider again instead of the hour-old copy. */
   allModels: (provider: string, refresh = false) =>
     requestJson<AllModels>(`${PREFIX}/models/all?provider=${encodeURIComponent(provider)}${refresh ? "&refresh=1" : ""}`, { cache: "no-store" }, 60_000),
-  setModel: (profile: string, provider: string, model: string, confirm = false) => post<FleetResult>("model", { profile, provider, model, confirm }),
+  setModel: (profile: string, provider: string, model: string, confirm = false, confirmId?: string) =>
+    post<FleetResult>("model", { profile, provider, model, confirm, ...(confirm && confirmId ? { confirmId } : {}) }),
   effort: (profile: string) => requestJson<Effort>(`${PREFIX}/effort?profile=${encodeURIComponent(profile)}`, { cache: "no-store" }, 20_000),
   setEffort: (profile: string, effort: string) => post<Effort>("effort", { profile, effort }),
   /** The model a profile's background helpers use ("" for both: the profile's own). */
   helpers: (profile: string) => requestJson<HelpersModel>(`${PREFIX}/helpers?profile=${encodeURIComponent(profile)}`, { cache: "no-store" }, 20_000),
-  setHelpers: (profile: string, provider: string, model: string) => post<HelpersModel>("helpers", { profile, provider, model }),
+  setHelpers: (profile: string, provider: string, model: string, confirm = false, confirmId?: string) =>
+    post<HelpersModel>("helpers", { profile, provider, model, ...(confirm ? { confirm: true, confirmId } : {}) }),
   favorite: (provider: string, model: string, on: boolean) => post<{ ok: boolean; error?: string; favorites?: FavoriteModel[] }>("favorite", { provider, model, on }),
   retire: (profile: string) => post<FleetResult>("retire", { profile }, 120_000),
   restore: (archiveId: string) => post<FleetResult>("restore", { archive_id: archiveId }, 120_000),

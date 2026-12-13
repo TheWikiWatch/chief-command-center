@@ -37,6 +37,7 @@ export type ConnectionsView = {
   ok: boolean;
   error?: string;
   warning?: string;
+  mcpCatalog?: "legacy" | "retired" | "unavailable";
   nous: { signedIn: boolean; guest: boolean; account: string | null; connectors: boolean };
   local: { available: boolean; account: string | null };
   services: ConnectionService[];

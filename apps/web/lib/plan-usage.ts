@@ -14,7 +14,7 @@ export const gaugeName = (g: PlanGauge) => NAMES[g.label] || g.title || g.label;
 
 const limitName = (g: PlanGauge) => LIMIT_NAMES[g.label] || g.title || "Plan";
 
-export const isFree = (plan: NousPlan, model: string) => plan.free.includes(model) || model.endsWith(":free");
+export const isFree = (plan: NousPlan, model: string) => plan.free.includes(model) || !!plan.subscription?.includes(model) || model.endsWith(":free");
 export const isLarge = (plan: NousPlan, model: string) => plan.large.includes(model);
 
 /** The full allowance that stops this model (of several, the one that refills last), or null while it has room. */
@@ -38,7 +38,10 @@ export function limitLine(plan: NousPlan, now = Date.now() / 1000): string | nul
   if (!g) return null;
   const head = `${limitName(g)} limit reached${g.resetsAt ? ` · resets ${resetsIn(g.resetsAt, now)}` : ""}`;
   if (plan.creditsPay === true) return `${head} · ${all ? "paid models now use your credits" : "Large models now use your credits"}`;
-  if (plan.creditsPay === false) return `${head} · ${all ? "only Free models until then" : "Large models paused until then"}`;
+  if (plan.creditsPay === false) {
+    const exempt = plan.subscription?.length ? "only Free and subscription models until then" : "only Free models until then";
+    return `${head} · ${all ? exempt : "Large models paused until then"}`;
+  }
   return head;
 }
 
@@ -54,10 +57,21 @@ export function resetsIn(at: number, now = Date.now() / 1000): string {
 /** Billed by a subscription the account holds (Hermes 0.23): free of the allowance (`isFree`), not free of charge. */
 export const isSubscribed = (plan: NousPlan, model: string) => !!plan.subscription?.includes(model);
 
-/** "Free" or "Large", the words Hermes's pickers show; nothing for the rest, nor for a model a subscription pays for
- * ("Free" would read as free of charge; Hermes's pickers tag those nothing either). */
+/** Mirror Hermes's gateway usage ratios, rounded to one decimal. Omitted and invalid prices stay unknown. */
+export function rateWord(plan: NousPlan, model: string): string {
+  const rate = plan.multipliers?.[model];
+  if (isFree(plan, model) || typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0 || rate > 100_000) return "";
+  return rate < 0.1 ? "<0.1×" : `${Math.round(rate * 10) / 10}×`;
+}
+
+export function rateBasis(plan: NousPlan): string {
+  const name = plan.basisName?.trim() || plan.basis?.trim();
+  return name && Object.keys(plan.multipliers || {}).some((id) => rateWord(plan, id)) ? `1× = ${name} price` : "";
+}
+
+/** Older plans report Large models. A subscription pays for a model even when it uses no allowance. */
 export const sizeWord = (plan: NousPlan, model: string) =>
-  isSubscribed(plan, model) ? "" : isFree(plan, model) ? "Free" : isLarge(plan, model) ? "Large" : "";
+  isSubscribed(plan, model) ? "" : isFree(plan, model) ? "Free" : rateWord(plan, model) || (isLarge(plan, model) ? "Large" : "");
 
 /** The plan's picks first, in its order, then the rest as they were. */
 export function featuredFirst(plan: NousPlan | null | undefined, models: string[]) {

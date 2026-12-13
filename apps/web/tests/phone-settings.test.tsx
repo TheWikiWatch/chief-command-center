@@ -36,7 +36,10 @@ function stubPhone(state: Partial<PhoneState>, overrides: Record<string, unknown
     state: vi.fn(async () => ({ ...base, ...state })),
     enable: vi.fn(async () => ({ ok: true, url: "https://desk.example-tailnet.ts.net" })),
     disable: vi.fn(async () => ({ ok: true })),
-    setAccess: vi.fn(async () => ({ ok: true })),
+    setAccess: vi.fn(async (access: PhoneState["access"]) => {
+      state.access = access;
+      return { ok: true };
+    }),
     open: vi.fn(async () => true),
     ...overrides,
   };
@@ -98,6 +101,75 @@ describe("Settings → Phone on the PC", () => {
     expect(api.disable).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Turn off access" }));
     await waitFor(() => expect(api.disable).toHaveBeenCalled());
+  });
+
+  it("keeps a deferred narrowing visibly pending until the active account matches, without another write", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const state: PhoneState = { ...base, url: "https://desk.example-tailnet.ts.net", pending: false, effectiveAccess: "tailnet" };
+    const setAccess = vi.fn(async () => {
+      Object.assign(state, { access: "owner", allowed: base.login, pending: true });
+      return { ok: true, deferred: true };
+    });
+    const api = stubPhone(state, { setAccess });
+    render(<PhoneSettings />);
+    fireEvent.click(await screen.findByRole("radio", { name: /Only you/ }));
+    expect(await screen.findByText(/Waiting for the backup/)).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(screen.getByText(/Other paired phones/)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Anyone on/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: /Only you/ })).toBeDisabled();
+    expect(screen.queryByRole("img", { name: /QR code/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Turn off" })).toBeEnabled();
+    Object.assign(state, { pending: false, effectiveAccess: "owner", effectiveAllowed: "previous@example.com" });
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await screen.findByText(/Active account · previous/)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Only you/ })).toBeDisabled();
+    state.effectiveAllowed = base.login;
+    await vi.advanceTimersByTimeAsync(5100);
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Only you/ })).toBeEnabled());
+    expect(screen.getByRole("radio", { name: /Only you/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.queryByText(/Other paired phones/)).toBeNull();
+    expect(screen.getByRole("img", { name: /QR code/ })).toBeInTheDocument();
+    expect(api.setAccess).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it("restores pending access warnings on reopen and handles a failed read without a grant", async () => {
+    const state: PhoneState = { ...base, url: "https://desk.example-tailnet.ts.net", access: "owner", pending: true, effectiveAccess: "unknown" };
+    const api = stubPhone(state);
+    render(<PhoneSettings />);
+    expect(await screen.findByText(/Other paired phones/)).toBeInTheDocument();
+    api.state.mockRejectedValueOnce(new Error("temporarily offline"));
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByText(/Couldn’t verify phone access/)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Anyone on/ })).toBeDisabled();
+    expect(api.setAccess).not.toHaveBeenCalled();
+  });
+
+  it("keeps a deferred turn-off pending after the address disappears until the web child confirms off", async () => {
+    const state: PhoneState = { ...base, url: "https://desk.example-tailnet.ts.net", pending: false, effectiveAccess: "tailnet" };
+    const api = stubPhone(state, { disable: vi.fn(async () => {
+      Object.assign(state, { url: "", pending: true });
+      return { ok: true, deferred: true };
+    }) });
+    render(<PhoneSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off" }));
+    fireEvent.click(screen.getByRole("button", { name: "Turn off access" }));
+    expect(await screen.findByText(/Turning off access is not yet confirmed/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn on" })).toBeDisabled();
+    Object.assign(state, { pending: false, effectiveAccess: "off" });
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Turn on" })).toBeEnabled());
+    expect(api.disable).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a legacy desktop’s saved access clearly distinct from verified active permissions", async () => {
+    stubPhone({ url: "https://desk.example-tailnet.ts.net" });
+    render(<PhoneSettings />);
+    expect(await screen.findByText(/Saved setting only/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: /Only you/ }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Only you/ })).toBeEnabled());
+    expect(screen.getByText(/can’t verify the active rule/)).toBeInTheDocument();
   });
 
   it("offers to fix the address when the dashboard moved ports", async () => {

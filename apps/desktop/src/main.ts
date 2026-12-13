@@ -27,7 +27,7 @@ import { fallbackCommandLine, installScript, launchDetached } from "./install-pa
 import { checkForUpdates, registerIpc, sendEngineState, syncHistory } from "./ipc";
 import { Notifier } from "./notifier";
 import { missing, resolvePaths } from "./paths";
-import { ensurePhoneHost, resumeServe } from "./phone";
+import { ensurePhoneHost, phoneStartupReady, rememberPhonePolicy, resumeServe } from "./phone";
 import { decidePorts, isFree } from "./ports";
 import { cacheRelease, readReleases, recordInstall } from "./release-history";
 import { RELEASE_KEYS } from "./release-key";
@@ -324,13 +324,15 @@ async function runBoot() {
     saveAttempts: (bootAttempts, healthy) => {
       if (!guardedStart()) return ctx.store.save({
         bootAttempts, ...(healthy ? { healthyVersion: version } : {}),
-        ...(app.isPackaged && version === "0.1.54" ? { setup53: "standard" as const } : {}),
+        ...(app.isPackaged && version === "0.1.55" ? { setup53: "standard" as const } : {}),
       });
       // A failed attempt must leave the old version, hash and schema together for retries.
       if (healthy && preparedKey) {
         recordInstall(ctx.paths.appDir, version, ctx.store.value.lastVersion);
         ctx.store.save({ bootAttempts, lastVersion: version, healthyVersion: version, lastHermes: hermesCommit(),
           dataSchema: DATA_SCHEMA, provisionKey: preparedKey, setup53: "protected" });
+        // Both supervisors are now healthy and the frozen recovery snapshot is no longer needed for retries.
+        if (phoneStartupReady(version)) void resumeServe();
       }
     },
     boot: () => boot.run(),
@@ -419,7 +421,7 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
   app.setAppUserModelId("org.chiefcommandcenter.desktop");
   app.whenReady().then(async () => {
     ctx.paths = resolvePaths({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), env: process.env });
-    ctx.store = new Store(ctx.paths.appDir, app.isPackaged && app.getVersion() === "0.1.54");
+    ctx.store = new Store(ctx.paths.appDir, app.isPackaged && app.getVersion() === "0.1.55");
     if (ctx.store.startup53 === "blocked") {
       dialog.showErrorBox("Command Center needs its original settings",
         "The saved installation or its update history could not be verified. Restore the matching desktop settings before reopening. No profile was provisioned.");
@@ -455,14 +457,17 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
     ctx.web = new Supervisor({
       launch: async () => {
         // Phone requests are pinned to this PC's Tailscale name (runtime.ts envFor), which an older record learns now.
-        await ensurePhoneHost();
-        return launchWeb(utilityProcess as never, { serverJs: ctx.paths.webServer, port: ctx.store.value.ports.ui, env: envFor("web"), logFile: path.join(ctx.paths.logs, "dashboard.log") }, (code, pid) => ctx.web.exited(code, pid));
+        if (phoneStartupReady(app.getVersion())) await ensurePhoneHost();
+        const env = envFor("web");
+        const child = launchWeb(utilityProcess as never, { serverJs: ctx.paths.webServer, port: ctx.store.value.ports.ui, env, logFile: path.join(ctx.paths.logs, "dashboard.log") }, (code, pid) => ctx.web.exited(code, pid));
+        rememberPhonePolicy(child, env);
+        return child;
       },
       ready: async () => {
         const up = await waitFor(() => webHealth(ctx.store.value.ports.ui), 60_000);
         if (!up.ok) throw new Error(up.detail || "The dashboard didn't answer.");
         // Phone access was paused when the app last quit (phone.ts pauseServe).
-        void resumeServe();
+        if (phoneStartupReady(app.getVersion())) void resumeServe();
       },
       health: async () => (await webHealth(ctx.store.value.ports.ui, 5_000)).ok,
       onEvent: (e) => onSupervisorEvent("web", e),

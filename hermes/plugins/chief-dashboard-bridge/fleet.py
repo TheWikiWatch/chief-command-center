@@ -23,13 +23,15 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import stat
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from . import data, looks, persona, providers
+from . import data, identity, looks, persona, providers
 from .util import subdict
 
 logger = logging.getLogger("chief-dashboard-bridge")
@@ -224,7 +226,7 @@ def mint(name: str, display_name: str, role: str, description: str, soul: str, *
 
 
 def models(refresh: bool = False) -> dict[str, Any]:
-    return providers.connected_models(refresh=refresh)
+    return {**providers.connected_models(refresh=refresh), "confirmProviderGrants": True}
 
 
 def all_models(provider: str, refresh: bool = False) -> dict[str, Any]:
@@ -232,19 +234,63 @@ def all_models(provider: str, refresh: bool = False) -> dict[str, Any]:
     return providers.all_models(provider, refresh=refresh)
 
 
-def set_model(profile: str, provider: str, model: str, *, confirm_expensive: bool = False) -> dict[str, Any]:
+_confirm_lock = threading.Lock()
+_confirmations: dict[str, tuple[float, tuple[str, ...]]] = {}
+
+
+def _ask_model_confirmation(target: tuple[str, ...], message: str) -> dict[str, Any]:
+    """A short-lived, single-use decision. Pending records contain no credential or config values."""
+    nonce = secrets.token_urlsafe(24)
+    with _confirm_lock:
+        now = time.monotonic()
+        while _confirmations:
+            first = next(iter(_confirmations))
+            if len(_confirmations) < 64 and _confirmations[first][0] > now:
+                break
+            del _confirmations[first]
+        _confirmations[nonce] = (now + 300, target)
+    return {"ok": False, "confirm": message, "confirmId": nonce}
+
+
+def _bot_model(home: Path, provider: str, model: str, slot: str, confirmed: bool, confirm_id: str) -> dict[str, Any]:
+    """Do not give a bot a key or change its endpoint just to display a model warning."""
+    changed, revision = providers.provider_change(provider, home)
+    target = (identity.owner_id(), home.name, provider, model, slot, revision)
+    if confirmed:
+        with _confirm_lock:
+            pending = _confirmations.pop(confirm_id, None)
+        if not pending or pending[0] <= time.monotonic() or pending[1] != target:
+            raise FleetError("This model selection changed or expired. Select the model again.")
+    elif changed:
+        who = f"{home.name}'s helpers" if slot == "helpers" else home.name
+        warning = providers.model_warning(provider, model)
+        message = f"Use {provider} / {model} for {who}? This shares the provider's configured key or endpoint with {home.name} and can replace existing access."
+        return _ask_model_confirmation(target, "\n\n".join(x for x in (warning, message) if x))
+
+    def assign():
+        if slot == "helpers":
+            return providers.set_helpers(provider, model, home)
+        return providers.choose_model(provider, model, confirm_expensive=confirmed, home=home)
+
+    result = providers.grant_provider(provider, home, revision=revision, assign=assign) if changed else assign()
+    if result.get("confirm"):
+        return _ask_model_confirmation(target, str(result["confirm"]))
+    if result.get("ok"):
+        logger.info("fleet: %s now on %s/%s", home.name, provider, model)
+        result.setdefault("keys_granted", 0)
+    return result
+
+
+def set_model(profile: str, provider: str, model: str, *, confirm_expensive: bool = False, confirm_id: str = "", tool: bool = False) -> dict[str, Any]:
     profile = (profile or "chief").strip().lower()
     if not providers.offers(provider, model):
         raise FleetError("That model isn't offered by a connected provider. Add the provider's key first.")
     if profile == "chief":
+        if confirm_id:
+            raise FleetError("This confirmation is for another profile.")
         return providers.choose_model(provider, model, confirm_expensive=confirm_expensive)
     home = persona.profile_home(profile)
-    granted = providers.grant_provider(provider, home)
-    result = providers.choose_model(provider, model, confirm_expensive=confirm_expensive, home=home)
-    if result.get("ok"):
-        logger.info("fleet: %s now on %s/%s", profile, provider, model)
-        result["keys_granted"] = granted.get("keys", 0)
-    return result
+    return _bot_model(home, provider, model, "tool" if tool else "model", confirm_expensive, confirm_id)
 
 
 def _model_home(profile: str) -> Path | None:
@@ -266,16 +312,18 @@ def helpers(profile: str) -> dict[str, Any]:
     return providers.helpers(_model_home(profile))
 
 
-def set_helpers(profile: str, provider: str, model: str) -> dict[str, Any]:
+def set_helpers(profile: str, provider: str, model: str, *, confirm: bool = False, confirm_id: str = "") -> dict[str, Any]:
     """Pin a profile's helpers to one of the offered models (a bot gets that provider's key, as with its own model),
     or with both "" let them use the profile's own model."""
     provider, model = (provider or "").strip(), (model or "").strip()
     home = _model_home(profile)
+    if (confirm or confirm_id) and (home is None or not provider or not model):
+        raise FleetError("This confirmation is for a different model.")
     if provider or model:
         if not providers.offers(provider, model):
             raise FleetError("That model isn't offered by a connected provider. Add the provider's key first.")
         if home is not None:
-            providers.grant_provider(provider, home)
+            return _bot_model(home, provider, model, "helpers", confirm, confirm_id)
     result = providers.set_helpers(provider, model, home)
     if result.get("ok"):
         logger.info("fleet: %s's helpers on %s", (profile or "chief").strip().lower(), f"{provider}/{model}" if model else "its own model")
@@ -441,7 +489,9 @@ def approval_for(tool_name: str, args: Any) -> dict[str, Any] | None:
     elif tool_name == "fleet_restore":
         reason = f"Bring back the retired bot from archive {args.get('archive_id') or '?'}"
     elif tool_name == "fleet_set_model" and args.get("confirm_expensive"):
-        reason = f"Pin {args.get('profile') or '?'} to {args.get('provider') or '?'} / {args.get('model') or '?'}, which costs more than usual"
+        reason = f"Pin {args.get('profile') or '?'} to {args.get('provider') or '?'} / {args.get('model') or '?'}. This may cost more than usual."
+        if str(args.get("profile") or "").strip().lower() != "chief":
+            reason += " This can share or replace the bot's provider key and endpoint."
     else:
         return None
     # "Always allow" can only ever trust this exact request, never every future one.
@@ -543,11 +593,20 @@ TOOLS = (
         _schema(
             "fleet_set_model",
             "Pin a bot (or 'chief') to a model from fleet_models. Its provider key goes with it. "
-            "If the result asks for confirmation (expensive model), call it again with confirm_expensive=true: the app asks the owner.",
-            {"profile": _S, "provider": _S, "model": _S, "confirm_expensive": _B},
+            "If confirmation is needed, repeat with confirm_expensive=true and pass any returned confirmId as confirm_id. The app asks the owner.",
+            {"profile": _S, "provider": _S, "model": _S, "confirm_expensive": _B, "confirm_id": _S},
             ("profile", "provider", "model"),
         ),
-        _tool(lambda a: set_model(a.get("profile", ""), a.get("provider", ""), a.get("model", ""), confirm_expensive=bool(a.get("confirm_expensive")))),
+        _tool(
+            lambda a: set_model(
+                a.get("profile", ""),
+                a.get("provider", ""),
+                a.get("model", ""),
+                tool=True,
+                confirm_expensive=a.get("confirm_expensive") is True and _consented(),
+                confirm_id=str(a.get("confirm_id") or ""),
+            )
+        ),
         "🔁",
     ),
     (

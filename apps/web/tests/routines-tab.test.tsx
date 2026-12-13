@@ -47,7 +47,7 @@ function route() {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         posts.push({ path, body });
-        const found = ROUTINES.find((r) => r.id === body.id);
+        const found = ROUTINES.find((r) => r.id === body.id && r.profile === body.profile);
         return Response.json({ ok: true, routine: found ? { ...found, ...("enabled" in body ? { enabled: body.enabled } : {}) } : undefined });
       }
       if (path === "routines")
@@ -63,6 +63,7 @@ function route() {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it("lists the owner's routines and the built-in ones apart, with a failed run called out", async () => {
@@ -77,12 +78,112 @@ it("lists the owner's routines and the built-in ones apart, with a failed run ca
   expect(within(built).getByText(/^Second Brain · Every day at 22:00/)).toBeInTheDocument();
 });
 
+it("names unavailable profiles and refreshes a partial list without suggesting all schedules vanished", async () => {
+  const posts = route();
+  vi.spyOn(routinesApi, "list").mockResolvedValueOnce({
+    ok: true, partial: true, unavailableProfiles: ["research-desk"], bots: [{ id: "research-desk", name: "Sam" }], routines: [],
+  });
+  render(<RoutinesTab people={[]} />);
+  expect(await screen.findByText(/Routines may be missing for Sam/)).toBeInTheDocument();
+  expect(screen.queryByText("No routines yet.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+  expect(await screen.findByText("Source sweep")).toBeInTheDocument();
+  expect(screen.queryByText(/Routines may be missing/)).toBeNull();
+  expect(posts).toHaveLength(0);
+});
+
 it("switches a routine off from the list", async () => {
   const posts = route();
   render(<RoutinesTab people={[]} />);
   fireEvent.click(await screen.findByRole("switch", { name: "Morning brief on" }));
   await waitFor(() => expect(posts).toEqual([{ path: "routines/update", body: { profile: "chief", id: "a1", enabled: false } }]));
   expect(screen.getByRole("switch", { name: "Morning brief off" })).toHaveAttribute("aria-checked", "false");
+});
+
+it("changes only the correct profile when two bots have the same job ID, even after an older poll resolves", async () => {
+  ROUTINES.push({ ...ROUTINES[1], id: "a1", name: "Peer review" });
+  try {
+    const posts = route();
+    render(<RoutinesTab people={[]} />);
+    const toggle = await screen.findByRole("switch", { name: "Peer review on" });
+    const stale = Promise.withResolvers<Awaited<ReturnType<typeof routinesApi.list>>>();
+    vi.spyOn(routinesApi, "list").mockReturnValueOnce(stale.promise);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(routinesApi.list).toHaveBeenCalledTimes(1);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Peer review off" })).toBeEnabled());
+    stale.resolve({ ok: true, routines: ROUTINES, bots: [] });
+    await stale.promise;
+    expect(screen.getByRole("switch", { name: "Morning brief on" })).toBeEnabled();
+    expect(screen.getByRole("switch", { name: "Peer review off" })).toBeEnabled();
+    expect(posts).toEqual([{ path: "routines/update", body: { profile: "research-desk", id: "a1", enabled: false } }]);
+  } finally {
+    ROUTINES.pop();
+  }
+});
+
+it("never applies a different bot’s receipt or retries the write", async () => {
+  route();
+  const action = vi.spyOn(routinesApi, "update").mockResolvedValue({ ok: true, routine: { ...ROUTINES[0], enabled: false, profile: "other" } });
+  render(<RoutinesTab people={[]} />);
+  fireEvent.click(await screen.findByRole("switch", { name: "Morning brief on" }));
+  expect(await screen.findByText(/confirm this routine/)).toBeInTheDocument();
+  expect(await screen.findByRole("switch", { name: "Morning brief on" })).toBeEnabled();
+  expect(action).toHaveBeenCalledTimes(1);
+});
+
+it("warns before resuming a paused schedule and never claims a queued job already started", async () => {
+  ROUTINES.push({ ...ROUTINES[0], id: "paused", name: "Paused work", enabled: false, state: "paused" });
+  try {
+    const posts = route();
+    render(<RoutinesTab people={[]} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Paused work/ }));
+    expect(await screen.findByText(/turns its schedule back on/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
+    expect(posts).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Resume and run" }));
+    expect(await screen.findByText(/Waiting for the scheduler/)).toBeInTheDocument();
+    expect(posts).toEqual([{ path: "routines/run", body: { profile: "chief", id: "paused" } }]);
+  } finally {
+    ROUTINES.pop();
+  }
+});
+
+it("keeps a completed one-off readable and prevents silent reactivation or recreation when it expires", async () => {
+  ROUTINES.push({ ...ROUTINES[0], id: "past", name: "One-off scan", enabled: false, state: "completed" });
+  try {
+    const posts = route();
+    render(<RoutinesTab people={[]} />);
+    const row = await screen.findByRole("button", { name: /One-off scan/ });
+    expect(screen.queryByRole("switch", { name: /One-off scan/ })).toBeNull();
+    fireEvent.click(row);
+    expect(await screen.findByText("Completed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Resume and run|Run now/ })).toBeNull();
+    vi.spyOn(routinesApi, "list").mockResolvedValueOnce({ ok: true, routines: ROUTINES.slice(0, -1), bots: [] });
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByRole("button", { name: "Back to routines" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create routine" })).toBeNull();
+    expect(posts).toHaveLength(0);
+  } finally {
+    ROUTINES.pop();
+  }
+});
+
+it("distinguishes an unconfirmed delivery from a quiet run without retrying either", async () => {
+  const last = { ...ROUTINES[0], lastRun: "2026-10-01T06:00:00", lastStatus: "ok" };
+  ROUTINES.push({ ...last, id: "quiet", name: "Monitor", lastRunSilent: true, lastOutput: "An old report" },
+    { ...last, id: "unconfirmed", name: "Weekly report", deliveryUnverified: true });
+  try {
+    const posts = route();
+    render(<RoutinesTab people={[]} />);
+    expect(await screen.findByText("Quiet run")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Weekly report.*Delivery unconfirmed/ }));
+    expect(await screen.findByText(/Check there before running it again/)).toBeInTheDocument();
+    expect(screen.queryByText(/Delivery pending|Ran fine/)).toBeNull();
+    expect(posts).toHaveLength(0);
+  } finally {
+    ROUTINES.splice(-2);
+  }
 });
 
 it("creates a weekly routine for a bot that reports into a thread", async () => {
@@ -174,6 +275,10 @@ it("describes schedules and results in plain words", () => {
   expect(scheduleText({ kind: "hourly", every: 1 })).toBe("Every hour");
   expect(scheduleText({ kind: "weekly", time: "09:00", days: [] })).toBe("Pick at least one day");
   expect(lastResult({ lastRun: null, lastStatus: null })).toBeNull();
+  expect(lastResult({ lastRun: "x", lastStatus: null })?.text).toBe("Result unknown");
+  expect(lastResult({ lastRun: "x", lastStatus: "delivery_queued", deliveryUnverified: true })?.text).toBe("Delivery pending");
+  expect(lastResult({ lastRun: "x", lastStatus: "delivery_failed", lastRunSilent: true })?.bad).toBe(true);
+  expect(lastResult({ lastRun: "x", lastStatus: "success", lastRunSilent: true, deliveryUnverified: true })?.text).toBe("Quiet run");
   expect(lastResult({ lastRun: "x", lastStatus: "ok" })).toEqual({ text: "Ran fine", bad: false });
   expect(lastResult({ lastRun: "x", lastStatus: "blocked_config" })).toEqual({ text: "Blocked", bad: true });
   expect(lastResult({ lastRun: "x", lastStatus: "delivery_failed" })?.bad).toBe(true);
@@ -250,6 +355,21 @@ it("a running routine says so, and Stop takes the place of Run now", async () =>
     fireEvent.click(screen.getByRole("button", { name: "Stop this run" }));
     await waitFor(() => expect(posts[0]).toEqual({ path: "routines/stop", body: { profile: "chief", id: "f6" } }));
     expect(await screen.findByText(/keeps its schedule/)).toBeInTheDocument();
+  } finally {
+    ROUTINES.pop();
+  }
+});
+
+it("reports a stop that arrived after completion without claiming it cancelled work", async () => {
+  ROUTINES.push({ ...ROUTINES[0], id: "ended", name: "Short job", running: { since: null } });
+  try {
+    route();
+    vi.spyOn(routinesApi, "stop").mockResolvedValue({ ok: true, stopped: false });
+    render(<RoutinesTab people={[]} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Short job/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop this run" }));
+    expect(await screen.findByText(/already finished/)).toBeInTheDocument();
+    expect(screen.queryByText(/Stopping this run/)).toBeNull();
   } finally {
     ROUTINES.pop();
   }

@@ -88,6 +88,13 @@ class AdapterMediaTests(unittest.TestCase):
             self.adapter_mod._notify_phone.assert_not_called()
         self.assertFalse(self.outbox_file.exists())
 
+    def test_cross_chat_cards_are_rejected_before_hermes_lifts_deny_only(self):
+        adapter = self.adapter_mod.CommandCenterAdapter.__new__(self.adapter_mod.CommandCenterAdapter)
+        with patch.object(adapter, "session_key_for_chat", return_value="owned"), patch.object(_BaseAdapter, "send_exec_approval", create=True) as base:
+            result = asyncio.run(adapter.send_exec_approval("owner", "example", "foreign", request_id="id"))
+            self.assertFalse(result.success)
+            base.assert_not_called()
+
     def test_each_kind_of_attachment_becomes_a_media_line(self):
         adapter = self.adapter_mod.CommandCenterAdapter.__new__(self.adapter_mod.CommandCenterAdapter)
         adapter._broadcast, adapter.chat_id = None, "owner"

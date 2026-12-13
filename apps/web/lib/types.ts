@@ -177,10 +177,24 @@ export type ReplyDraft = { id: number; text: string; at: number };
 export type BackgroundTask = { goal: string; step: string; id?: string; startedAt?: number | null; toolCount?: number; steer?: boolean };
 export type BackgroundUnit = { id: string; status: "running" | "stalling" | "finalizing" | string; since: number; tasks: BackgroundTask[] };
 
-/** A thread's earlier conversation (before a fresh start). Times are epoch seconds. */
-export type PreviousConversation = { id: string; title: string; started: number; ended: number; messages: number };
+/** The bridge only returns a goal when the current conversation owns it. */
+export type SessionGoal = {
+  status: "active" | "blocked" | "paused" | "completed";
+  title: string;
+  reason?: string;
+  turns?: number;
+  maxTurns?: number;
+};
+
+/** Earlier conversations in this thread. Newer bridges may include an existing preview and mark compaction. */
+export type PreviousConversation = {
+  id: string; title: string; started: number; ended: number; messages: number;
+  preview?: string;
+  continuation?: boolean;
+};
 
 export type Transcript = {
+  rebind?: boolean;
   conversationId?: string;
   lastDurableId?: number;
   cursorDurableId?: number;
@@ -206,6 +220,7 @@ export type Transcript = {
   noticeHead?: string;
   /** The thread's earlier conversations (first load only). */
   previous?: PreviousConversation[];
+  goal?: SessionGoal | null;
   thread?: string;
   /** The bridge can hold `?wait=` requests until something changes. */
   longpoll?: boolean;

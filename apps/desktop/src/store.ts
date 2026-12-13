@@ -150,8 +150,8 @@ function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettin
     if (origin !== undefined && origin !== "standard" && origin !== "protected") return "blocked";
     const version = raw.lastVersion;
     const released = (v: unknown) => typeof v === "string" && /^0\.1\.(?:[1-9]|[1-4]\d|50)$/.test(v);
-    const previous = (v: unknown) => released(v) || (v === "0.1.53" && origin === "standard");
-    const retry = origin === "standard" && raw.bootAttempts?.version === "0.1.54" &&
+    const previous = (v: unknown) => released(v) || ((v === "0.1.53" || v === "0.1.54") && origin === "standard");
+    const retry = origin === "standard" && raw.bootAttempts?.version === "0.1.55" &&
       Number.isSafeInteger(raw.bootAttempts.count) && raw.bootAttempts.count > 0;
     const matchingKey = (v: string) => typeof raw.provisionKey === "string" &&
       raw.provisionKey.startsWith(v + ":") && /^[0-9a-f]{1,8}$/.test(raw.provisionKey.slice(v.length + 1));
@@ -169,7 +169,7 @@ function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettin
       });
     }
     if (origin === "protected" || from51) {
-      return origin === "protected" && (version === "0.1.53" || version === "0.1.54") &&
+      return origin === "protected" && (version === "0.1.54" || version === "0.1.55") &&
         raw.adopted && raw.ownLedger === false && raw.healthyVersion === version &&
         raw.dataSchema === 1 && matchingKey(version) ? "protected" : "blocked";
     }
@@ -178,12 +178,12 @@ function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettin
     if (version === undefined || version === "") {
       const adopting = raw.adopted && present("adopt-token.txt") && origin === undefined;
       return (adopting || retry) && !raw.dataSchema && !raw.healthyVersion && !raw.lastHermes &&
-        (!raw.provisionKey || (retry && matchingKey("0.1.54"))) ? "standard" : "blocked";
+        (!raw.provisionKey || (retry && matchingKey("0.1.55"))) ? "standard" : "blocked";
     }
     if (raw.dataSchema !== 1 || !raw.lastHermes || typeof raw.lastHermes !== "string") return "blocked";
     if (typeof version === "string" && previous(version) && raw.healthyVersion === version &&
-        (matchingKey(version) || (retry && matchingKey("0.1.54")))) return "standard";
-    if (version === "0.1.54" && origin === "standard" && matchingKey(version) &&
+        (matchingKey(version) || (retry && matchingKey("0.1.55")))) return "standard";
+    if (version === "0.1.55" && origin === "standard" && matchingKey(version) &&
         (raw.healthyVersion === version || (retry && (!raw.healthyVersion || previous(raw.healthyVersion))))) return "standard";
     return "blocked";
   } catch {
@@ -246,11 +246,12 @@ export class Store {
     if (!sameEngine) {
       return "This release uses a different Hermes database version. Keep newer conversations separately and recover it with its matching pre-update backup.";
     }
-    if (version === "0.1.53") {
-      // .53 refuses newer desktop versions and provisioning keys, even with the same database schema.
-      if (s.lastVersion !== s.healthyVersion || !/^0\.1\.(?:[1-9]|[1-4]\d|50|53)$/.test(s.lastVersion) ||
-          !s.provisionKey.startsWith(s.lastVersion + ":") || (s.lastVersion === version && s.setup53 !== "standard")) {
-        return "0.1.53 cannot open the current desktop settings. Use a compatible release or recover the previous app with its matching pre-update settings.";
+    if (version === "0.1.53" || version === "0.1.54") {
+      // Both versions refuse newer desktop versions and provisioning keys, even with the same database schema.
+      if (s.lastVersion !== s.healthyVersion || !/^0\.1\.(?:[1-9]|[1-4]\d|50|53|54)$/.test(s.lastVersion) ||
+          (s.lastVersion === "0.1.54" && version === "0.1.53") ||
+          !s.provisionKey.startsWith(s.lastVersion + ":") || ((s.lastVersion === "0.1.53" || s.lastVersion === "0.1.54") && s.setup53 !== "standard")) {
+        return version + " cannot open the current desktop settings. Use a compatible release or recover the previous app with its matching pre-update settings.";
       }
     }
     return "";

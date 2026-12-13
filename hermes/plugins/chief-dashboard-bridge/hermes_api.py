@@ -68,6 +68,7 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         "hermes_cli": (),
         # The chief's (and a bot's) secret scope around every Hermes call (data.chief_config_scope).
         "agent.secret_scope": ("build_profile_secret_scope", "reset_secret_scope", "set_secret_scope"),
+        "agent.runtime_scope": ("bind_profile_scope",),
         # Hermes's one-key config writer (settings, models, the fleet, the Second Brain, speech, local models).
         "cli": ("save_config_value",),
     },
@@ -99,6 +100,7 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         ),
         "hermes_cli.runtime_provider": ("resolve_runtime_provider",),
         "hermes_cli.web_models": ("CustomEndpointUpdate", "ModelAssignment"),
+        "hermes_cli.model_selection_guards": ("combined_selection_warning",),
         "hermes_cli.web_routers.config_env": ("upsert_custom_endpoint", "validate_custom_endpoint"),
         "hermes_cli.web_routers.models": ("get_recommended_default_model", "set_model_assignment"),
         "agent.auxiliary_client": ("call_llm",),
@@ -228,6 +230,9 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         # Work tools (the MCP catalog) and their OAuth.
         "hermes_cli.mcp_catalog": ("list_catalog", "installed_servers", "uninstall_entry"),
         "tools.connectors.mcp": ("_CatalogBackend",),
+        # 1.x removed the bundled directory. Configured servers remain independent.
+        "hermes_cli.mcp_config": ("_get_mcp_servers",),
+        "hermes_cli.web_routers.mcp": ("list_removed_catalog", "install_removed_catalog_entry"),
         "tools.connectors.mcp_oauth": ("cancel_attempt",),
         "tools.mcp_oauth": ("remove_oauth_tokens",),
         "tools.mcp_tool_discovery": ("register_mcp_servers",),
@@ -275,6 +280,7 @@ def get(module: str, name: str = "") -> Any:
         # Keep the legacy import manifest alongside its v1 replacements.
         replacements = {
             "tools.approval": "approval.gate",
+            "tools.threat_patterns": "approval.threat_patterns",
             "tools.clarify_gateway": "approval.clarify_gateway",
             "tools.transcription_tools": "speech.transcription.transcriber",
             "tools.voice_mode": "speech.voice.mode",
@@ -312,6 +318,16 @@ def prompt_backend() -> Any:
         return None
 
 
+def profile_binder() -> Any:
+    """Use the local runtime's whole-profile binding. A refused scope or broken import is never a fallback."""
+    try:
+        return importlib.import_module("agent.runtime_scope").bind_profile_scope
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("agent", "agent.runtime_scope") or prompt_backend() is not None:
+            raise
+        return None
+
+
 def _fresh_prompts() -> bool:
     try:
         assembly = prompt_backend()
@@ -326,10 +342,28 @@ def _fresh_prompts() -> bool:
         return False
 
 
+def catalog_status() -> str:
+    """Retirement requires Hermes's two explicit compatibility routes. Broken dependencies still fail the check."""
+    try:
+        try:
+            importlib.import_module("hermes_cli.mcp_catalog")
+            return "legacy"
+        except ModuleNotFoundError as exc:
+            if exc.name != "hermes_cli.mcp_catalog":
+                return "unavailable"
+        routes = importlib.import_module("hermes_cli.web_routers.mcp")
+        if all(callable(getattr(routes, name, None)) for name in CAPABILITIES["connections"]["hermes_cli.web_routers.mcp"]):
+            return "retired"
+    except Exception:
+        pass
+    return "unavailable"
+
+
 def run_check() -> dict[str, Any]:
     """Import every listed name now; returns {"ok", "missing": [...], "features": {feature: ok}}."""
     missing: list[str] = []
     features: dict[str, bool] = {}
+    catalog = catalog_status()
     for feature, modules in CAPABILITIES.items():
         if feature == "fresh prompts":
             features[feature] = _fresh_prompts()
@@ -338,6 +372,17 @@ def run_check() -> dict[str, Any]:
             continue
         ok = True
         for module, names in modules.items():
+            if module == "agent.runtime_scope":
+                try:
+                    if profile_binder() is None:
+                        continue  # 0.23 uses the home and secret setters listed above.
+                except Exception:
+                    pass  # Report the exact missing import as usual.
+            if feature == "connections":
+                if catalog == "retired" and module in ("hermes_cli.mcp_catalog", "tools.connectors.mcp"):
+                    continue
+                if catalog != "retired" and module in ("hermes_cli.mcp_config", "hermes_cli.web_routers.mcp"):
+                    continue
             for name in names or ("",):
                 try:
                     get(module, name)
@@ -345,7 +390,7 @@ def run_check() -> dict[str, Any]:
                     ok = False
                     missing.append(f"{exc} ({feature})")
         features[feature] = ok
-    return {"ok": not missing, "missing": missing, "features": features}
+    return {"ok": not missing, "missing": missing, "features": features, "mcpCatalog": catalog}
 
 
 def check(background: bool = True) -> dict[str, Any]:

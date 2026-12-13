@@ -7,7 +7,7 @@ import { HoldButton } from "@/components/ui/hold-button";
 import { Sheet } from "@/components/ui/sheet";
 import { revealCommand } from "@/lib/command-display";
 import { useAssistantName } from "@/lib/identity";
-import { chiefAction, mailAction, type MailAction } from "@/lib/mail-approval";
+import { approvalChoices, chiefAction, mailAction, type MailAction } from "@/lib/mail-approval";
 import { SPRING } from "@/lib/motion";
 import type { ApprovalChoice, ExecApproval } from "@/lib/types";
 import { LAYER } from "@/lib/layers";
@@ -43,7 +43,7 @@ export function ApprovalSheet({
   const action = approval && !mail ? chiefAction(approval) : null;
   // "Always allow" is offered only where it means something bounded (never for a mail call the guard couldn't read,
   // nor for a fleet or routine request, whose rule covers only that one request).
-  const always = approval?.allowPermanent !== false && !action && (!mail || mail.always !== null);
+  const { once, session, always, deny } = approval ? approvalChoices(approval) : {};
   return (
     <>
       <Sheet
@@ -52,8 +52,8 @@ export function ApprovalSheet({
         closeLabel="Minimize"
         scope="container"
         zIndex={LAYER.paneSheet}
-        title={mail ? mail.title : action ? action.title : "Command approval required"}
-        subtitle={mail ? `${assistant} wants to ${mail.what.charAt(0).toLowerCase()}${mail.what.slice(1)}` : action ? `${assistant} asks before it does this` : `${assistant} wants to run this on your PC`}
+        title={!once ? "Review request" : mail ? mail.title : action ? action.title : "Command approval required"}
+        subtitle={!once ? (deny ? "Denial only" : "Waiting for request ID") : mail ? `${assistant} wants to ${mail.what.charAt(0).toLowerCase()}${mail.what.slice(1)}` : action ? `${assistant} asks before it does this` : `${assistant} wants to run this on your PC`}
         className="approval-glow"
       >
         {approval ? (
@@ -77,11 +77,16 @@ export function ApprovalSheet({
                 {error}
               </p>
             ) : null}
-            <div className="grid grid-cols-2 gap-2">
-              {approval.allowOnce !== false ? <button type="button" className="approve-once press" disabled={resolving} onClick={() => onChoose("once")}>
+            {!once ? (
+              <p role="status" className="rounded-ctl border border-warn/25 bg-warn/6 px-3 py-2 text-callout text-fg">
+                {deny ? "This request can only be denied. Ask for a new request if you want to proceed." : "This request is missing its ID. Wait for an updated request."}
+              </p>
+            ) : null}
+            <div className={once ? "grid grid-cols-2 gap-2" : "grid gap-2"}>
+              {once ? <button type="button" className="approve-once press" disabled={resolving} onClick={() => onChoose("once")}>
                 Allow once
               </button> : null}
-              {approval.allowSession !== false ? (
+              {session ? (
                 <button type="button" className="approve-session press" disabled={resolving} onClick={() => onChoose("session")}>
                   Allow for now
                 </button>
@@ -101,7 +106,7 @@ export function ApprovalSheet({
                   Always allow
                 </HoldButton>
               ) : null}
-              <button type="button" className="approve-deny press" disabled={resolving} onClick={() => onChoose("deny")}>
+              <button type="button" className="approve-deny press" disabled={resolving || !deny} onClick={() => onChoose("deny")}>
                 Deny
               </button>
             </div>
@@ -109,7 +114,7 @@ export function ApprovalSheet({
               <p className="text-caption text-fg-3">
                 {mail ? `Press and hold “Always allow” to let your bots ${mail.always} from now on.` : "Press and hold “Always allow” to trust this command pattern from now on."}
               </p>
-            ) : mail && approval.allowOnce !== false ? (
+            ) : mail && once && mail.always === null ? (
               <p className="text-caption text-fg-3">This couldn’t be read exactly, so it can only be allowed once. Check the exact call above.</p>
             ) : null}
           </div>

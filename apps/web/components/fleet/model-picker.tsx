@@ -1,9 +1,10 @@
 "use client";
 
 import { friendlyError } from "@/lib/request";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { CheckIcon, ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, RefreshCwIcon, SearchIcon, StarIcon, ZapIcon } from "@/components/icons";
+import { CheckIcon, ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, RefreshCwIcon, SearchIcon, StarIcon, XIcon, ZapIcon } from "@/components/icons";
+import { matches } from "@/lib/palette-match";
 import {
   fleetApi,
   type AllModels,
@@ -17,7 +18,7 @@ import {
   type PlanUsage,
   type RateLimit,
 } from "@/lib/fleet-client";
-import { blocks, featuredFirst, fullest, gaugeName, isLarge, limitLine, resetsIn, sizeWord, spentFor } from "@/lib/plan-usage";
+import { blocks, featuredFirst, fullest, gaugeName, isFree, isLarge, isSubscribed, limitLine, rateBasis, resetsIn, sizeWord, spentFor } from "@/lib/plan-usage";
 import { whenLabel } from "@/lib/routines-client";
 import { field } from "@/components/ui/field";
 import { btn } from "@/components/ui/button";
@@ -29,7 +30,13 @@ import { btn } from "@/components/ui/button";
  * ask first, as Hermes does. Each provider says how much of its plan is left and when a rate limit lifts (Hermes's
  * usage cache and credential pool); a model that reasons gets a thinking level, kept per model in the bot's own config.
  */
-export function ModelPicker({ profile, provider, model, onChanged }: { profile: string; provider: string; model: string; onChanged?: () => void }) {
+type PickerProps = { profile: string; provider: string; model: string; onChanged?: () => void };
+export function ModelPicker(props: PickerProps) {
+  // A cost confirmation or provider grant belongs to one profile only.
+  return <ProfilePicker key={props.profile} {...props} />;
+}
+
+function ProfilePicker({ profile, provider, model, onChanged }: PickerProps) {
   const id = useId();
   const [options, setOptions] = useState<ModelsResult | null>(null);
   const [favorites, setFavorites] = useState<FavoriteModel[]>([]);
@@ -38,7 +45,7 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
-  const [note, setNote] = useState<{ tone: "ok" | "error" | "confirm"; text: string; pending?: { provider: string; model: string } } | null>(null);
+  const [note, setNote] = useState<{ tone: "ok" | "error" | "confirm" | "access"; text: string; pending?: FavoriteModel; confirmId?: string } | null>(null);
   // The provider whose models are listed (the current one until another is picked), and each provider's whole list.
   const [pick, setPick] = useState("");
   const [lists, setLists] = useState<Record<string, AllModels>>({});
@@ -57,20 +64,34 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
       .catch((e: unknown) => setLoadError(friendlyError(e, "Couldn't list models.")));
   }, []);
 
-  async function choose(next: { provider: string; model: string }, confirm = false) {
+  async function choose(next: FavoriteModel, accepted?: "access" | "confirm", confirmId?: string) {
+    if (saving) return;
+    // Even before an expensive-model prompt, older bridges can copy the provider credentials.
+    if (!accepted && profile !== "chief" && options?.confirmProviderGrants !== true) {
+      setNote({ tone: "access", text: accessNotice(profile, next), pending: next });
+      return;
+    }
     setSaving(true);
     setNote(null);
     try {
-      const res = await fleetApi.setModel(profile, next.provider, next.model, confirm);
+      const res = await fleetApi.setModel(profile, next.provider, next.model, accepted === "confirm", confirmId);
       if (res.confirm) {
-        setNote({ tone: "confirm", text: res.confirm, pending: next });
+        if (profile !== "chief" && options?.confirmProviderGrants === true && !res.confirmId?.trim()) {
+          throw new Error("Hermes didn’t identify this change. Select the model again.");
+        }
+        setNote({ tone: "confirm", text: res.confirm, pending: next, confirmId: res.confirmId });
         return;
       }
       if (!res.ok) {
         setNote({ tone: "error", text: res.error || "That model couldn't be set." });
         return;
       }
+      if (("provider" in res && res.provider !== next.provider) || ("model" in res && res.model !== next.model)) {
+        throw new Error("Hermes returned a different model. Reopen this profile to check what was saved.");
+      }
       setCurrent(next);
+      setPick(next.provider);
+      setQuery("");
       setOpen(false);
       // As Hermes does on a plan with usage windows: a note, never a question.
       const plan = options?.groups.find((g) => g.provider === next.provider)?.plan;
@@ -111,6 +132,7 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
     try {
       const res = await fleetApi.allModels(slug, refresh);
       if (!res.ok) throw new Error(res.error || "Couldn't get this provider's models.");
+      if (res.provider !== slug || !Array.isArray(res.models)) throw new Error("This model list doesn’t match the selected provider. Try Refresh.");
       setLists((before) => ({ ...before, [slug]: res }));
     } catch (e) {
       setListError({ provider: slug, text: friendlyError(e, "Couldn't get this provider's models.") });
@@ -125,14 +147,13 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
 
   const q = query.trim().toLowerCase();
   const nameOf = (p: string, m: string) => lists[p]?.names?.[m] || "";
-  const matches = (p: string, m: string) => !q || m.toLowerCase().includes(q) || nameOf(p, m).toLowerCase().includes(q);
   const starred = favorites
     .map((f) => ({ fav: f, group: groups.find((g) => g.provider === f.provider) }))
-    .filter((x): x is { fav: FavoriteModel; group: ModelGroup } => !!x.group && matches(x.fav.provider, x.fav.model));
+    .filter((x): x is { fav: FavoriteModel; group: ModelGroup } => !!x.group);
   const isStarred = (p: string, m: string) => favorites.some((f) => f.provider === p && f.model === m);
   // Hermes's picks (a plan's own picks first, as Hermes lists them), then the rest of the provider's whole list.
-  const suggested = shown ? featuredFirst(shown.plan, shown.models).filter((m) => matches(shownProvider, m)) : [];
-  const rest = shown && list ? list.models.filter((m) => !shown.models.includes(m) && matches(shownProvider, m)) : [];
+  const suggested = shown && !q ? featuredFirst(shown.plan, shown.models) : [];
+  const rest = shown && list && !q ? list.models.filter((m) => !shown.models.includes(m)) : [];
   const capsOf = (m: string) => shown?.caps?.[m] ?? list?.caps?.[m];
 
   return (
@@ -148,6 +169,7 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
         disabled={!options || saving}
         onClick={() => {
           if (!open) showList(shownProvider);
+          if (note?.pending) setNote(null);
           setOpen(!open);
         }}
         className={field({ extra: "press flex w-full items-center gap-2 text-left disabled:opacity-60" })}
@@ -167,7 +189,7 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
       ) : null}
 
       {open ? (
-        <div id={`${id}-list`} className="overflow-hidden rounded-card border border-line bg-card">
+        <fieldset disabled={saving} id={`${id}-list`} className="min-w-0 overflow-hidden rounded-card border border-line bg-card">
           <div className="flex items-center gap-2 border-b border-line p-2">
             <label htmlFor={`${id}-provider`} className="shrink-0 pl-1 text-callout text-fg-2">
               Provider
@@ -176,6 +198,7 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
               id={`${id}-provider`}
               value={shownProvider}
               onChange={(e) => {
+                setNote(null);
                 setPick(e.target.value);
                 showList(e.target.value);
               }}
@@ -198,18 +221,32 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
               <RefreshCwIcon className={`size-4 ${listing === shownProvider ? "animate-spin motion-reduce:animate-none" : ""}`} />
             </button>
           </div>
-          <label className="relative block border-b border-line p-2">
+          <div className="relative block border-b border-line p-2">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-4.5 size-4 -translate-y-1/2 text-fg-3" />
             <input
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={shown ? `Find a model in ${shown.name}` : "Find a model"}
+              onChange={(e) => { setQuery(e.target.value); setNote(null); }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) { e.stopPropagation(); setQuery(""); setNote(null); }
+              }}
+              placeholder="Find a model or provider"
               aria-label="Find a model"
-              className={field({ extra: "w-full pl-9" })}
+              className={field({ extra: "min-h-11 w-full pr-11 pl-9" })}
             />
-          </label>
-          <div className="max-h-96 overflow-y-auto">
-            {starred.length ? (
+            {query ? (
+              <button type="button" aria-label="Clear model search" className="press absolute top-1/2 right-2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-fg-2 hover:text-fg"
+                onClick={(event) => { setQuery(""); setNote(null); event.currentTarget.parentElement?.querySelector("input")?.focus(); }}>
+                <XIcon size={16} />
+              </button>
+            ) : null}
+          </div>
+          <div key={q} className="max-h-96 overflow-y-auto overscroll-contain">
+            {q ? (
+              <SearchMatches
+                groups={groups} lists={lists} query={q} favorites={favorites} current={current}
+                onPick={(next) => void choose(next)} onStar={(next, on) => void star(next, on)}
+              />
+            ) : starred.length ? (
               <Section title="Favourites">
                 {starred.map(({ fav, group: g }) => (
                   <ModelRow
@@ -266,45 +303,52 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
               </Section>
             ) : null}
             {listing === shownProvider && !list ? <p className="px-3 py-3 text-callout text-fg-3">Getting every model {shown?.name} offers…</p> : null}
-            {q && !starred.length && !suggested.length && !rest.length && listing !== shownProvider ? (
-              <p className="px-3 py-4 text-callout text-fg-3">
-                No {shown?.name} model matches “{query}”.{list ? " Try Refresh for models added since." : ""}
-              </p>
-            ) : null}
           </div>
           {listError?.provider === shownProvider ? (
             <div className="border-t border-line px-3 py-2">
               <Line tone="error">{listError.text}</Line>
             </div>
-          ) : list ? (
+          ) : list && !q ? (
             <p className="border-t border-line px-3 py-2 text-caption text-fg-3">
               {`${list.models.length} ${list.models.length === 1 ? "model" : "models"} · updated ${ago(list.fetchedAt)}`}
               {list.hidden ? ` · ${list.hidden} more can't use tools, which ${profile === "chief" ? "your chief" : "a bot"} needs, so they aren't listed` : ""}
             </p>
           ) : null}
-        </div>
+        </fieldset>
       ) : null}
 
       {loadError ? <Line tone="error">{loadError}</Line> : null}
       {options && !groups.length ? <Line tone="error">No provider is connected. Add one in Settings, then Models &amp; keys.</Line> : null}
-      {note?.tone === "confirm" && note.pending ? (
-        <div className="space-y-2 rounded-card border border-warn/30 bg-warn/6 px-3 py-2">
-          <Line tone="warn">{note.text}</Line>
-          <div className="flex gap-2">
-            <button type="button" disabled={saving} onClick={() => void choose(note.pending!, true)} className={btn("primary", "md")}>
-              Use it anyway
-            </button>
-            <button type="button" onClick={() => setNote(null)} className="press min-h-10 rounded-full border border-line-2 px-4 text-callout text-fg-2 hover:text-fg">
-              Cancel
-            </button>
-          </div>
-        </div>
+      {(note?.tone === "confirm" || note?.tone === "access") && note.pending ? (
+        <ConfirmModel key={note.tone} text={note.text} label={note.tone === "access" ? "Share and select" : profile === "chief" ? "Use it anyway" : "Confirm change"}
+          onConfirm={() => void choose(note.pending!, note.tone === "access" ? "access" : "confirm", note.confirmId)}
+          onCancel={() => setNote(null)} />
       ) : note ? (
         <Line tone={note.tone === "ok" ? "ok" : "error"}>{note.text}</Line>
       ) : null}
 
       {current.model && (caps ? caps.reasoning : true) ? <ThinkingLevel profile={profile} model={current.model} canDisable={!!caps?.canDisable} /> : null}
-      {groups.length ? <HelpersModel profile={profile} groups={groups} /> : null}
+      {groups.length ? <HelpersModel profile={profile} groups={groups} bridgeConfirms={options?.confirmProviderGrants === true} /> : null}
+    </div>
+  );
+}
+
+function accessNotice(profile: string, { provider, model }: FavoriteModel) {
+  return `Use ${model} via ${provider} for ${profile}? This can copy the provider’s API key and connection settings to this bot, even if you later decline a cost warning.`;
+}
+
+function ConfirmModel({ text, label, onConfirm, onCancel }: { text: string; label: string; onConfirm: () => void; onCancel: () => void }) {
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    panel.current?.focus();
+  }, [text]);
+  return (
+    <div ref={panel} tabIndex={-1} className="space-y-2 rounded-card border border-warn/30 bg-warn/6 px-3 py-2 [overflow-wrap:anywhere]">
+      <Line tone="warn">{text}</Line>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={onConfirm} className={btn("primary", "md")}>{label}</button>
+        <button type="button" onClick={onCancel} className="press min-h-11 rounded-full border border-line-2 px-4 text-callout text-fg-2 hover:text-fg">Cancel</button>
+      </div>
     </div>
   );
 }
@@ -313,6 +357,60 @@ export function ModelPicker({ profile, provider, model, onChanged }: { profile: 
 const when = (iso: string) => whenLabel(iso).replace(/^(Today|Tomorrow|Yesterday)\b/, (w) => w.toLowerCase());
 
 const same = (a: FavoriteModel, b: FavoriteModel) => a.provider === b.provider && a.model === b.model;
+
+/** Combine suggestions, favourites and already loaded catalogues without contacting providers as the user types.
+ * A model offered through two providers is two choices with potentially different billing and limits. */
+function SearchMatches({ groups, lists, query, favorites, current, onPick, onStar }: {
+  groups: ModelGroup[];
+  lists: Record<string, AllModels>;
+  query: string;
+  favorites: FavoriteModel[];
+  current: FavoriteModel;
+  onPick: (model: FavoriteModel) => void;
+  onStar: (model: FavoriteModel, on: boolean) => void;
+}) {
+  const [limit, setLimit] = useState(24);
+  const results = useMemo(() => groups.flatMap((group) => {
+    const provider = group.provider;
+    const list = lists[provider];
+    const stars = new Set(favorites.filter((f) => f.provider === provider).map((f) => f.model));
+    const catalog = new Set([...stars, ...group.models, ...(list?.models || [])]);
+    return [...catalog].flatMap((model) => {
+      const label = list?.names?.[model] || "";
+      const caps = group.caps?.[model] ?? list?.caps?.[model];
+      const terms = [provider, group.name, label, caps?.reasoning && "reasoning", caps?.fast && "fast"].filter(Boolean).join(" ");
+      if (!matches({ label: model, group: terms }, query)) return [];
+      const exact = model.toLowerCase() === query || label.toLowerCase() === query;
+      const rank = exact ? 0 : stars.has(model) ? 1 : model.toLowerCase().startsWith(query) ? 2 : 3;
+      return [{ group, model, label, caps, starred: stars.has(model), rank }];
+    });
+  }).sort((a, b) => a.rank - b.rank), [groups, lists, favorites, query]);
+  const providers = new Set(results.map((row) => row.group.provider)).size;
+  return (
+    <>
+      <div className="border-b border-line bg-fill-1 px-3 py-2">
+        <p role="status" className="text-callout font-medium text-fg">
+          {results.length ? `${results.length} ${results.length === 1 ? "match" : "matches"} across ${providers} ${providers === 1 ? "provider" : "providers"}` : "No match in the loaded lists"}
+        </p>
+        <p className="text-caption text-fg-2">Search covers suggestions, favourites and loaded lists. Select a provider above to load its full list.</p>
+      </div>
+      {results.slice(0, limit).map(({ group, model, label, caps, starred }) => {
+        const selection = { provider: group.provider, model };
+        return <ModelRow
+          key={JSON.stringify([group.provider, model])}
+          model={model} providerName={group.name} label={label} caps={caps} limit={group.limit} plan={group.plan}
+          selected={same(selection, current)} starred={starred} searchResult
+          onPick={() => onPick(selection)} onStar={(on) => onStar(selection, on)}
+        />;
+      })}
+      {limit < results.length ? (
+        <button type="button" className="press min-h-11 w-full border-t border-line px-3 text-callout font-medium text-accent-text hover:bg-fill-1" onClick={() => setLimit(limit + 24)}>
+          Show more · {results.length - limit} remaining
+        </button>
+      ) : null}
+    </>
+  );
+}
 
 /** "just now", "12 min ago", "3 h ago": how old a provider's model list is (epoch seconds). */
 function ago(at: number | null): string {
@@ -345,6 +443,7 @@ function ModelRow({
   starred,
   onPick,
   onStar,
+  searchResult = false,
 }: {
   model: string;
   /** The provider's own name for it ("Amazon Ergo"), when it gives one. */
@@ -357,21 +456,25 @@ function ModelRow({
   starred: boolean;
   onPick: () => void;
   onStar: (on: boolean) => void;
+  searchResult?: boolean;
 }) {
   // An account-wide limit is said once, on the provider's heading.
-  const limited = limit?.scope === "models" ? limit.models[model] : "";
+  const limited = limit?.scope === "models" ? limit.models[model] : searchResult && limit?.scope === "account" ? limit.until : "";
   // On a plan with usage windows: "Free" or "Large", and dimmed while a full allowance stops it (the line above says why).
   const size = plan ? sizeWord(plan, model) : "";
+  const billed = plan && isSubscribed(plan, model) ? "Subscription" :
+    plan?.creditsPay && spentFor(plan, model) ? "Uses credits" : "";
+  const basis = searchResult && size.endsWith("×") && plan ? rateBasis(plan) : "";
   const stopped = !!plan && blocks(plan, model);
   const spent = stopped && plan ? spentFor(plan, model) : null;
   return (
     <div className={`flex items-center gap-1 pr-1.5 ${stopped ? "opacity-60" : ""}`}>
       <button type="button" onClick={onPick} aria-current={selected ? "true" : undefined} className="press flex min-h-11 min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 text-left hover:bg-fill-1">
         <span className="min-w-0 flex-1">
-          <span className={`block truncate text-callout ${selected ? "font-medium text-fg" : "text-fg-2"}`}>{model}</span>
-          {label || providerName || limited || spent ? (
-            <span className="block truncate text-caption text-fg-3">
-              {[label, providerName, limited ? `rate limited until ${when(limited)}` : "", spent ? `stopped until the limit resets${spent.resetsAt ? ` (${resetsIn(spent.resetsAt)})` : ""}` : ""]
+          <span className={`block ${searchResult ? "[overflow-wrap:anywhere]" : "truncate"} text-callout ${selected ? "font-medium text-fg" : "text-fg-2"}`}>{model}</span>
+          {label || providerName || limited || spent || billed || basis ? (
+            <span className={searchResult ? "block text-caption text-fg-2 [overflow-wrap:anywhere]" : "block truncate text-caption text-fg-3"}>
+              {[providerName, label, billed, basis, limited ? `rate limited until ${when(limited)}` : "", spent ? `stopped until the limit resets${spent.resetsAt ? ` (${resetsIn(spent.resetsAt)})` : ""}` : ""]
                 .filter(Boolean)
                 .join(" · ")}
             </span>
@@ -390,7 +493,7 @@ function ModelRow({
       <button
         type="button"
         aria-pressed={starred}
-        aria-label={starred ? `Unstar ${model}` : `Star ${model}`}
+        aria-label={`${starred ? "Unstar" : "Star"} ${model}${searchResult ? " on " + providerName : ""}`}
         title={starred ? "Remove from favourites" : "Add to favourites"}
         onClick={() => onStar(!starred)}
         className={`press grid size-9 shrink-0 place-items-center rounded-full hover:bg-fill-2 ${starred ? "text-warn" : "text-fg-3 hover:text-fg-2"}`}
@@ -408,7 +511,9 @@ function ModelRow({
 export function PlanChip({ plan, model, quiet }: { plan: NousPlan; model?: string; quiet?: boolean }) {
   const warn = "shrink-0 rounded-chip bg-warn/15 px-1.5 py-px text-micro text-warn";
   if (plan.paused) return <span className={warn}>plan paused</span>;
+  if (model && isFree(plan, model)) return null;
   const spent = model ? spentFor(plan, model) : null;
+  if (spent && plan.creditsPay) return <span className={warn}>uses credits</span>;
   if (spent && model && blocks(plan, model)) {
     return <span className={warn}>limit reached{spent.resetsAt ? ` · resets ${resetsIn(spent.resetsAt)}` : ""}</span>;
   }
@@ -420,6 +525,7 @@ export function PlanChip({ plan, model, quiet }: { plan: NousPlan; model?: strin
 /** Every allowance of a Nous plan as a bar (used, like the Portal's "N% used"), what a full one means, and a pause. */
 export function PlanGauges({ plan }: { plan: NousPlan }) {
   const line = limitLine(plan);
+  const basis = rateBasis(plan);
   return (
     <div className="space-y-1.5 px-3 pt-1 pb-2">
       {plan.gauges.map((g) => (
@@ -442,6 +548,7 @@ export function PlanGauges({ plan }: { plan: NousPlan }) {
       ))}
       {plan.paused ? <p className="text-caption text-warn">Plan paused: {plan.paused}</p> : null}
       {line ? <p className="text-caption text-warn">{line}</p> : null}
+      {basis ? <p className="text-caption text-fg-2 [overflow-wrap:anywhere]">{basis}</p> : null}
     </div>
   );
 }
@@ -518,7 +625,8 @@ function ThinkingLevel({ profile, model, canDisable }: { profile: string; model:
  * The model the bot's background helpers run on (the tasks it hands off: Hermes's `delegation.provider` and
  * `delegation.model`). By default they use the bot's own model; a cheaper or faster one keeps big jobs affordable.
  */
-function HelpersModel({ profile, groups }: { profile: string; groups: ModelGroup[] }) {
+function HelpersModel({ profile, groups, bridgeConfirms }: { profile: string; groups: ModelGroup[]; bridgeConfirms: boolean }) {
+  const [pending, setPending] = useState<{ value: string; text: string; confirm: boolean; confirmId?: string } | null>(null);
   const id = useId();
   const [state, setState] = useState<HelpersModelState | null>(null);
   const [error, setError] = useState("");
@@ -540,13 +648,22 @@ function HelpersModel({ profile, groups }: { profile: string; groups: ModelGroup
   // A pin to a model that's no longer offered stays listed, so the select says what it is.
   const offered = groups.some((g) => g.provider === state.provider && g.models.includes(state.model));
 
-  async function save(next: string) {
+  async function save(next: string, confirm = false, confirmId?: string) {
     const [provider = "", model = ""] = next ? next.split("\u0000") : [];
+    setPending(null);
     setSaving(true);
     setError("");
     try {
-      const res = await fleetApi.setHelpers(profile, provider, model);
+      const res = await fleetApi.setHelpers(profile, provider, model, confirm, confirmId);
+      if (res.confirm) {
+        if (profile !== "chief" && bridgeConfirms && !res.confirmId?.trim()) {
+          throw new Error("Hermes didn’t identify this change. Select the helper model again.");
+        }
+        setPending({ value: next, text: res.confirm, confirm: true, confirmId: res.confirmId });
+        return;
+      }
       if (!res.ok) throw new Error(res.error || "That didn't save.");
+      if (res.provider !== provider || res.model !== model) throw new Error("Reopen this profile to check which model its helpers use.");
       setState(res);
     } catch (e) {
       setError(friendlyError(e, "That didn't save."));
@@ -560,7 +677,16 @@ function HelpersModel({ profile, groups }: { profile: string; groups: ModelGroup
       <label htmlFor={id} className="block text-callout text-fg-2">
         Helpers use
       </label>
-      <select id={id} value={value} disabled={saving} onChange={(e) => void save(e.target.value)} className={field({ extra: "w-full disabled:opacity-60" })}>
+      <select id={id} value={pending?.value ?? value} disabled={saving} onChange={(e) => {
+        const next = e.target.value;
+        setError("");
+        if (next === value) setPending(null);
+        else if (next && profile !== "chief" && !bridgeConfirms) {
+          const [provider, model] = next.split("\u0000");
+          setPending({ value: next, text: accessNotice(profile, { provider, model }), confirm: false });
+        }
+        else void save(next);
+      }} className={field({ extra: "w-full disabled:opacity-60" })}>
         <option value="">The same model</option>
         {value && !offered ? <option value={value}>{state.model} (no longer offered)</option> : null}
         {groups.map((g) => (
@@ -574,6 +700,10 @@ function HelpersModel({ profile, groups }: { profile: string; groups: ModelGroup
         ))}
       </select>
       <p className="text-caption text-fg-3">For the tasks it hands off to helpers. A faster or cheaper model keeps big jobs quick and affordable.</p>
+      {pending ? (
+        <ConfirmModel label={pending.confirm ? "Confirm helper change" : "Share with helpers"} text={pending.text}
+          onConfirm={() => void save(pending.value, pending.confirm, pending.confirmId)} onCancel={() => setPending(null)} />
+      ) : null}
       {error ? <Line tone="error">{error}</Line> : null}
     </div>
   );

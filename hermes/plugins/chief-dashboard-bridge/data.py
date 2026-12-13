@@ -153,30 +153,33 @@ def is_chief_home(path: Path | None = None) -> bool:
 
 @contextmanager
 def chief_config_scope() -> Iterator[Path]:
-    """The chief profile's home and secret scope for this thread (and threads started from it), even if it inherited
-    another HERMES_HOME. The secret scope matters once Hermes hosts more than one profile in this process: from then
-    on a credential read without one raises instead of borrowing the process's (Hermes's own MCP worker pattern)."""
+    """The chief's own settings, even when called from another profile's worker."""
+    with profile_config_scope(chief_home()) as home:
+        yield home
+
+
+@contextmanager
+def profile_config_scope(home: Path) -> Iterator[Path]:
+    """Bind the selected profile's home, credentials and (1.x) terminal policy together.
+    No provider calls on a settings read. Never continue with another profile's credentials on failure."""
+    from .hermes_api import profile_binder
+
+    bind = profile_binder()
+    if bind is not None:
+        with bind(home, hydrate_secrets=False):
+            yield home
+        return
+    from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-    home = chief_home()
     home_token = set_hermes_home_override(home)
-    secret_token = None
-    reset_secret = None
     try:
+        secret_token = set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
         try:
-            from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
-
-            secret_token = set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
-            reset_secret = reset_secret_scope
-        except Exception:
-            logger.debug("chief-dashboard-bridge: no secret scope for the chief", exc_info=True)
-        yield home
+            yield home
+        finally:
+            reset_secret_scope(secret_token)
     finally:
-        if secret_token is not None and reset_secret is not None:
-            try:
-                reset_secret(secret_token)
-            except Exception:
-                logger.debug("chief-dashboard-bridge: secret scope reset failed", exc_info=True)
         reset_hermes_home_override(home_token)
 
 
@@ -742,11 +745,12 @@ def parse_message_content(content: Any, *, decoded: bool = False) -> tuple[str, 
                 texts.append(t)
                 attachments.extend(a)
             elif isinstance(item, dict):
-                if item.get("type") in _PRIVATE_BLOCKS:
+                kind = item.get("type")
+                if (kind is not None and not isinstance(kind, str)) or kind in _PRIVATE_BLOCKS:
                     continue
                 attachments.extend(_lift_blocks(item))
-                if item.get("type") == "text" or "text" in item:
-                    t, a = _extract_media_from_text(str(item.get("text") or ""))
+                if isinstance(item.get("text"), str):
+                    t, a = _extract_media_from_text(item["text"])
                     texts.append(t)
                     attachments.extend(a)
         return "".join(texts), attachments
@@ -1107,7 +1111,7 @@ def _message_session_id(conn: sqlite3.Connection, session_key: str) -> str:
                 return ""
             # A stale or mismatched mirror must not route a read to another chat.
             owner = conn.execute("SELECT session_key FROM sessions WHERE id = ?", (sid,)).fetchone()
-            if owner and owner[0] and owner[0] != session_key:
+            if owner and owner[0] != session_key:
                 raise TranscriptUnavailable("Session ownership changed.")
             return sid
     try:
@@ -1117,12 +1121,11 @@ def _message_session_id(conn: sqlite3.Connection, session_key: str) -> str:
         ).fetchone()
         if row:
             return str(row["id"])
-        row = conn.execute("SELECT id FROM sessions WHERE id = ? LIMIT 1", (session_key,)).fetchone()
-        if row:
-            return str(row["id"])
     except Exception:
         logger.debug("session id map failed", exc_info=True)
-    return session_key
+    # A routing key is not a session ID. In particular, a new chat must not
+    # fall through to an unrelated session whose ID happens to equal its key.
+    return ""
 
 
 def _tool_names(tool_calls: Any) -> list[str]:
@@ -1360,6 +1363,80 @@ def _visible_row(row: dict) -> bool:
     return not (isinstance(meta, dict) and meta.get("model_only"))
 
 
+def _excerpt(raw: Any, limit: int) -> str:
+    """A single plain line for lists and banners. Redact before truncating."""
+    if not isinstance(raw, str) or len(raw) > 8192 or "PRIVATE KEY" in raw:
+        return ""
+    from .report import redact
+
+    text = redact(raw)
+    text = re.sub(r"(?i)\b(?:https?://|data:|file:)\S+", "[link]", text)
+    text = re.sub(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]", " ", text)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _session_goal(conn: sqlite3.Connection, sid: str) -> dict[str, Any] | None:
+    """Project the current segment's persisted goal. Calling a manager here can update its wait barriers."""
+    try:
+        row = conn.execute("SELECT value FROM state_meta WHERE key = ? AND length(CAST(value AS BLOB)) <= 65536", ("goal:" + sid,)).fetchone()
+        if not row or not isinstance(row[0], str):
+            return None
+        state = json.loads(row[0])
+        if not isinstance(state, dict) or state.get("status") not in ("active", "paused", "done"):
+            return None
+        title = _excerpt(state.get("goal"), 180)
+        if not title:
+            return None
+        status = "completed" if state["status"] == "done" else state["status"]
+        goal = {"status": status, "title": title}
+        if status == "paused":
+            reason = state.get("paused_reason")
+            if reason == "user-paused":
+                goal["reason"] = "Paused by you."
+            elif state.get("last_verdict") in ("blocked", "needs_user"):
+                goal["status"] = "blocked"
+                goal["reason"] = "Your input is needed." if state["last_verdict"] == "needs_user" else "Progress is blocked."
+            elif isinstance(reason, str) and "budget" in reason.lower():
+                goal["reason"] = "The turn limit was reached."
+        # Never project arbitrary judge text, shell gates, contracts, process IDs or hidden continuation prompts.
+        for key, field in (("turns_used", "turns"), ("max_turns", "maxTurns")):
+            value = state.get(key)
+            if type(value) is int and 0 <= value <= 2**31 - 1:
+                goal[field] = value
+        return goal
+    except (sqlite3.Error, ValueError, RecursionError):
+        # Older stores can have no state_meta, and a damaged goal must not block the conversation.
+        return None
+
+
+def history_preview(conn: sqlite3.Connection, sid: str, columns: set[str]) -> str:
+    """Preview a visible owner message, never an assistant/tool result, attachment, system frame or refused turn."""
+    if not {"role", "content", "active", "session_id", "id"} <= columns:
+        return ""
+    fields = [field for field in ("content", "display_kind", "display_metadata", "_compressed_summary") if field in columns]
+    # A handful of recent rows via the session index. Skip oversized payloads without decoding them.
+    for row in conn.execute(
+        f"SELECT {', '.join(fields)} FROM messages WHERE session_id = ? AND role = 'user' AND active = 1 "
+        "AND length(CAST(content AS BLOB)) <= 8192 ORDER BY id DESC LIMIT 3",
+        (sid,),
+    ):
+        try:
+            item = dict(row)
+            if item.get("display_kind") not in (None, "", "text") or not _visible_row(item):
+                continue
+            content, files = parse_message_content(item["content"])
+            text = strip_agent_attachment_notes(strip_origin(content))
+            if files or not text or text.startswith((_CRON_MIRROR, _COMPACTION_PREFIX, "Gateway message origin", "<", "[", "{", "/", "!")):
+                continue
+            if preview := _excerpt(text, 120):
+                return preview
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            # One malformed historical message must not make the live chat unavailable.
+            continue
+    return ""
+
+
 def _display_page(conn, sid, columns, after, before, durable, count, indexed):
     """Read a bounded page using Hermes' stable display slots on indexed stores.
 
@@ -1370,7 +1447,9 @@ def _display_page(conn, sid, columns, after, before, durable, count, indexed):
     if indexed:
         try:
             from persistence_assembly import open_persistence_reader
-        except ImportError:
+        except ModuleNotFoundError as exc:
+            if exc.name != "persistence_assembly":
+                raise
             open_persistence_reader = None
         if open_persistence_reader:
             with open_persistence_reader(chief_home(), patience_s=1, record_init_error=False) as reader:
@@ -1444,16 +1523,23 @@ def transcript(
     scanned_durable = 0
     prior = conversation
     reset = False
+    goal = None
     try:
         conn.execute("BEGIN")
+        session_columns = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+        visible = " AND COALESCE(hidden, 0) = 0" if "hidden" in session_columns else ""
         if archive_for is not None:
-            if not archive_for or not conn.execute("SELECT 1 FROM sessions WHERE id = ? AND session_key = ?", (session_key, archive_for)).fetchone():
+            if not archive_for or not conn.execute(f"SELECT 1 FROM sessions WHERE id = ? AND session_key = ?{visible}", (session_key, archive_for)).fetchone():
                 raise TranscriptUnavailable("Archive moved.")
             sid = session_key
         else:
             sid = _message_session_id(conn, session_key)
+            if not sid or not conn.execute(f"SELECT 1 FROM sessions WHERE id = ? AND session_key = ?{visible}", (sid, session_key)).fetchone():
+                return {"sessionKey": session_key, "messages": [], "lastId": 0, "goal": None, **({"reset": True} if prior or after_id else {})}
+            if not before_id:
+                goal = _session_goal(conn, sid)
         rewinds = 0
-        if "rewind_count" in {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}:
+        if "rewind_count" in session_columns:
             record = conn.execute("SELECT rewind_count FROM sessions WHERE id = ?", (sid,)).fetchone()
             rewinds = int(record[0] or 0) if record else 0
         columns = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
@@ -1647,6 +1733,8 @@ def transcript(
         result["reset"] = True
     if before_id:
         return result
+    if archive_for is None:
+        result["goal"] = goal
     if cursor_durable:
         result["lastDurableId"] = cursor_durable
     return result
@@ -1746,13 +1834,17 @@ def pending_approval(session_key: str) -> dict[str, Any] | None:
         smart = bool(pending.get("smart_denied"))
         command = str(pending.get("command") or "")
         allow_once = bool(command.strip()) and pending.get("allow_once", True) is True and not pending.get("deny_only") and not pending.get("card_deny_only")
-        allow_session = allow_once and not smart and pending.get("allow_session", True) is True
+        # A plugin-rule command is a synthetic tool label. Even an intact-looking
+        # mail preview cannot prove the exact payload or authorize future calls.
+        pattern = str(pending.get("pattern_key") or "")
+        single_action = pattern.startswith(("plugin_rule:chief:mail-", "plugin_rule:chief:calendar-invite", "plugin_rule:chief:file-share"))
+        allow_session = allow_once and not smart and not single_action and pending.get("allow_session", True) is True
         allow_permanent = allow_session and pending.get("allow_permanent", True) is True
         return {
             "requestId": str(pending.get("request_id") or ""),
             "command": command,
             "reason": str(pending.get("description") or pending.get("reason") or ""),
-            "patternKey": str(pending.get("pattern_key") or ""),
+            "patternKey": pattern,
             "allowOnce": allow_once,
             "allowPermanent": allow_permanent,
             "allowSession": allow_session,

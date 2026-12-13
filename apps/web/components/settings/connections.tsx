@@ -115,6 +115,19 @@ export function ConnectionsPage() {
         ))}
       </Group>
       {work.length ? <WorkGroup services={work} featured={data.featured} view={data} onChange={reload} /> : null}
+      {data.mcpCatalog === "retired" || data.mcpCatalog === "unavailable" ? (
+        <div className="rounded-card border border-line bg-card px-4 py-3">
+          <p className="flex items-center gap-2 text-callout font-medium text-fg">
+            <HardDriveIcon size={16} className="shrink-0 text-fg-2" />
+            Direct connections
+          </p>
+          <p className="mt-1 text-callout text-fg-2" role="status">
+            {data.mcpCatalog === "retired"
+              ? "Hermes retired its built-in catalog. You can still manage previously configured MCP servers directly in Hermes."
+              : "Hermes couldn’t load its catalog. Refresh to check again before reconnecting an existing service."}
+          </p>
+        </div>
+      ) : null}
       <SafetyNote />
     </>
   );

@@ -80,3 +80,15 @@ export function chiefAction(approval: Pick<ExecApproval, "patternKey" | "reason"
   const title = match ? CHIEF_ACTIONS[match[1]] : undefined;
   return title ? { title, text: (approval.reason || "").trim() } : null;
 }
+
+/** A restricted choice also rules out every wider grant. Older bridges omit allowOnce. */
+export function approvalChoices(approval: ExecApproval) {
+  // A mail rule exposes a summary and a plugin command placeholder. It cannot authenticate
+  // an entire family of future calls, even when its preview includes a command.
+  const singleUse = /^plugin_rule:chief:(?:mail-|calendar-invite|file-share)/.test(approval.patternKey || "");
+  const identified = !!approval.requestId?.trim();
+  const once = identified && !!approval.command?.trim() && (approval.allowOnce === true || approval.allowOnce === undefined);
+  const session = once && approval.allowSession === true && !singleUse;
+  const always = session && approval.allowPermanent === true && !chiefAction(approval);
+  return { once, session, always, deny: identified };
+}

@@ -410,6 +410,25 @@ class OverviewTests(unittest.TestCase):
     def rows(self):
         return {r["id"]: r for r in connections.overview(refresh=True)["services"]}
 
+    def test_retired_catalog_preserves_configured_servers_and_keeps_google_and_hosted(self):
+        fake_module(self, "hermes_cli.mcp_config", _get_mcp_servers=lambda: {"notion": {"url": "private-config"}})
+        self.nous.update(signedIn=True, connectors=True)
+        with (
+            patch.object(connections.hermes_api, "catalog_status", return_value="retired"),
+            patch.object(connections, "_quick_status", return_value={"gmail": {}, "notion": {"connected": True}}),
+            patch.object(connections, "_hosted_services", return_value=[connections.Service("notion", "Notion", "work", "", quick="notion")]),
+            patch.object(connections, "_quick_disconnect") as revoke,
+        ):
+            rows = self.rows()
+            self.assertEqual(rows["notion"]["backends"], ["quick"])
+            self.assertEqual(set(rows["gmail"]["backends"]), {"quick", "local"})
+            self.assertNotIn("private-config", json.dumps(rows))
+            with self.assertRaises(connections.ConnectionsError):
+                connections.connect("notion", "mcp")
+            with self.assertRaises(connections.ConnectionsError):
+                connections.disconnect("notion")
+            revoke.assert_not_called()
+
     def test_without_nous_google_is_private_outlook_asks_for_nous_and_work_tools_connect_directly(self):
         rows = self.rows()
         self.assertEqual(rows["gmail"]["backends"], ["local"])

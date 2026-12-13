@@ -79,6 +79,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("distinguishes a retired MCP catalog from a temporary outage without reconnecting anything", async () => {
+  view.mcpCatalog = "unavailable";
+  render(<ConnectionsPage />);
+  expect(await screen.findByText(/couldn’t load its catalog/)).toBeInTheDocument();
+  view.mcpCatalog = "retired";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByText(/retired its built-in catalog/)).toBeInTheDocument();
+  expect(screen.getByText("Gmail")).toBeInTheDocument();
+  expect(calls.every((c) => c.path === "/connections" && c.method === "GET")).toBe(true);
+});
+
 it("lists email first and the featured work tools, with Nous offered for one-click sign-ins", async () => {
   render(<ConnectionsPage />);
   expect(await screen.findByText("Gmail")).toBeTruthy();

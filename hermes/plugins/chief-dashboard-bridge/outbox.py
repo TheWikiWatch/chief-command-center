@@ -51,7 +51,7 @@ def _parse(text: str) -> list[dict]:
     return rows
 
 
-def _rows() -> list[dict]:
+def _rows(*, strict: bool = False) -> list[dict]:
     """Every row, oldest first, parsing only what was appended since the last read."""
     path = _outbox_path()
     with _lock:
@@ -59,7 +59,9 @@ def _rows() -> list[dict]:
             _cache.update(path=str(path), offset=0, rows=[], times=[])
         try:
             size = path.stat().st_size
-        except OSError:
+        except OSError as exc:
+            if strict and not isinstance(exc, FileNotFoundError):
+                raise
             _cache.update(offset=0, rows=[], times=[])
             return []
         offset = int(_cache["offset"])  # type: ignore[arg-type]
@@ -72,9 +74,13 @@ def _rows() -> list[dict]:
                     f.seek(offset)
                     chunk = f.read(size - offset)
             except OSError:
+                if strict:
+                    raise
                 return list(_cache["rows"])  # type: ignore[arg-type]
             # Only whole lines: a row still being written by another process is read next time.
             end = chunk.rfind(b"\n") + 1
+            if strict and end != size - offset:
+                raise OSError("The outbox has a pending write.")
             if end:
                 new = _parse(chunk[:end].decode("utf-8", "ignore"))
                 rows: list[dict] = _cache["rows"]  # type: ignore[assignment]
@@ -85,7 +91,7 @@ def _rows() -> list[dict]:
         return list(_cache["rows"])  # type: ignore[arg-type]
 
 
-def append_outbox(chat_id: str, message: str, *, source: str = "adapter", routine: dict | None = None, failure: dict | None = None) -> str:
+def append_outbox(chat_id: str, message: str, *, source: str = "adapter", routine: dict | None = None, failure: dict | None = None, run_id: str = "") -> str:
     """One row. `routine` ({name, jobId, profile, bot}) and `failure` ({error, streak, detail}) ride along with a bot's
     routine run the bridge relays (routines.relay), so the chat shows it as that routine's card."""
     mid = uuid.uuid4().hex[:12]
@@ -103,6 +109,12 @@ def append_outbox(chat_id: str, message: str, *, source: str = "adapter", routin
         row["failure"] = failure
     path = _outbox_path()
     with _lock:
+        if run_id:
+            # The post is also its receipt. If the separate relay cursor write failed, a
+            # retry (including after a restart) acknowledges this run without posting twice.
+            if any(entry.get("runId") == run_id for entry in reversed(_rows(strict=True))):
+                return ""
+            row["runId"] = run_id
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
