@@ -33,7 +33,7 @@ import { cacheRelease, readReleases, recordInstall } from "./release-history";
 import { RELEASE_KEYS } from "./release-key";
 import { builtInFeed, builtInReportEmail, effectiveFeed, folderSource, githubSource, parseGithub } from "./release-source";
 import { backupsDir, engine, envFor, hermesCommit, hermesUpstream, logLine, preUpdateBackup, provisionKey, runPython, toolEnv } from "./runtime";
-import { applyEngineReturn, recordEngineReturn, returnFor } from "./engine-return";
+import { applyEngineReturn, readEngineReturn, recordEngineReturn, returnFor } from "./engine-return";
 import { bridgeToken, legacyTokenFiles, readUpdateKey, rotateBridgeToken } from "./secrets";
 import { assistantName, bootSteps, ctx, hiddenLaunch, log, setStep, uiOrigin, uiUrl } from "./state";
 import { CHECKED_RELEASE, Store } from "./store";
@@ -532,6 +532,12 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
             log.info("engine-return.committed", { to: release.version, from: app.getVersion(), safetyBackup: returned.safetyBackup });
           },
         };
+      },
+      // The version the engine-return record goes back to: its package is never pruned, and Go back still offers it
+      // (downloaded first) when an earlier version's download already pruned it (0.1.57 did, for 0.1.56).
+      returnVersion: () => {
+        const record = readEngineReturn(ctx.paths.appDir);
+        return record && returnFor(ctx.paths.appDir, record.from, hermesCommit()) ? record.from : "";
       },
       publicKey: RELEASE_KEYS,
       // Beside the backups when the owner moved those off a full system drive.

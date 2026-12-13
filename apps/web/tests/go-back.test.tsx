@@ -12,7 +12,7 @@ afterEach(() => {
   delete (window as unknown as { chiefDesktop?: unknown }).chiefDesktop;
 });
 
-function desktopWith(options: { version: string; published: string; file: string }[]) {
+function desktopWith(options: { version: string; published: string; file: string; download?: boolean }[]) {
   const rollback = vi.fn(async () => ({ status: "restarting", step: "Closing Chief…" }));
   const updates = {
     state: async () => ({ status: "up-to-date", checkedAt: 0 }),
@@ -36,6 +36,32 @@ it("offers the previous version when its package is kept; the app's own dialog d
   expect(await screen.findByText(/backed up first/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Go back…" }));
   await waitFor(() => expect(rollback).toHaveBeenCalledWith("1.0.0"));
+});
+
+it("says when going back downloads the earlier version first", async () => {
+  const rollback = desktopWith([{ version: "1.0.0", published: "2026-09-01T00:00:00Z", file: "x", download: true }]);
+  render(<UpdatesGroup />);
+  expect(await screen.findByText("Go back to 1.0.0 · downloads first")).toBeInTheDocument();
+  expect(screen.getByText(/downloads that version first/)).toBeInTheDocument();
+  const button = screen.getByRole("button", { name: "Go back…" });
+  expect(button.className).toMatch(/(^|\s)min-h-11(\s|$)/);
+  fireEvent.click(button);
+  await waitFor(() => expect(rollback).toHaveBeenCalledWith("1.0.0"));
+});
+
+it("a go-back's download is part of it: its failure still shows in the Go back row", async () => {
+  const shell = liveShell({ status: "up-to-date", checkedAt: 0 }, [
+    { status: "downloading", release: older, done: 0, total: 1 },
+    { status: "error", error: "The package for 1.0.0 isn't on this PC any more and has to be downloaded first. Couldn't download the update: offline." },
+  ], [{ version: "1.0.0", published: older.published, file: "x", download: true } as never]);
+  render(<UpdatesGroup />);
+  fireEvent.click(await screen.findByRole("button", { name: "Go back…" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/has to be downloaded first/);
+  // Once, in the Go back row: the Updates line says only that going back didn't finish.
+  expect(screen.getAllByText(/has to be downloaded first/)).toHaveLength(1);
+  expect(screen.getByText(/Going back to 1\.0\.0 didn't finish/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  expect(shell.prepare).not.toHaveBeenCalled();
 });
 
 it("a no in the app's dialog changes nothing and shows no error", async () => {

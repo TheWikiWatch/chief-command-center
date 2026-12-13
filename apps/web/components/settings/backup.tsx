@@ -27,17 +27,25 @@ export function UpdatesGroup() {
 
 /**
  * "Go back to X.Y.Z": the previous version, when its package is still on this PC (the app keeps the installed
- * version's package until the next update). It installs like an update: backup first, then Chief restarts. A go-back
+ * version's package until the next update), or when the app can still go back to it across a Hermes upgrade and
+ * downloads its package first (`download`, 0.1.58 on). It installs like an update: backup first, then Chief restarts. A go-back
  * that fails says why here, once (the Updates line and the floating card stay out of it), and Try again goes back again.
  */
 function GoBackRow() {
   const { api, state } = useUpdates();
   const [version, setVersion] = useState("");
+  const [download, setDownload] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const failed = useFailedGoBack(api, state);
   useEffect(() => {
-    void api?.rollbackOptions?.().then((options) => setVersion(options[0]?.version || ""), () => undefined);
+    void api?.rollbackOptions?.().then(
+      (options) => {
+        setVersion(options[0]?.version || "");
+        setDownload(!!options[0]?.download);
+      },
+      () => undefined,
+    );
   }, [api]);
   // An error only the answer carried (one the shell didn't make the state) lasts until the next state.
   const [shown, setShown] = useState(state);
@@ -50,12 +58,14 @@ function GoBackRow() {
   const why = (failed && state?.status === "error" ? state.error : "") || error;
   return (
     <Row
-      label={`Go back to ${target}`}
+      label={download && target === version ? `Go back to ${target} · downloads first` : `Go back to ${target}`}
       hint={
         why ? (
           <span role="alert" className="text-danger">
             {why}
           </span>
+        ) : download && target === version ? (
+          "If this version misbehaves, the app can go back to the previous one. It downloads that version first, then backs up your setup, and Chief restarts."
         ) : (
           "If this version misbehaves, the previous one is still on this PC. Your setup is backed up first, and Chief restarts."
         )

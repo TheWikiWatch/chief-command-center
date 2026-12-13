@@ -43,7 +43,7 @@ const setGoBack = (next: GoBack | null) => {
 const partOfGoBack = (state: UpdateState, version: string) =>
   state.status === "error"
     ? !state.release || state.release.version === version
-    : (state.status === "preparing" || state.status === "ready" || state.status === "busy" || state.status === "restarting") && state.release.version === version;
+    : (state.status === "downloading" || state.status === "preparing" || state.status === "ready" || state.status === "busy" || state.status === "restarting") && state.release.version === version;
 
 /** Called as the Go back row asks the shell to go back (`version`), and with "" when the owner said no. */
 export function startGoBack(version: string): void {

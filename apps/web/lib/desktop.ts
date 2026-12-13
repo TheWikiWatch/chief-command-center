@@ -57,8 +57,11 @@ export type DesktopUpdates = {
   installVersion?: (version: string) => Promise<UpdateState>;
   /** Fetch and verify releases not kept yet for the update history; older shells lack it. */
   history?: () => Promise<{ ok: boolean; added?: number; error?: string }>;
-  /** Earlier versions whose verified package is still on this PC, and going back to one (backup first). */
-  rollbackOptions?: () => Promise<{ version: string; published: string; file: string }[]>;
+  /**
+   * Earlier versions whose verified package is still on this PC, and going back to one (backup first). `download`
+   * (0.1.58 on): the package is gone but the app can still go back to that version; it downloads the package first.
+   */
+  rollbackOptions?: () => Promise<{ version: string; published: string; file: string; download?: boolean }[]>;
   rollback?: (version: string) => Promise<UpdateState>;
   onState: (fn: (state: UpdateState) => void) => () => void;
 };

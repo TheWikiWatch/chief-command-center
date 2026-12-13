@@ -98,6 +98,12 @@ export type UpdaterDeps = {
     /** Each step as it starts ("Unpacking the backup from before the update…"), and how far it is (0..1) when known. */
     progress?: (step: string, fraction?: number) => void,
   ) => Promise<{ ok: true; safetyBackup?: string; commit: () => Promise<void>; undo: () => Promise<{ ok: boolean; error?: string }> } | { ok: false; error: string } | null>;
+  /**
+   * The version an engine-return record (engine-return.ts `returnFor`) lets this install go back to, "" when none
+   * matches. Its package is never pruned, and Go back offers it even when the package is gone (0.1.57 pruned 0.1.56's
+   * when it downloaded the next update): it is then downloaded first.
+   */
+  returnVersion?: () => string;
   onState?: (state: UpdateState) => void;
   /** The verified release descriptions this install keeps (release-history.ts), for "Go back to X.Y.Z". */
   history?: () => Release[];
@@ -183,8 +189,17 @@ export function packageName(version: string): string {
 /** Download progress reaches the page at most this often. */
 export const PROGRESS_EVERY_MS = 250;
 
-/** An earlier version this PC can go back to: its verified description and its package, still on disk. */
-export type RollbackOption = { version: string; published: string; file: string };
+/**
+ * An earlier version this PC can go back to: its verified description and its package, still on disk. `download`: the
+ * package is gone but an engine-return record still goes back to it, so going back downloads it first (`file` is where
+ * it will be).
+ */
+export type RollbackOption = { version: string; published: string; file: string; download?: boolean };
+
+/** Which release a package download reads: the latest, one the owner chose (by tag, GitHub only), or an earlier one
+ * going back needs (by tag when the source can, otherwise from the source as it is). */
+type Fetch = "latest" | "chosen" | "earlier";
+type Fetched = { ok: true; file: string } | { ok: false; error: string };
 
 async function sha256(file: string): Promise<string> {
   const hash = createHash("sha256");
@@ -227,21 +242,36 @@ export class Updater {
     return this.set({ status: "error", error: `Version ${version} can't read your data any more (a later version changed how it's saved), so the app can't go back to it.` });
   }
 
-  /** Earlier versions whose verified package is still in `updates\`, newest first (Settings → "Go back to X.Y.Z"). */
+  /** The version an engine-return record goes back to ("" when none matches, or it can't be read). */
+  private returnVersion(): string {
+    try {
+      return this.deps.returnVersion?.() || "";
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * Earlier versions whose verified package is still in `updates\`, newest first (Settings → "Go back to X.Y.Z"); and
+   * the version an engine-return record goes back to even when its package is gone (`download`).
+   */
   async rollbackOptions(): Promise<RollbackOption[]> {
     const out: RollbackOption[] = [];
     const floor = releaseFloor(this.deps.history?.() ?? []);
+    const back = this.returnVersion();
     for (const release of this.deps.history?.() ?? []) {
       if (compareVersions(release.version, this.deps.currentVersion) >= 0) continue;
       if (belowFloor(release.version, floor)) continue;
       if (this.readsOlderData(release) || this.rollbackBlock(release)) continue;
       const file = path.join(this.deps.updatesDir, release.package.file);
+      let kept = false;
       try {
-        if ((await fs.stat(file)).size !== release.package.bytes) continue;
+        kept = (await fs.stat(file)).size === release.package.bytes;
       } catch {
-        continue;
+        kept = false;
       }
-      out.push({ version: release.version, published: release.published, file });
+      if (kept) out.push({ version: release.version, published: release.published, file });
+      else if (release.version === back) out.push({ version: release.version, published: release.published, file, download: true });
     }
     return out.sort((a, b) => compareVersions(b.version, a.version));
   }
@@ -249,7 +279,9 @@ export class Updater {
   /**
    * Go back to an earlier version: its package is checked against its signed description again, then it installs
    * like an update (backup first, Chief stopped, Windows installs it and relaunches the app). Never to one that can't
-   * read the data, and never beside a prepare: the restart that follows is for this version only.
+   * read the data, and never beside a prepare: the restart that follows is for this version only. A version an
+   * engine-return record goes back to whose package is gone (`download`) is downloaded first, from its own release,
+   * and verified against the kept signed description like any update.
    */
   rollback(version: string, force = false): Promise<UpdateState> {
     return this.exclusive(async () => {
@@ -259,11 +291,16 @@ export class Updater {
       if (blocked) return this.set({ status: "error", error: blocked });
       const option = (await this.rollbackOptions()).find((o) => o.version === version);
       if (!option || !release) return this.set({ status: "error", error: `Version ${version} isn't kept on this PC any more, so the app can't go back to it.` });
-      if ((await sha256(option.file)) !== release.package.sha256) {
+      let file = option.file;
+      if (option.download) {
+        const fetched = await this.fetchPackage(release, "earlier");
+        if (!fetched.ok) return this.set({ status: "error", error: `The package for ${version} isn't on this PC any more and has to be downloaded first. ${fetched.error}` });
+        file = fetched.file;
+      } else if ((await sha256(option.file)) !== release.package.sha256) {
         await fs.rm(option.file, { force: true });
         return this.set({ status: "error", error: `The kept package for ${version} doesn't match its description, so it was deleted.` });
       }
-      const prepared = await this.backupAndStage(release, option.file);
+      const prepared = await this.backupAndStage(release, file);
       if (prepared.status !== "ready") return prepared;
       return this.restart(force, version);
     });
@@ -416,12 +453,22 @@ export class Updater {
     if (this.state.status !== "available" && this.state.status !== "error") return this.state;
     const release = this.state.release;
     if (!release) return this.state;
+    const fetched = await this.fetchPackage(release, this.chosen === release.version ? "chosen" : "latest");
+    if (!fetched.ok) return this.set({ status: "error", release, error: fetched.error });
+    return this.set({ status: "ready", release, file: fetched.file, staged: false });
+  }
+
+  /**
+   * The release's package in `updates\`: resumed when part of it is there, checked against the signed size and SHA-256
+   * (a mismatch deletes it). Progress goes out as "downloading"; the outcome is the caller's to set.
+   */
+  private async fetchPackage(release: Release, from: Fetch): Promise<Fetched> {
     const source = this.source();
-    if (!source) return this.set({ status: "error", release, error: "Couldn't download the update: no update source is set." });
+    if (!source) return { ok: false, error: "Couldn't download the update: no update source is set." };
     const target = path.join(this.deps.updatesDir, release.package.file);
     const part = `${target}.part`;
     await fs.mkdir(this.deps.updatesDir, { recursive: true });
-    if (existsSync(target) && (await sha256(target)) === release.package.sha256) return this.set({ status: "ready", release, file: target, staged: false });
+    if (existsSync(target) && (await sha256(target)) === release.package.sha256) return { ok: true, file: target };
     let have = 0;
     try {
       have = (await fs.stat(part)).size;
@@ -434,15 +481,17 @@ export class Updater {
     }
     const need = release.package.bytes - have;
     if ((await this.deps.freeBytes(this.deps.updatesDir)) < need + 64 * 1024 * 1024) {
-      return this.set({ status: "error", release, error: `Not enough free space to download the update: it needs about ${Math.ceil(need / 1e6)} MB.` });
+      return { ok: false, error: `Not enough free space to download the update: it needs about ${Math.ceil(need / 1e6)} MB.` };
     }
     this.set({ status: "downloading", release, done: have, total: release.package.bytes });
     try {
-      // A GitHub source learns the release's files here: the latest, or the version the owner chose.
-      if (this.chosen === release.version) {
+      // A GitHub source learns the release's files here: the latest, the version the owner chose, or the earlier one
+      // going back needs (a folder source has no tags: its package is read from the folder as it is).
+      if (from === "chosen") {
         if (!source.select) throw new SourceError("installing a chosen version needs a GitHub release source.");
         await source.select(release.version);
-      } else await source.refresh();
+      } else if (from === "earlier" && source.select) await source.select(release.version);
+      else await source.refresh();
       const input = await source.open(release.package.file, have);
       await new Promise<void>((resolve, reject) => {
         const output = createWriteStream(part, { flags: "a" });
@@ -465,27 +514,30 @@ export class Updater {
       });
     } catch (e) {
       if (e instanceof UpdateError) await fs.rm(part, { force: true });
-      if (e instanceof SourceError) return this.set({ status: "error", release, error: `Couldn't download the update: ${e.message}` });
+      if (e instanceof SourceError) return { ok: false, error: `Couldn't download the update: ${e.message}` };
       const full = (e as NodeJS.ErrnoException).code === "ENOSPC";
-      return this.set({ status: "error", release, error: full ? "The disk filled up during the download. Free some space and try again; it resumes." : e instanceof UpdateError ? e.message : "The download stopped. Try again; it resumes where it stopped." });
+      return { ok: false, error: full ? "The disk filled up during the download. Free some space and try again; it resumes." : e instanceof UpdateError ? e.message : "The download stopped. Try again; it resumes where it stopped." };
     }
     if ((await fs.stat(part)).size !== release.package.bytes) {
-      return this.set({ status: "error", release, error: "The download is incomplete. Try again; it resumes where it stopped." });
+      return { ok: false, error: "The download is incomplete. Try again; it resumes where it stopped." };
     }
     if ((await sha256(part)) !== release.package.sha256) {
       await fs.rm(part, { force: true });
-      return this.set({ status: "error", release, error: "This update couldn't be verified (the download didn't match its checksum), so it was deleted." });
+      return { ok: false, error: "This update couldn't be verified (the download didn't match its checksum), so it was deleted." };
     }
     await fs.rename(part, target);
     await this.prune([release.package.file]);
-    return this.set({ status: "ready", release, file: target, staged: false });
+    return { ok: true, file: target };
   }
 
   /**
-   * Packages kept in `updates\`: the one being installed and the installed version's own (what "Go back" needs).
-   * Older packages and abandoned partial downloads go; files that aren't app packages are never touched.
+   * Packages kept in `updates\`: the one being installed, the installed version's own (what "Go back" needs) and the
+   * one an engine-return record goes back to (`returnVersion`). Older packages and abandoned partial downloads go;
+   * files that aren't app packages are never touched.
    */
   async prune(keep: string[] = []): Promise<string[]> {
+    const back = this.returnVersion();
+    if (back) keep = [...keep, packageName(back)];
     const wanted = new Set([...keep, packageName(this.deps.currentVersion)]);
     const removed: string[] = [];
     let names: string[] = [];

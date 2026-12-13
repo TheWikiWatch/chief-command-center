@@ -6,9 +6,10 @@ import path from "node:path";
 
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
+import { folderSource } from "../src/release-source";
 import { applyEngineReturn, desktopFor, readEngineReturn, recordEngineReturn, returnFor, stateDirFor, type EngineReturn } from "../src/engine-return";
 import { engineFault, engineRunner, loggedEngine, type EngineRunner } from "../src/restore";
-import { Updater, type Release, type UpdaterDeps, type UpdateState } from "../src/updater";
+import { packageName, Updater, type Release, type UpdaterDeps, type UpdateState } from "../src/updater";
 
 const root = mkdtempSync(path.join(tmpdir(), "chief-engine-return-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -319,6 +320,111 @@ describe("going back to a version on a different Hermes", () => {
   });
 });
 
+describe("going back when the package it needs is gone (0.1.57 pruned it)", () => {
+  const pkg = Buffer.alloc(2048, 5);
+  const older = {
+    format: "chief-release", format_version: 1, version: "0.1.56", published: "2026-12-12T00:00:00Z", notes: "",
+    package: { file: packageName("0.1.56"), bytes: pkg.length, sha256: createHash("sha256").update(pkg).digest("hex") },
+    hermes: { base_version: "0.23.1", commit: "old" }, data: { schema: 1, min_reader: "0.1.56" },
+  } as unknown as Release;
+  const previous = { ...older, version: "0.1.57", package: { ...older.package, file: packageName("0.1.57") }, hermes: { base_version: "1.0.3", commit: "new" } } as Release;
+
+  /** As main.ts wires it: the record's version, while `returnFor` matches it on this Hermes build. */
+  const returnVersion = (hermes: string) => () => {
+    const r = readEngineReturn(appDir);
+    return r && returnFor(appDir, r.from, hermes) ? r.from : "";
+  };
+
+  function make(over: Partial<UpdaterDeps> = {}, feedBody: Buffer | null = pkg) {
+    const updates = path.join(dir, "updates");
+    const feed = path.join(dir, "feed");
+    mkdirSync(updates, { recursive: true });
+    mkdirSync(feed, { recursive: true });
+    if (feedBody) writeFileSync(path.join(feed, older.package.file), feedBody);
+    const log: string[] = [];
+    const states: UpdateState[] = [];
+    const deps: UpdaterDeps = {
+      source: () => folderSource(feed), currentVersion: "0.1.58", publicKey: "", updatesDir: updates, skipped: () => [], freeBytes: async () => 10e9,
+      activeWork: async () => ({ busy: false, reasons: [] }), history: () => [previous, older],
+      returnVersion: returnVersion("new"),
+      backup: async () => (log.push("backup"), { ok: true }),
+      stopChief: async () => void log.push("stop"),
+      startChief: async () => void log.push("start"),
+      handOff: async (file) => (log.push(`hand off ${path.basename(file)}`), { ok: true, via: "helper" }),
+      returnData: async (release) => (log.push(`return ${release.version}`), { ok: true, commit: async () => void log.push("commit"), undo: async () => ({ ok: true }) }),
+      onState: (s) => states.push(s),
+      ...over,
+    };
+    return { updater: new Updater(deps), deps, log, states, updates };
+  }
+
+  it("a download never prunes the package the record goes back to", async () => {
+    recordEngineReturn(appDir, transition());
+    const { updates } = make();
+    for (const v of ["0.1.55", "0.1.56", "0.1.57", "0.1.58"]) writeFileSync(path.join(updates, packageName(v)), "x");
+    writeFileSync(path.join(updates, `${packageName("0.1.56")}.part`), "x"); // going back's own download, resuming
+    // 0.1.57's prune, downloading 0.1.58, had removed 0.1.56; with the record it stays.
+    const on57 = new Updater({ ...make().deps, currentVersion: "0.1.57" });
+    expect(await on57.prune([packageName("0.1.58")])).toEqual([packageName("0.1.55")]);
+    expect(readdirSync(updates).sort()).toEqual([packageName("0.1.56"), `${packageName("0.1.56")}.part`, packageName("0.1.57"), packageName("0.1.58")].sort());
+    // Without a record that matches (another Hermes made it), it goes as before.
+    const other = new Updater({ ...make().deps, currentVersion: "0.1.57", returnVersion: returnVersion("newer") });
+    expect((await other.prune([packageName("0.1.58")])).sort()).toEqual([packageName("0.1.56"), `${packageName("0.1.56")}.part`].sort());
+  });
+
+  it("Go back offers the recorded version with a download when its package is gone, and only then", async () => {
+    const { updater, updates } = make();
+    // No record: nothing to go back to without the package.
+    expect(await updater.rollbackOptions()).toEqual([]);
+    recordEngineReturn(appDir, transition());
+    expect(await updater.rollbackOptions()).toEqual([{ version: "0.1.56", published: older.published, file: path.join(updates, older.package.file), download: true }]);
+    // Kept after all: offered as kept.
+    writeFileSync(path.join(updates, older.package.file), pkg);
+    expect((await updater.rollbackOptions())[0]).not.toHaveProperty("download");
+    rmSync(path.join(updates, older.package.file));
+    // A record another Hermes build made, or whose backup is gone, doesn't count.
+    expect(await make({ returnVersion: returnVersion("newer") }).updater.rollbackOptions()).toEqual([]);
+    rmSync(archive);
+    expect(await updater.rollbackOptions()).toEqual([]);
+  });
+
+  it("the floor and the compatibility checks still apply to a version that would be downloaded", async () => {
+    recordEngineReturn(appDir, transition());
+    expect(await make({ rollbackBlock: () => "Blocked." }).updater.rollbackOptions()).toEqual([]);
+    expect(await make({ dataSchema: () => 2 }).updater.rollbackOptions()).toEqual([]);
+    expect(await make({ history: () => [{ ...previous, floor: "0.1.57" } as Release, older] }).updater.rollbackOptions()).toEqual([]);
+  });
+
+  it("going back downloads it, verifies it and goes through the engine return", async () => {
+    recordEngineReturn(appDir, transition());
+    const { updater, log, states, updates } = make();
+    expect(await updater.rollback("0.1.56")).toMatchObject({ status: "restarting", release: { version: "0.1.56" } });
+    expect(readFileSync(path.join(updates, older.package.file)).equals(pkg)).toBe(true);
+    expect(states.some((s) => s.status === "downloading" && s.release.version === "0.1.56")).toBe(true);
+    expect(log).toEqual(["backup", "stop", "return 0.1.56", `hand off ${older.package.file}`, "commit"]);
+  });
+
+  it("a download that doesn't match the signed checksum is deleted, and nothing else happens", async () => {
+    recordEngineReturn(appDir, transition());
+    const { updater, log, updates } = make({}, Buffer.alloc(pkg.length, 9));
+    expect(await updater.rollback("0.1.56")).toMatchObject({ status: "error", error: expect.stringMatching(/has to be downloaded first\. .*didn't match its checksum/) });
+    expect(readdirSync(updates)).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it("with no update source, or offline, it says the package must be downloaded first", async () => {
+    recordEngineReturn(appDir, transition());
+    const none = make({ source: () => null });
+    expect(await none.updater.rollback("0.1.56")).toMatchObject({
+      status: "error",
+      error: "The package for 0.1.56 isn't on this PC any more and has to be downloaded first. Couldn't download the update: no update source is set.",
+    });
+    const offline = make({ source: () => folderSource(path.join(dir, "unreachable")) }, null);
+    expect(await offline.updater.rollback("0.1.56")).toMatchObject({ status: "error", error: expect.stringMatching(/^The package for 0\.1\.56 isn't on this PC any more and has to be downloaded first\./) });
+    expect([...none.log, ...offline.log]).toEqual([]);
+  });
+});
+
 describe("an engine failure in the app's log", () => {
   it("names the command, the plain message and where an unexpected failure happened", async () => {
     const logged: [string, Record<string, unknown>][] = [];
@@ -368,6 +474,10 @@ describe("the app's wiring of going back (main.ts)", () => {
   it("passes the update card's progress to each step", () => {
     expect(wiring).toMatch(/returnData: async \(release, progress\)/);
     expect(wiring).toMatch(/applyEngineReturn\(paired, \{[\s\S]*?\bprogress,?\s*\}\)/);
+  });
+
+  it("keeps the package the record goes back to, and offers it, while returnFor matches", () => {
+    expect(main).toMatch(/returnVersion: \(\) => \{[\s\S]*?readEngineReturn\(ctx\.paths\.appDir\)[\s\S]*?returnFor\(ctx\.paths\.appDir, record\.from, hermesCommit\(\)\) \? record\.from : ""/);
   });
 
   it("logs where the safety backup is once the older version has the package", () => {
