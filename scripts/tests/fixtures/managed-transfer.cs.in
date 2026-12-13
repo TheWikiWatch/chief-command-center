@@ -1,0 +1,309 @@
+// Compiled only by the Node regression test. The independent holder and the
+// request boundary are in-memory doubles. All data is local and synthetic.
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using Gate = ChiefUpdater.PairedRegistration;
+using Phase = ChiefUpdater.PairedRegistration.Phase;
+using Head = ChiefUpdater.AuthorityStore.Head;
+using Transfer = ChiefUpdater.ManagedTransfer;
+using State = ChiefUpdater.PairedRegistration.Observation;
+
+namespace ChiefUpdater;
+
+internal static partial class ManagedTransfer
+{
+    static partial void OpenAuthorized(ref IInvocation? operation) => operation = Fixture.Command;
+}
+
+internal sealed class Fixture : Transfer.IHost, Transfer.IInvocation, AuthorityStore.IWitness
+{
+    static string layout = "";
+    static int checks, next;
+    static string step = "start";
+    internal static Fixture? Command;
+    internal static Fixture Active => Command ?? throw new InvalidOperationException();
+    readonly string[] members = { "original.bin", "candidate.bin", "later.bin" };
+    readonly TaskCompletionSource<int> loss = new(), uncertain = new(), settlement = new();
+    readonly long expiry = DateTime.UtcNow.AddMinutes(10).Ticks;
+    readonly bool back;
+    readonly string auth;
+    Head head;
+    string fault = "", stamp = "", disposition = "", receipt = "";
+    int requests, reports;
+    bool recordedBeforeRequest, heldUntilSettlement;
+
+    public Transfer.Scope Window { get; }
+    public Transfer.Prior? Original { get; }
+    public Transfer.Operation Request { get; private set; }
+    public Transfer.IHost Host => this;
+    public AuthorityStore.IWitness Witness => this;
+    public Task Lost => loss.Task;
+    public Task ClosedUncertain => uncertain.Task;
+    public void Dispose() { }
+    static string H(params string[] values) => Transfer.Fingerprint(values);
+    static void Check(bool ok) {
+        if (!ok) throw new InvalidOperationException();
+        checks++;
+    }
+    static void Refused(Action operation) {
+        try { operation(); }
+        catch (InvalidOperationException) { checks++; return; }
+        throw new InvalidOperationException();
+    }
+
+    Fixture(Fixture? prior = null) {
+        var dir = Path.Combine(Environment.CurrentDirectory, layout + ++next);
+        Directory.CreateDirectory(dir);
+        back = prior != null;
+        head = new Head(back ? 1 : 0, "clear", "", "", "", "");
+        var root = prior?.Window.Root ?? Path.Combine(dir, "inventory");
+        if (prior == null) {
+            Directory.CreateDirectory(root);
+            foreach (var name in members) File.WriteAllText(Path.Combine(root, name), H(name));
+        } else {
+            Original = new Transfer.Prior(prior.Window, prior);
+        }
+        var tx = prior?.Window.Transaction ?? H(layout, Path.GetFileName(dir)).Substring(0, 32);
+        var inventory = Observe103.Capture(root, layout, tx, members);
+        var envelopes = Path.Combine(dir, "receipts");
+        var store = Path.Combine(dir, "authority");
+        // The actual store creates its private records at birth. Nothing
+        // existing needs different rights, an installer, or an elevation.
+        AuthorityStore.CreateRoot(envelopes);
+        AuthorityStore.CreateRoot(store);
+        var m = Measure(H("measure"));
+        var s = Observation(Phase.Inspect, H("initial"), tx);
+        var original = H("chief.cold.v1", s.Cold, s.Backup, m.EarlierRecovery, m.Roster, m.Schedule,
+            m.ProfileAndMedia, m.Account, m.Identity, m.Signer);
+        var later = back ? H("chief.retained.v1", s.Retained, m.LaterRecovery) : "";
+        Window = new Transfer.Scope(root, envelopes, store, layout, tx, inventory, members, back, original, later);
+        auth = prior == null ? "" : Transfer.ReturnBinding(Window, s, prior.stamp);
+    }
+
+    public Head Latest() => head;
+    public void CompareExchange(Head expected, Head replacement) {
+        if (!head.Same(expected) || !head.Accepts(replacement)) throw new InvalidOperationException();
+        if (fault == "before-issue" && replacement.Phase == "reserved") throw new IOException();
+        head = replacement;
+        if (fault == "lost-claim" && head.Phase == "claiming") throw new IOException();
+    }
+    public Reservation.Measurement Measure(string nonce) => new Reservation.Measurement {
+        Generation = back ? 2 : 1,
+        Expires = fault == "expired" ? 1 : expiry,
+        Account = H("account"), Identity = H("identity"), Signer = H("signer"),
+        SecurityFloor = H("floor"), Lease = H("lease"), Roster = H("roster"),
+        Schedule = H(fault == "schedule" ? "moved" : "schedule"),
+        ProfileAndMedia = H("inventory"), EarlierRecovery = H("earlier"),
+        LaterRecovery = back ? H(fault == "same-recovery" ? "earlier" : "later") : "",
+        PreviousRoutes = H("original routes"),
+        ProposedRoutes = H(fault == "changed-routes" ? "changed" : "proposed routes"),
+        EmptyOnBoth = fault != "configured", TrustedIssuer = fault != "unknown",
+        Challenge = fault == "wrong-challenge" ? H("unrelated") : nonce
+    };
+    State Observation(Phase phase, string nonce, string tx) {
+        bool prior = phase == Phase.InspectRegistered ? back : !back;
+        string retained = back ? H(fault == "same-archive" ? "backup" : "retained") : "";
+        return new State {
+            Transaction = tx, Challenge = nonce, Binding = H("binding"), Offer = H("offer"),
+            Route = back ? "paired-return" : "reserved",
+            PriorEngine = Gate.PreviousEngine, ManagedEngine = Gate.ManagedEngine,
+            ManagedSha256 = H("candidate"), ManagedBytes = 15, ManagedVersion = "9.99.1",
+            InstalledSha256 = prior ? Gate.PriorPin : H("candidate"),
+            PriorFile = "previous", ManagedFile = "candidate", Store = "volume",
+            Data = H("original"), Cold = H("original"), Backup = H("backup"), Readback = H("backup"),
+            Retained = retained, RetainedReadback = fault == "changed-later" ? H("other") : retained,
+            Pending = phase == Phase.ConsumeIntent && fault == "queued" ? 1 : 0, Writers = 0,
+            Exclusive = true, OwnerVerified = true, FloorAllowsReturn = true, TrustedMedia = true,
+            Stopped = true, Authenticated = true, Continuity = true, PriorMetadataVerified = true,
+            IntentWitnessed = fault == "premature-intent",
+            RestoredAndVerified = back, RecoveryConsumed = back && fault != "unconsumed"
+        };
+    }
+    public State Read(Phase phase, string nonce) => Observation(phase, nonce, Window.Transaction);
+    public string ReturnAuthorization(string challenge) => fault == "wrong-return" ? H("other") : auth;
+    public void Record(string value) {
+        if (stamp != "" || value.Length != 64) throw new InvalidOperationException();
+        stamp = value;
+        if (fault == "lost-ack") throw new IOException();
+    }
+    public bool Recorded(string value) => stamp != "" && stamp == value;
+    string Status => AuthorityStore.InspectOnly(Window.Records, this).Status;
+
+    internal Task RequestSeen(bool reverse) {
+        requests++;
+        recordedBeforeRequest = reverse == back && stamp.Length == 64 && Status == "spent" && reports == 0;
+        if (fault == "uncertain") {
+            uncertain.SetResult(0);
+            return settlement.Task;
+        }
+        return Task.CompletedTask;
+    }
+    public void Report(string outcome, string proof) {
+        reports++;
+        disposition = outcome;
+        receipt = proof;
+        if (fault == "uncertain" && Request == Transfer.Operation.Apply) {
+            try {
+                // The operation is unsettled. Confirm the original data is
+                // still exclusively observed when the early report arrives.
+                Observe103.Capture(Window.Root, layout, Window.Transaction, members);
+            } catch (InvalidOperationException) { heldUntilSettlement = !settlement.Task.IsCompleted; }
+            finally { settlement.TrySetResult(0); }
+        }
+    }
+    void Invoke(Transfer.Operation operation, int expected, string result) {
+        Request = operation;
+        reports = 0;
+        disposition = receipt = "";
+        Command = this;
+        try { Check(Transfer.Run() == expected); }
+        finally { Command = null; }
+        Check(disposition == result && reports == (result == "" ? 0 : 1));
+    }
+    void Issue() {
+        Invoke(Transfer.Operation.Reserve, 0, "reserved");
+        Check(Status == "reserved" && receipt.Length == 64);
+    }
+    void Blocked() {
+        int before = requests;
+        Invoke(Transfer.Operation.Apply, 3, "Blocked");
+        Check(requests == before);
+    }
+    void Complete() {
+        Issue();
+        Invoke(Transfer.Operation.Apply, 4, "RegisteredNeedsReconciliation");
+        Check(requests == 1 && recordedBeforeRequest && Status == "spent");
+        Blocked();
+        Invoke(Transfer.Operation.Inspect, 4, "InspectRegistration");
+        Check(stamp == receipt);
+    }
+    static void RoundTrip() {
+        step = "no-host";
+        Check(Transfer.Run() == 3);
+        step = "unreserved";
+        var first = new Fixture();
+        first.Blocked();
+        Check(first.Status == "clear");
+        step = "forward";
+        first.Complete();
+        step = "return";
+        File.WriteAllText(Path.Combine(first.Window.Root, "later.bin"), H("new work"));
+        new Fixture(first).Complete();
+        foreach (string fault in new[] { "same-archive", "same-recovery", "changed-later", "unconsumed", "wrong-return" }) {
+            step = fault;
+            var f = new Fixture(first) { fault = fault };
+            f.Invoke(Transfer.Operation.Reserve, 3, "");
+            Check(f.Status == "clear");
+        }
+        step = "prior-lease";
+        var returning = new Fixture(first);
+        returning.Issue();
+        first.loss.SetResult(0);
+        returning.Blocked();
+    }
+    static void Refusals() {
+        foreach (string fault in new[] { "unknown", "configured", "expired", "wrong-challenge", "premature-intent" }) {
+            step = fault;
+            var f = new Fixture { fault = fault };
+            f.Invoke(Transfer.Operation.Reserve, 3, "");
+            Check(f.Status == "clear");
+        }
+        foreach (string fault in new[] { "schedule", "queued", "changed-routes" }) {
+            step = fault;
+            var f = new Fixture();
+            f.Issue();
+            f.fault = fault;
+            f.Blocked();
+            Check(f.Status == "reserved");
+        }
+        step = "interrupted-issue";
+        var incomplete = new Fixture { fault = "before-issue" };
+        incomplete.Invoke(Transfer.Operation.Reserve, 3, "");
+        Check(incomplete.Status == "interrupted-issue");
+        incomplete.Blocked();
+        step = "lost-claim";
+        var cut = new Fixture();
+        cut.Issue();
+        cut.fault = step;
+        cut.Invoke(Transfer.Operation.Apply, 4, "Unresolved");
+        Check(cut.Status == "interrupted-spend" && cut.requests == 0);
+        cut.Blocked();
+        step = "lost-ack";
+        var ack = new Fixture();
+        ack.Issue();
+        ack.fault = step;
+        ack.Invoke(Transfer.Operation.Apply, 4, "Unresolved");
+        Check(ack.Status == "spent" && ack.requests == 0);
+        ack.Blocked();
+        step = "uncertain";
+        var pending = new Fixture();
+        pending.Issue();
+        pending.fault = step;
+        pending.Invoke(Transfer.Operation.Apply, 4, "Unresolved");
+        Check(pending.heldUntilSettlement && pending.recordedBeforeRequest && pending.requests == 1);
+        pending.Blocked();
+    }
+    static void Drift() {
+        step = "record-drift";
+        var f = new Fixture();
+        f.Issue();
+        var path = Path.Combine(f.Window.Records, "reserved.bin");
+        var bytes = File.ReadAllBytes(path);
+        bytes[bytes.Length / 2] ^= 1;
+        File.WriteAllBytes(path, bytes);
+        Check(f.Status == "held");
+        f.Blocked();
+        step = "missing-spend";
+        var spent = new Fixture();
+        spent.Complete();
+        var detached = Path.Combine(Path.GetDirectoryName(spent.Window.Records)!, "detached.bin");
+        File.Move(Path.Combine(spent.Window.Records, "spend.bin"), detached);
+        Check(spent.Status == "held");
+        spent.Invoke(Transfer.Operation.Inspect, 3, "Hold");
+        spent.Blocked();
+        step = "stale-authority";
+        var stale = new Fixture();
+        stale.Issue();
+        stale.head = new Head(2, "clear", "", "", "", "");
+        Check(stale.Status == "held");
+        stale.Blocked();
+        step = "unmatched-receipt";
+        var orphan = new Fixture();
+        orphan.Complete();
+        orphan.stamp = H("different transaction");
+        orphan.Invoke(Transfer.Operation.Inspect, 3, "Hold");
+        orphan.Blocked();
+        step = "two-owners";
+        var guard = new Fixture();
+        var w = guard.Window;
+        using (var hold = Observe103.Acquire(w.Root, layout, w.Transaction, w.Members, w.Inventory, w.ReceiptRoot)) {
+            Refused(() => Observe103.Acquire(w.Root, layout, w.Transaction, w.Members, w.Inventory, w.ReceiptRoot));
+            Check(hold.Recheck() == w.Inventory);
+        }
+        step = "data-drift";
+        guard.Issue();
+        File.WriteAllText(Path.Combine(w.Root, w.Members[0]), H("different"));
+        guard.Blocked();
+        step = "extra-member";
+        var extra = new Fixture();
+        File.WriteAllText(Path.Combine(extra.Window.Root, "unlisted.bin"), "extra");
+        extra.Blocked();
+        step = "overlap";
+        Refused(() => new Transfer.Scope(w.Root, w.ReceiptRoot, w.ReceiptRoot, layout,
+            w.Transaction, w.Inventory, w.Members, false, w.OriginalData, ""));
+    }
+    static int Main(string[] args) {
+        try {
+            layout = args[0];
+            RoundTrip();
+            Refusals();
+            Drift();
+            Console.WriteLine("passed " + checks + " checks");
+            return 0;
+        } catch {
+            Console.WriteLine("failed " + step);
+            return 1;
+        }
+    }
+}
