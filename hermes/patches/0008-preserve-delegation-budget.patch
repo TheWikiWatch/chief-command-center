@@ -1,0 +1,164 @@
+--- a/hermes_cli/config_defaults.py
++++ b/hermes_cli/config_defaults.py
+@@ -680,13 +680,13 @@
+         # threshold × target_ratio; honors the same cooldown/anti-thrash/lock guards. Example: 1800 = 30 min.
+         "idle_compact_after_seconds": 0,
+         # Write the next summary in the background near the trigger (false: write each one when compaction runs).
+-        "prepare_ahead": True,
+-    },
+-    # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
++        "prepare_ahead": False,  # Chief preserves opt-in background model calls.
++    },
++    # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" | "5m" (Chief default) | "1h"
+     # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,
+     # oneshot, webhook, kanban, api_server, tool, batch, curator); falsy ("off", null, ...) disables caching.
+     # route_ttl_ceilings {<provider>: "5m"|"1h"} overrides a profile's prompt_cache_max_ttl.
+-    "prompt_caching": {"cache_ttl": "auto", "route_ttl_ceilings": {}},
++    "prompt_caching": {"cache_ttl": "5m", "route_ttl_ceilings": {}},
+     # OpenRouter settings. response_cache: X-OpenRouter-Cache header — identical requests return
+     # cached responses at zero billing; independent of Anthropic prompt caching. response_cache_ttl:
+     # seconds (1-86400), only used when response_cache is on. min_coding_score (0.0-1.0):
+@@ -1304,8 +1304,8 @@
+         "compression_threshold_tokens": 0,
+         # Narrowed child toolsets keep the parent's MCP toolsets (toolsets=["web"] keeps MCP); false = strict
+         "inherit_mcp_toolsets": True,
+-        # Per-child iteration cap, parsed like agent.max_turns: None = unlimited (250 truncated work), int caps.
+-        "max_iterations": None,
++        # Chief inherits the old finite cap unless a different explicit cap was configured.
++        "max_iterations": 250,
+         # Hard per-summary char ceiling on subagent results, layered on the dynamic budget (each
+         # summary is sized to the parent's remaining context headroom; trimmed text spills to
+         # ~/.hermes/cache/delegation/ with a head+tail window + read_file offset footer, nothing
+@@ -1382,7 +1382,7 @@
+         "presets": {
+             "default": {
+                 "reference_models": [
+-                    {"provider": "openai-codex", "model": "gpt-6.1-sol"},
++                    {"provider": "openai-codex", "model": "gpt-5.5"},
+                     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"},
+                 ],
+                 "aggregator": {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
+--- a/hermes_cli/moa_config.py
++++ b/hermes_cli/moa_config.py
+@@ -12,7 +12,7 @@
+ DEFAULT_MOA_PRESET_NAME = "default"
+ 
+ DEFAULT_MOA_REFERENCE_MODELS: list[dict[str, str]] = [
+-    {"provider": "openai-codex", "model": "gpt-6.1-sol"},
++    {"provider": "openai-codex", "model": "gpt-5.5"},
+     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"}]
+ 
+ DEFAULT_MOA_AGGREGATOR: dict[str, str] = {
+--- a/hermes_cli/config_migrations.py
++++ b/hermes_cli/config_migrations.py
+@@ -943,6 +943,10 @@
+     _record(results, quiet, "voice.voice_chat_mode=chained (kept; new configs default to auto)",
+             "  ✓ Kept chained voice chat (voice.voice_chat_mode: chained). New installs pick a live "
+             "voice engine automatically; set voice.voice_chat_mode: auto to opt in.")
++
++
++def _keep_chief_policy(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
++    """Retain finite budgets and prior selections. No catalog auto-install or advisor substitution."""
+ 
+ 
+ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
+@@ -996,24 +1000,8 @@
+             "instead of the raw output dump. Set "
+             "display.background_process_notifications: all to restore "
+             "the old behavior."))),
+-    # 35 → 36: subagent iteration cap 50 → 250 (50 truncated substantial delegated work).
+-    (36, _rewrite_stale_default(
+-        section="delegation", key="max_iterations", old=50, new=250,
+-        added="delegation.max_iterations=250 (was: 50)",
+-        message=(
+-            "  ✓ Raised delegation.max_iterations from 50 to 250 — subagents "
+-            "now get a larger per-child tool-call budget so delegated work "
+-            "finishes instead of truncating. Set delegation.max_iterations "
+-            "back to 50 to restore the old cap."))),
+-    # 36 → 37: delegation concurrency 3 → 10 (stays at/below the high-cost warning threshold).
+-    (37, _rewrite_stale_default(
+-        section="delegation", key="max_concurrent_children", old=3, new=10,
+-        added="delegation.max_concurrent_children=10 (was: 3)",
+-        message=(
+-            "  ✓ Raised delegation.max_concurrent_children from 3 to 10 — "
+-            "independent delegated children now fan out wider in parallel. "
+-            "Each child consumes API tokens independently; set "
+-            "delegation.max_concurrent_children back to 3 to restore the old cap."))),
++    (36, _keep_chief_policy),
++    (37, _keep_chief_policy),
+     (38, _migrate_to_38),
+     (39, _migrate_to_39),
+     # 39 → 40: model_catalog.ttl_hours → ttl_minutes (default 20). Only the OLD default
+@@ -1088,21 +1076,10 @@
+         section="agent", key="clarify_timeout", old=3600, new=90,
+         added="agent.clarify_timeout=90",
+         message="  ✓ Lowered agent.clarify_timeout from 3600 to 90 seconds (unanswered questions no longer hold the chat for an hour)")),
+-    # 53 → 54: prompt_caching.cache_ttl defaults to "auto" (see _migrate_to_54).
+-    (54, _migrate_to_54),
+-    # 54 → 55: record a home's core-era use of the Labs platforms leaving core (see _migrate_to_55).
+-    (55, _migrate_to_55),
+-    # 55 → 56: a MoA Codex advisor on the retired gpt-5.5 moves to gpt-6.1-sol (see _migrate_to_56).
+-    (56, _migrate_to_56),
+-    # 56 → 57: delegation.max_iterations 250 → unset (unlimited, like agent.max_turns). 250 truncated long
+-    # delegated work mid-task; a value the user picked themselves is kept.
+-    (57, _rewrite_stale_default(
+-        section="delegation", key="max_iterations", old=250, new=None,
+-        added="removed delegation.max_iterations=250 (now unlimited)",
+-        message=(
+-            "  ✓ Subagents now have no iteration cap by default (delegation.max_iterations was the old "
+-            "default 250, which cut long delegated tasks off mid-work). Set delegation.max_iterations "
+-            "to a number to restore a cap."))),
++    (54, _keep_chief_policy),
++    (55, _keep_chief_policy),
++    (56, _keep_chief_policy),
++    (57, _keep_chief_policy),
+     # 57 → 58: voice.voice_chat_mode defaults to "auto"; existing homes keep chained (see _migrate_to_58).
+     (58, _migrate_to_58),
+ )
+--- a/agent/agent_init.py
++++ b/agent/agent_init.py
+@@ -1386,7 +1386,7 @@
+         codex_responses_native=responses_native,
+         codex_responses_compact_threshold=compact_threshold,
+         idle_compact_after_seconds=idle_compact_after_seconds,
+-        prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
++        prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=False),
+     )
+ 
+ 
+diff --git a/agent/subagents/config.py b/agent/subagents/config.py
+--- a/agent/subagents/config.py
++++ b/agent/subagents/config.py
+@@ -7,7 +7,7 @@
+ from contextvars import ContextVar
+ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
+ from utils import base_url_hostname, is_truthy_value
+-from hermes_cli.config import resolve_turn_limit
++from hermes_cli.config import FailedConfigRead, TURN_LIMIT_UNLIMITED
+ from hermes_cli.fallback_config import scoped_fallback_chain
+
+ logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
+@@ -73,10 +73,19 @@
+         logger.warning(message, *args)
+
+ def _get_max_iterations() -> int:
+-    """delegation.max_iterations, parsed exactly like agent.max_turns: unset/null/0/-1/"unlimited" mean no cap
+-    (``TURN_LIMIT_UNLIMITED``), a positive int caps each child. A finite default truncated long delegated work
+-    mid-task; ``child_timeout_seconds`` and the heartbeat staleness monitor stop a stuck child instead."""
+-    return resolve_turn_limit(_load_config().get("max_iterations"))
++    """Chief: preserve a positive finite budget and never infer unlimited from legacy values."""
++    from hermes_cli.config import load_config_readonly
++
++    config = load_config_readonly()
++    if isinstance(config, FailedConfigRead):
++        raise ValueError("Cannot verify the delegated iteration budget. Check config.yaml.")
++    policy = config.get("delegation", {})
++    limit = policy.get("max_iterations", 250) if isinstance(policy, dict) else None
++    if isinstance(limit, str) and limit.strip().isascii() and limit.strip().isdecimal():
++        limit = int(limit)
++    if type(limit) is not int or not 0 < limit < TURN_LIMIT_UNLIMITED:
++        raise ValueError("Chief requires a finite positive delegation.max_iterations before delegating.")
++    return limit
+
+ def _get_oneshot_max_children() -> int:
+     """delegation.oneshot_max_children (total children per finite one-shot session; 0 = unlimited)."""

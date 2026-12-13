@@ -1,15 +1,13 @@
-diff --git a/pm/user_facing.py b/pm/user_facing.py
 --- a/pm/user_facing.py
 +++ b/pm/user_facing.py
-@@ -58,6 +58,11 @@
+@@ -59,6 +59,10 @@
      writable = long_root(paths.writable_store_root())
      if location[1].root == writable:
          return location
-+    # The same upstream pin may have different packaged dependencies. Keep the
-+    # previous cache and its facts intact so the previous app can still use it.
 +    if name in ("node", "npm") and (location[1].root.parent / "chief-npm-tools.json").is_file():
++        # Never overwrite an older distribution's verified copy of the same tool.
 +        digest = location[0].get(name)["digest"]
 +        writable = writable / ("chief-" + digest[:16])
      copied = _installed_location(package, lockfile, target, verify=explicit, roots=(writable,))
-     if copied is not None or not realize:
-         return copied
+     # A prior source/CLI install can leave an unsigned tree for the exact same pin in the
+     # shared writable store; compare against the sealed payload's post-signing digest so a

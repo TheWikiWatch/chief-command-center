@@ -12,9 +12,44 @@ import logging
 import os
 import sys
 import threading
+import types
 from pathlib import Path
 
-from .server import BridgeServer, note_legacy
+# Hermes 1.0 discovers plugins again while the gateway is serving (when its embedded kanban dispatcher starts) and
+# imports this package afresh: it first drops the package and every submodule from sys.modules. The copy that is
+# already serving keeps its server, adapter and state, but an import inside one of its functions
+# (`from .chat_state import record_draft`) then reached the fresh copy's modules, so a reply's draft frames landed in
+# a store the server never reads. When a copy is already serving in this process, its modules go back into
+# sys.modules and it answers for this load too: one copy per process, whatever Hermes imports.
+_LIVE_KEY = "_chief_dashboard_bridge_live"
+
+
+def _serving_copy() -> types.ModuleType | None:
+    earlier = sys.modules.get(_LIVE_KEY)
+    if not isinstance(earlier, types.ModuleType) or earlier.__name__ != __name__ or getattr(earlier, "_server", None) is None:
+        return None
+    mine = [os.path.normcase(os.path.realpath(p)) for p in (globals().get("__path__") or [])]
+    theirs = [os.path.normcase(os.path.realpath(p)) for p in (getattr(earlier, "__path__", None) or [])]
+    return earlier if mine == theirs else None
+
+
+def _restore_modules(package: types.ModuleType) -> None:
+    prefix = package.__name__ + "."
+    pending = [package]
+    while pending:
+        module = pending.pop()
+        for value in list(vars(module).values()):
+            if isinstance(value, types.ModuleType) and value.__name__.startswith(prefix) and sys.modules.get(value.__name__) is not value:
+                sys.modules[value.__name__] = value
+                pending.append(value)
+    sys.modules[package.__name__] = package
+
+
+_earlier = _serving_copy()
+if _earlier is not None:
+    _restore_modules(_earlier)
+
+from .server import BridgeServer, note_legacy  # noqa: E402  (after the restore: the serving copy's module)
 
 logger = logging.getLogger("chief-dashboard-bridge")
 
@@ -240,6 +275,9 @@ def _register(ctx):
     thread = threading.Thread(target=bridge.serve_forever, name="chief-dashboard-bridge", daemon=True)
     thread.start()
     _server = bridge
+    this = sys.modules.get(__name__)
+    if isinstance(this, types.ModuleType):
+        sys.modules[_LIVE_KEY] = this
     logger.info("chief-dashboard-bridge listening on 127.0.0.1:%s", port)
 
 
@@ -290,3 +328,8 @@ def _wire_gateway(ctx, bridge):
         ctx.register_tool(name=schema["name"], toolset="fleet", schema=schema, handler=app_look.tool_handler, emoji="🎨", description=schema["description"])
     except Exception:
         logger.warning("chief-dashboard-bridge: app look tool unavailable", exc_info=True)
+
+
+if _earlier is not None:
+    # This load is the same plugin again: the serving copy wires Hermes's new context to its running server.
+    register = _earlier.register

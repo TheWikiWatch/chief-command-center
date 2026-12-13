@@ -315,10 +315,14 @@ def apply(
     app_version: str = "0.0.0",
     is_alive: Callable[[int], bool] = pid_alive,
     hooks: dict[str, Callable[[], None]] | None = None,
+    keep_local: bool = False,
 ) -> dict:
     journal = _read_journal(state_dir)
     if not journal or journal.get("state") != "staged":
         raise RestoreError("There is no staged restore to apply.")
+    # Going back to the engine before an update on the same PC: the folders a backup leaves out (uploads and other
+    # caches, logs, npm installs) are carried over from the setup being replaced instead of being lost with it.
+    journal["keep_local"] = bool(keep_local)
     targets = {k: Path(v) for k, v in journal["targets"].items()}
     manifest = journal["manifest"]
     hermes_root = targets.get("hermes")
@@ -407,12 +411,36 @@ def _carry_machine_local(journal: dict, save: Callable[[], None]) -> None:
         for profile in (old / "profiles").glob("*") if (old / "profiles").is_dir() else []:
             if (new / "profiles" / profile.name).is_dir():
                 pairs += [(profile / name, new / "profiles" / profile.name / name) for name in archive.MACHINE_LOCAL_PROFILE]
+        if journal.get("keep_local"):
+            pairs += _left_out_folders(old, new)
         carried = step.setdefault("carried", [])
         for src, dst in pairs:
             if src.exists() and not dst.exists():
                 carried.append([str(src), str(dst)])
                 save()
                 os.replace(src, dst)
+
+
+# Left-out folders that are not carried on an engine return: the gateway's own runtime state belongs to the engine
+# that wrote it, and bytecode is rebuilt.
+_NOT_CARRIED = {"runtime", "__pycache__"}
+
+
+def _left_out_folders(old: Path, new: Path) -> list[tuple[Path, Path]]:
+    """(old, new) for every folder a backup leaves out (archive._SKIP_DIRS) under the replaced Hermes root, where the
+    restored root has its parent folder but not the folder itself. Never files: a database's -wal or -shm from the
+    newer engine must not sit next to the older database."""
+    pairs: list[tuple[Path, Path]] = []
+    for folder, dirs, _files in os.walk(old):
+        rel = Path(folder).relative_to(old)
+        for name in list(dirs):
+            if name in archive._SKIP_DIRS:
+                dirs.remove(name)
+                if name not in _NOT_CARRIED and (new / rel).is_dir() and not (new / rel / name).exists():
+                    pairs.append((old / rel / name, new / rel / name))
+            elif not (new / rel / name).is_dir():
+                dirs.remove(name)  # nothing restored there to carry into
+    return pairs
 
 
 def _settle(journal: dict) -> None:

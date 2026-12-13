@@ -262,13 +262,15 @@ export class Store {
   }
 
   /** A compatible database alone doesn't mean the previous desktop can open this setup. */
-  rollbackBlock(version: string, sameEngine: boolean): string {
+  /** `pairedReturn`: this install kept the backup from before its Hermes migration and `version`'s settings (engine-return.ts). */
+  rollbackBlock(version: string, sameEngine: boolean, pairedReturn = false): string {
     if (this.startup53 !== "standard") {
       return "This protected setup needs paired recovery. Restore the signed previous app with its matching bridge manifest and desktop version settings. Keep newer conversations and device data.";
     }
     if (version === "0.1.51" || version === "0.1.52") return "This build wasn't released for standard installations.";
     const s = this.value;
     // Provisioning can open and migrate the database before recordStart persists its new version.
+    if (!sameEngine && pairedReturn) return "";
     if (!sameEngine) {
       return "This release uses a different Hermes database version. Keep newer conversations separately and recover it with its matching pre-update backup.";
     }

@@ -88,6 +88,11 @@ export type UpdaterDeps = {
   startChief?: () => Promise<void>;
   /** Hands over to the helper's window (or the hidden fallback installer); on success the app is about to quit. */
   handOff: (file: string, release: Release, staged: boolean) => Promise<HandOffResult>;
+  /**
+   * Going back to a version on a different Hermes (engine-return.ts): with Chief stopped, put that version's data and
+   * settings back before Windows gets the package. `undo` when Windows then refuses it; `commit` once it has it.
+   */
+  returnData?: (release: Release) => Promise<{ ok: true; commit: () => Promise<void>; undo: () => Promise<{ ok: boolean; error?: string }> } | { ok: false; error: string } | null>;
   onState?: (state: UpdateState) => void;
   /** The verified release descriptions this install keeps (release-history.ts), for "Go back to X.Y.Z". */
   history?: () => Release[];
@@ -533,18 +538,39 @@ export class Updater {
     if (blocked) return this.set({ status: "error", error: blocked });
     this.set({ status: "restarting", release, step: "Closing Chief…" });
     await this.deps.stopChief();
+    // Only for going back: an older release whose data has to come back first (null: nothing to put back).
+    let returned: Awaited<ReturnType<NonNullable<UpdaterDeps["returnData"]>>> = null;
+    if (compareVersions(release.version, this.deps.currentVersion) < 0 && this.deps.returnData) {
+      this.set({ status: "restarting", release, step: "Putting your data from before the update back…" });
+      try {
+        returned = await this.deps.returnData(release);
+      } catch (e) {
+        returned = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+      if (returned && !returned.ok) {
+        this.set({ status: "restarting", release, step: "Starting Chief again…" });
+        await this.deps.startChief?.().catch(() => undefined);
+        return this.set({ status: "error", release, error: `${release.version} wasn't installed: ${returned.error}` });
+      }
+    }
     let result: HandOffResult;
     try {
-      const reason = this.rollbackBlock(release);
+      const reason = returned ? "" : this.rollbackBlock(release);
       result = reason ? { ok: false, error: reason } : await this.deps.handOff(file, release, staged);
     } catch (e) {
       result = { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
     if (!result.ok) {
+      let note = "";
+      if (returned?.ok) {
+        const undone = await returned.undo().catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+        if (!undone.ok) note = ` Your newer data is in the safety backup; putting it back failed (${undone.error || "unknown error"}).`;
+      }
       this.set({ status: "restarting", release, step: "Starting Chief again…" });
       await this.deps.startChief?.().catch(() => undefined);
-      return this.set({ status: "error", release, error: result.error || "Windows couldn't install the update. The current version is still installed." });
+      return this.set({ status: "error", release, error: (result.error || "Windows couldn't install the update. The current version is still installed.") + note });
     }
+    if (returned?.ok) await returned.commit().catch(() => undefined);
     return this.set({ status: "restarting", release, step: result.via === "helper" ? "Updating…" : "Installing… it reopens by itself in about a minute." });
   }
 }

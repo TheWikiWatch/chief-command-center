@@ -267,6 +267,9 @@ def main() -> int:
         "    spec = importlib.util.spec_from_file_location(name, f); m = importlib.util.module_from_spec(spec); sys.modules[name] = m; spec.loader.exec_module(m)\n"
         "print('imported', len(list(p.glob('*.py'))) - 1, 'modules')"
     )
+    # The app always runs the bridge in a provisioned profile. Since 1.0 Hermes refuses a named profile home that
+    # doesn't exist (importing `cli` raises), so the import probes get an empty one.
+    (work / "import-home" / "profiles" / "chief").mkdir(parents=True, exist_ok=True)
     check("plugin imports", lambda: run([str(p.python), "-B", "-c", probe, str(PLUGIN)], p.env(HERMES_HOME=str(work / "import-home" / "profiles" / "chief"))))
     # Every Hermes name the bridge relies on (hermes_api.CAPABILITIES) still exists in this Hermes.
     capability = (

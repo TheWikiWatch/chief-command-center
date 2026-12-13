@@ -78,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     # Only for backups the app keeps next to the live data (before an update): like the live files, they
     # hold secrets unencrypted. Backups a person carries elsewhere never use this.
     parser.add_argument("--local", action="store_true")
+    # Only for going back to the engine before an update on this PC: carry the folders a backup leaves out (uploads,
+    # caches, logs, npm installs) from the setup being replaced into the restored one.
+    parser.add_argument("--keep-local", action="store_true")
     args = parser.parse_args(argv)
     parts = [p.strip() for p in (args.parts or "").split(",") if p.strip()]
     version = args.app_version or "0.0.0"
@@ -116,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
                 app_version=version,
             )
         elif args.command == "apply":
-            result = restore.apply(Path(args.state_dir), safety_dir=Path(args.safety_dir), app_version=version)
+            result = restore.apply(Path(args.state_dir), safety_dir=Path(args.safety_dir), app_version=version, keep_local=args.keep_local)
         elif args.command == "finish":
             result = restore.finish(Path(args.state_dir))
         elif args.command == "rollback":

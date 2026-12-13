@@ -32,7 +32,8 @@ import { decidePorts, isFree } from "./ports";
 import { cacheRelease, readReleases, recordInstall } from "./release-history";
 import { RELEASE_KEYS } from "./release-key";
 import { builtInFeed, builtInReportEmail, effectiveFeed, folderSource, githubSource, parseGithub } from "./release-source";
-import { engine, envFor, hermesCommit, hermesUpstream, logLine, preUpdateBackup, provisionKey, runPython, toolEnv } from "./runtime";
+import { backupsDir, engine, envFor, hermesCommit, hermesUpstream, logLine, preUpdateBackup, provisionKey, runPython, toolEnv } from "./runtime";
+import { applyEngineReturn, recordEngineReturn, returnFor } from "./engine-return";
 import { bridgeToken, legacyTokenFiles, readUpdateKey, rotateBridgeToken } from "./secrets";
 import { assistantName, bootSteps, ctx, hiddenLaunch, log, setStep, uiOrigin, uiUrl } from "./state";
 import { CHECKED_RELEASE, Store } from "./store";
@@ -275,7 +276,27 @@ const boot = createBoot({
       ? `Backing up before the first start of ${app.getVersion()}…`
       : null;
   },
-  backup: (onProgress) => preUpdateBackup(onProgress),
+  backup: async (onProgress) => {
+    // The previous version's settings, before this start changes them: going back needs them (engine-return.ts).
+    const previous = ctx.store.value;
+    let desktop = "";
+    try {
+      desktop = readFileSync(path.join(ctx.paths.appDir, "desktop.json"), "utf8");
+    } catch {
+      /* none: nothing to go back to */
+    }
+    const saved = await preUpdateBackup(onProgress);
+    if (saved.ok && saved.path && desktop && previous.lastVersion && previous.lastHermes) {
+      try {
+        recordEngineReturn(ctx.paths.appDir, {
+          from: previous.lastVersion, fromHermes: previous.lastHermes, to: app.getVersion(), toHermes: hermesCommit(), archive: saved.path, desktop,
+        });
+      } catch (e) {
+        log.warn("engine-return-record", { error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    return saved;
+  },
   recordStart: () => {
     if (deferInstall) return;
     recordInstall(ctx.paths.appDir, app.getVersion(), ctx.store.value.lastVersion);
@@ -489,7 +510,16 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
       // The layout the data was last written in: a release that reads only an older one can't be gone back to.
       dataSchema: () => ctx.store.value.dataSchema || 0,
       rollbackBlock: (release) => ctx.store.rollbackBlock(release.version, !!release.hermes?.commit &&
-        release.hermes.commit === hermesUpstream() && ctx.store.value.lastHermes === hermesCommit()),
+        release.hermes.commit === hermesUpstream() && ctx.store.value.lastHermes === hermesCommit(),
+        !!returnFor(ctx.paths.appDir, release.version, hermesCommit()) && ctx.store.value.lastHermes === hermesCommit()),
+      returnData: async (release) => {
+        const paired = returnFor(ctx.paths.appDir, release.version, hermesCommit());
+        if (!paired || (release.hermes?.commit && release.hermes.commit === hermesUpstream())) return null;
+        if (ctx.externalGateway) return { ok: false as const, error: "another program runs Chief's gateway, so its data can't be put back now." };
+        return applyEngineReturn(paired, {
+          engine: engine(), appDir: ctx.paths.appDir, hermesRoot: ctx.hermesRoot, safetyDir: backupsDir(), appVersion: app.getVersion(),
+        });
+      },
       publicKey: RELEASE_KEYS,
       // Beside the backups when the owner moved those off a full system drive.
       updatesDir: ctx.store.value.backupDir ? path.join(path.dirname(ctx.store.value.backupDir), "updates") : path.join(ctx.paths.data, "updates"),

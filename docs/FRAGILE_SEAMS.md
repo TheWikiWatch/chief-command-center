@@ -594,3 +594,12 @@ Two Hermes profile helpers reach outside the profile they are given:
 ## 0.1.53 update checks
 
 A queued delivery can still succeed or fail. Test both transitions and stop polling when the result arrives. Backup source filtering must exclude only nested output folders. Test a common parent and reject equality. Select the installation path before a boot attempt changes the store. A protected upgrade must remain protected on restart, including after a failed attempt. Keep an encrypted recovery point and the matching prior installer before replacing a working setup.
+
+## Going back across a Hermes upgrade (2026-12-13)
+
+- An older version can't read data a newer Hermes migrated, and its desktop refuses a later `lastVersion` in desktop.json. Going back must put **both** back before the older package starts: the first start's pre-update backup (`engine-return.json`, never a retry's) and the older desktop.json, without `bootAttempts`. `engine-return.ts` does both with Chief stopped, and the updater undoes them if Windows refuses the package.
+- A restore swaps the whole Hermes root, and a backup leaves out `cache/` (chat uploads live in `cache/inbound`), logs, `node_modules` and other caches. Going back on the same PC uses `apply --keep-local`, which carries those folders from the newer root into the restored one. It never carries files (a newer engine's `-wal` beside the older `state.db` would corrupt it) or `runtime/`.
+- Restore that backup with `--parts setup` and **no** `--app-dir`. The pre-update backup's app part is a one-file snapshot (settings.json), and staging it over the real app folder would replace that whole folder.
+- Hermes 1.0 runs a second plugin discovery a few seconds after the gateway starts (with the embedded kanban dispatcher). Its loader drops the bridge package and every submodule from `sys.modules` and imports them again. The bridge's `__init__` puts the serving copy's modules back and hands `register` to it (`test_plugin_reload.py`). Without that, an import inside a function of the serving copy (`from .chat_state import ...`) reached the fresh copy, and reply drafts went to a store the server never read.
+- A patch that makes the gateway refuse to start outside one launcher must match the launcher the release actually ships. The 1.0.3 queue Codex wrote for the managed controller (`app-owned-startup`, `canonical-windows-owner`) refuses the ordinary desktop's `gateway run`.
+
