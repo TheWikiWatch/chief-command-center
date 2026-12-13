@@ -113,6 +113,108 @@ sealed class WindowsDeployment : IDeployment
         return null;
     }
 
+#if CHIEF_PAIR_ONLY
+    // The paired caller retains both media and its session until the returned task
+    // settles. ClosedUncertain is an immediate hold signal, never a release signal.
+    private sealed class ClosedObservation
+    {
+        internal readonly TaskCompletionSource<bool> Unknown =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<bool> Terminal;
+        internal IAsyncOperationWithProgress<DeploymentResult, DeploymentProgress>? Operation;
+        internal int Started;
+
+        internal ClosedObservation()
+        {
+            // Keep the actual operation reachable through the outstanding custody task.
+            Terminal = new TaskCompletionSource<bool>(this, TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        internal void Hold() => Unknown.TrySetResult(true);
+
+        private void Reject() => Terminal.TrySetException(
+            new InvalidOperationException("The paired registration must be reconciled."));
+
+        internal async Task ObserveAsync()
+        {
+            try
+            {
+                var op = Operation;
+                if (op == null) { Hold(); return; }
+                // Poll only the same retained operation. Neither event setter is needed.
+                // Yield before touching WinRT status so the caller can monitor lease loss.
+                for (;;)
+                {
+                    await Task.Delay(Unknown.Task.IsCompleted ? 1000 : 250).ConfigureAwait(false);
+                    AsyncStatus status;
+                    try { status = op.Status; }
+                    catch (Exception) { Hold(); continue; }
+                    switch (status)
+                    {
+                        case AsyncStatus.Started:
+                            continue;
+                        case AsyncStatus.Canceled:
+                        case AsyncStatus.Error:
+                            Reject();
+                            return;
+                        case AsyncStatus.Completed:
+                            if (Unknown.Task.IsCompleted) { Reject(); return; }
+                            try
+                            {
+                                var result = op.GetResults();
+                                if (result == null) { Hold(); Reject(); }
+                                else if ((result.ExtendedErrorCode?.HResult ?? 0) != 0) Reject();
+                                else Terminal.TrySetResult(true);
+                            }
+                            catch (Exception) { Hold(); Reject(); }
+                            return;
+                        default:
+                            Hold();
+                            continue;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // An observer failure is not evidence of an OS terminal state.
+                Hold();
+            }
+        }
+    }
+
+    readonly ClosedObservation closed = new();
+    internal Task ClosedUncertain => closed.Unknown.Task;
+
+    internal Task AddClosedAsync(string file, InstalledPackage current, bool restore)
+    {
+        if (Interlocked.Exchange(ref closed.Started, 1) != 0)
+            throw new InvalidOperationException("A paired request cannot be repeated.");
+        if (current.Volume == null || current.Volume.IsOffline ||
+            !ApiInformation.IsMethodPresent(ManagerType, "AddPackageByUriAsync"))
+            throw new InvalidOperationException("A supported installation volume is required.");
+        var uri = new Uri(file);
+        var options = new AddPackageOptions {
+            TargetVolume = current.Volume,
+            ForceAppShutdown = false,
+            ForceTargetAppShutdown = false,
+            DeferRegistrationWhenPackagesAreInUse = false,
+            ForceUpdateFromAnyVersion = restore
+        };
+        try
+        {
+            closed.Operation = manager.AddPackageByUriAsync(uri, options);
+            _ = closed.ObserveAsync();
+        }
+        catch (Exception)
+        {
+            // The OS may have accepted the call even if no handle came back. Keep
+            // custody unresolved. There is no local release or retry mechanism.
+            closed.Hold();
+        }
+        return closed.Terminal.Task;
+    }
+#endif
+
     static DeploymentOptions Replace(bool allowDowngrade) =>
         DeploymentOptions.ForceApplicationShutdown | (allowDowngrade ? DeploymentOptions.ForceUpdateFromAnyVersion : DeploymentOptions.None);
 
