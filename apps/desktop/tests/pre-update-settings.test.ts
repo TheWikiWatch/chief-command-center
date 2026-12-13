@@ -7,7 +7,7 @@ import { ctx } from "../src/state";
 
 const engine = vi.hoisted(() => vi.fn());
 vi.mock("electron", () => ({ app: { getVersion: () => "0.1.50" } }));
-vi.mock("../src/restore", () => ({ engineRunner: () => engine }));
+vi.mock("../src/restore", () => ({ engineRunner: () => engine, loggedEngine: (run: unknown) => run }));
 vi.mock("../src/env", () => ({ payloadLayout: () => ({ pythonPath: [] }), curatedEnv: () => ({}) }));
 vi.mock("../src/state", () => ({ ctx: {} }));
 

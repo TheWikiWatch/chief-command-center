@@ -7,8 +7,8 @@ import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { applyEngineReturn, desktopFor, readEngineReturn, recordEngineReturn, returnFor, stateDirFor, type EngineReturn } from "../src/engine-return";
-import { engineRunner, type EngineRunner } from "../src/restore";
-import { Updater, type Release, type UpdaterDeps } from "../src/updater";
+import { engineFault, engineRunner, loggedEngine, type EngineRunner } from "../src/restore";
+import { Updater, type Release, type UpdaterDeps, type UpdateState } from "../src/updater";
 
 const root = mkdtempSync(path.join(tmpdir(), "chief-engine-return-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -70,10 +70,11 @@ describe("the record a Hermes upgrade keeps for going back", () => {
 });
 
 function fakeEngine(fail: string[] = [], calls: string[] = []): EngineRunner {
-  return async (args) => {
+  return async (args, onProgress) => {
     calls.push(args[0]);
     if (fail.includes(args[0])) return { ok: false, error: `${args[0]} failed` };
-    return { ok: true, action: "none" };
+    onProgress?.(0.5);
+    return { ok: true, action: "none", ...(args[0] === "apply" ? { safety_backup: path.join(dir, "backups", "Chief backup (safety).chiefbackup") } : {}) };
   };
 }
 
@@ -96,6 +97,47 @@ describe("putting the data from before the update back", () => {
     expect(readFileSync(path.join(appDir, "desktop.json"), "utf8")).toBe(newer);
   });
 
+  it("shows each step as it starts and how far it is, always as \"your data\"", async () => {
+    recordEngineReturn(appDir, transition());
+    const steps: string[] = [];
+    const result = await applyEngineReturn(readEngineReturn(appDir)!, { ...deps(fakeEngine()), progress: (step, fraction) => steps.push(fraction === undefined ? step : `${step} ${fraction}`) });
+    expect(result.ok).toBe(true);
+    expect(steps).toEqual([
+      "Unpacking the backup from before the update…",
+      "Unpacking the backup from before the update… 0.5",
+      "Putting your data from before the update back…",
+      "Putting your data from before the update back… 0.5",
+    ]);
+  });
+
+  it("says where the safety backup of the newer data is", async () => {
+    recordEngineReturn(appDir, transition());
+    const result = await applyEngineReturn(readEngineReturn(appDir)!, deps(fakeEngine()));
+    expect(result).toMatchObject({ ok: true, safetyBackup: path.join(dir, "backups", "Chief backup (safety).chiefbackup") });
+  });
+
+  it("undo removes the settings it wrote when there were none before", async () => {
+    recordEngineReturn(appDir, transition());
+    const result = await applyEngineReturn(readEngineReturn(appDir)!, deps(fakeEngine()));
+    if (!result.ok) throw new Error(result.error);
+    expect(existsSync(path.join(appDir, "desktop.json"))).toBe(true);
+    expect(await result.undo()).toMatchObject({ ok: true });
+    expect(existsSync(path.join(appDir, "desktop.json"))).toBe(false);
+    expect(existsSync(path.join(appDir, "desktop.json.bak"))).toBe(false);
+    expect(existsSync(path.join(appDir, "desktop.json.before-return"))).toBe(false);
+  });
+
+  it("undo puts the settings backup back as it was, apart from the settings", async () => {
+    recordEngineReturn(appDir, transition());
+    writeFileSync(path.join(appDir, "desktop.json"), "{\"lastVersion\":\"0.1.57\"}");
+    writeFileSync(path.join(appDir, "desktop.json.bak"), "{\"lastVersion\":\"0.1.57\",\"older\":1}");
+    const result = await applyEngineReturn(readEngineReturn(appDir)!, deps(fakeEngine()));
+    if (!result.ok) throw new Error(result.error);
+    await result.undo();
+    expect(readFileSync(path.join(appDir, "desktop.json"), "utf8")).toBe("{\"lastVersion\":\"0.1.57\"}");
+    expect(readFileSync(path.join(appDir, "desktop.json.bak"), "utf8")).toBe("{\"lastVersion\":\"0.1.57\",\"older\":1}");
+  });
+
   it("commits by finishing the restore once Windows has the older package", async () => {
     recordEngineReturn(appDir, transition());
     const calls: string[] = [];
@@ -103,6 +145,7 @@ describe("putting the data from before the update back", () => {
     if (!result.ok) throw new Error(result.error);
     await result.commit();
     expect(calls).toEqual(["recover", "stage", "apply", "finish"]);
+    expect(existsSync(path.join(appDir, "desktop.json.before-return"))).toBe(false);
   });
 
   it("a failed apply changes nothing and leaves the settings alone", async () => {
@@ -156,6 +199,8 @@ describe.skipIf(!hasPython)("with the real backup engine", () => {
 
     const result = await applyEngineReturn(readEngineReturn(appDir)!, { engine, appDir, hermesRoot: hermes, safetyDir: backups, appVersion: "0.1.57" });
     if (!result.ok) throw new Error(result.error);
+    expect(path.dirname(result.safetyBackup)).toBe(backups);
+    expect(existsSync(result.safetyBackup)).toBe(true);
     expect(readFileSync(path.join(chief, "config.yaml"), "utf8")).toBe("model: old\n");
     expect(readFileSync(path.join(chief, "SOUL.md"), "utf8")).toBe("before the update\n");
     expect(existsSync(path.join(chief, "after.md"))).toBe(false);
@@ -214,6 +259,53 @@ describe("going back to a version on a different Hermes", () => {
     expect(log).toEqual(["backup", "stop", "return", "hand off", "commit"]);
   });
 
+  it("shows each step of putting the data back on the update card", async () => {
+    const states: UpdateState[] = [];
+    const { updater } = make({
+      onState: (s) => states.push(s),
+      returnData: async (_release, progress) => {
+        progress?.("Unpacking the backup from before the update…");
+        progress?.("Unpacking the backup from before the update…", 0.42);
+        progress?.("Unpacking the backup from before the update…", 0.421); // same percent: not shown again
+        progress?.("Putting your data from before the update back…");
+        return { ok: true, commit: async () => undefined, undo: async () => ({ ok: true }) };
+      },
+    });
+    await updater.rollback("0.1.56");
+    const steps = states.filter((s) => s.status === "restarting").map((s) => (s as { step: string }).step);
+    expect(steps).toEqual([
+      "Closing Chief…",
+      "Putting your data from before the update back…",
+      "Unpacking the backup from before the update…",
+      "Unpacking the backup from before the update… 42%",
+      "Putting your data from before the update back…",
+      "Updating…",
+    ]);
+  });
+
+  it("backs up for going back as a going-back step, not as a new Hermes", async () => {
+    const states: UpdateState[] = [];
+    const { updater } = make({ onState: (s) => states.push(s) });
+    await updater.rollback("0.1.56");
+    expect(states.find((s) => s.status === "preparing")).toMatchObject({ step: "backup", older: true, current: "0.1.57" });
+  });
+
+  it("names the safety backup when the newer data couldn't be put back", async () => {
+    const { updater } = make({
+      handOff: async () => ({ ok: false, error: "Windows said no." }),
+      returnData: async () => ({
+        ok: true,
+        safetyBackup: path.join(dir, "backups", "Chief backup (safety) 1.chiefbackup"),
+        commit: async () => undefined,
+        undo: async () => ({ ok: false, error: "a file is open" }),
+      }),
+    });
+    expect(await updater.rollback("0.1.56")).toMatchObject({
+      status: "error",
+      error: "Windows said no. Your newer data is in the safety backup (Chief backup (safety) 1.chiefbackup, in the backups folder); putting it back failed (a file is open).",
+    });
+  });
+
   it("undoes it and starts this version again when Windows refuses the package", async () => {
     const { updater, log } = make({ handOff: async () => (log.push("hand off"), { ok: false, error: "Windows said no." }) });
     expect(await updater.rollback("0.1.56")).toMatchObject({ status: "error", error: "Windows said no." });
@@ -224,5 +316,61 @@ describe("going back to a version on a different Hermes", () => {
     const { updater, log } = make({ returnData: async () => (log.push("return"), { ok: false, error: "the backup is damaged." }) });
     expect(await updater.rollback("0.1.56")).toMatchObject({ status: "error", error: "0.1.56 wasn't installed: the backup is damaged." });
     expect(log).toEqual(["backup", "stop", "return", "start"]);
+  });
+});
+
+describe("an engine failure in the app's log", () => {
+  it("names the command, the plain message and where an unexpected failure happened", async () => {
+    const logged: [string, Record<string, unknown>][] = [];
+    const engine = loggedEngine(
+      async () => ({ ok: false, error: "Something went wrong (TypeError).", fault: { type: "TypeError", at: "decoder.py:12:decode", in: "restore.py:640:recover" } }),
+      (event, fields) => logged.push([event, fields]),
+    );
+    expect(await engine(["recover", "--state-dir", "x"])).toMatchObject({ ok: false, error: "Something went wrong (TypeError)." });
+    expect(logged).toEqual([
+      ["engine.failed", { command: "recover", error: "Something went wrong (TypeError).", fault: { type: "TypeError", at: "decoder.py:12:decode", in: "restore.py:640:recover" } }],
+    ]);
+  });
+
+  it("logs nothing when the command worked, and no fault for an ordinary failure", async () => {
+    const logged: unknown[] = [];
+    await loggedEngine(async () => ({ ok: true }), (...a) => logged.push(a))(["finish"]);
+    expect(logged).toEqual([]);
+    await loggedEngine(async () => ({ ok: false, error: "Chief is still running." }), (...a) => logged.push(a))(["apply"]);
+    expect(logged).toEqual([["engine.failed", { command: "apply", error: "Chief is still running." }]]);
+  });
+
+  it("keeps only module:line:function frames out of the engine's report", () => {
+    expect(engineFault({ fault: { type: "TypeError", at: "engine\\restore.py:1:f", in: "restore.py:2:apply" } })).toEqual({ type: "TypeError", at: undefined, in: "restore.py:2:apply" });
+    expect(engineFault({ fault: { type: "not a type!" } })).toBeNull();
+    expect(engineFault({})).toBeNull();
+  });
+});
+
+describe.skipIf(!hasPython)("an unexpected failure in the real engine", () => {
+  it("reaches the app's log with its type and innermost frame", async () => {
+    const state = path.join(dir, "state");
+    mkdirSync(state, { recursive: true });
+    writeFileSync(path.join(state, "restore-journal.json"), "[1]");
+    const logged: Record<string, unknown>[] = [];
+    const engine = loggedEngine(engineRunner(python, path.join(repo, "backup"), { ...process.env } as Record<string, string>), (_e, fields) => logged.push(fields));
+    expect(await engine(["recover", "--state-dir", state])).toMatchObject({ ok: false, error: "Something went wrong (AttributeError)." });
+    expect(logged[0]).toMatchObject({ command: "recover", fault: { type: "AttributeError", at: expect.stringMatching(/^restore\.py:\d+:recover$/) } });
+    // No folders: file names only.
+    expect(JSON.stringify(logged[0].fault)).not.toMatch(/[\\/]/);
+  }, 30_000);
+});
+
+describe("the app's wiring of going back (main.ts)", () => {
+  const main = readFileSync(path.join(__dirname, "..", "src", "main.ts"), "utf8");
+  const wiring = main.slice(main.indexOf("returnData: async"), main.indexOf("publicKey: RELEASE_KEYS"));
+
+  it("passes the update card's progress to each step", () => {
+    expect(wiring).toMatch(/returnData: async \(release, progress\)/);
+    expect(wiring).toMatch(/applyEngineReturn\(paired, \{[\s\S]*?\bprogress,?\s*\}\)/);
+  });
+
+  it("logs where the safety backup is once the older version has the package", () => {
+    expect(wiring).toMatch(/commit: async \(\) => \{[\s\S]*?await returned\.commit\(\);[\s\S]*?log\.info\("engine-return\.committed", \{[^}]*safetyBackup/);
   });
 });

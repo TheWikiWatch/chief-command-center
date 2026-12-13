@@ -20,9 +20,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import zipfile
@@ -293,14 +295,73 @@ def _env_set(text: str, name: str, value: str) -> str:
     return "".join(lines)
 
 
-def _gateway_running(hermes_root: Path, is_alive: Callable[[int], bool]) -> bool:
+# The programs a Hermes gateway runs as (gateway.ts stillTheGateway).
+_GATEWAY_PROGRAMS = ("python.exe", "pythonw.exe", "hermes.exe")
+# A pid file is written just after its gateway starts; the slack covers a coarse clock.
+_PID_FILE_SLACK = 60.0
+
+
+def process_facts(pid: int) -> tuple[str, float] | None:
+    """A live process's program (its file name, lower case) and when it started (seconds since the epoch), or None when
+    the system won't say. Windows only (`OpenProcess` with the least access); elsewhere always None."""
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    filetime = ctypes.POINTER(wintypes.FILETIME)
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, filetime, filetime, filetime, filetime)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(32768)
+        name = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+            return None
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime  # 100 ns since 1601
+        return ntpath.basename(name.value).lower(), (ticks - 116444736000000000) / 1e7
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def still_the_gateway(
+    pid: int,
+    written: float,
+    *,
+    is_alive: Callable[[int], bool] | None = None,
+    facts: Callable[[int], tuple[str, float] | None] | None = None,
+) -> bool:
+    """Whether the process a gateway.pid file names (written at `written`) is still that gateway. Windows reuses pids, so
+    a stale file can name an unrelated program: one that isn't Python or Hermes, or that started after the file was
+    written, isn't the gateway. When the system won't say what a live process is, it counts as the gateway: a restore
+    never runs beside a gateway that might be real."""
+    if not (is_alive or pid_alive)(pid):
+        return False
+    seen = (facts or process_facts)(pid)
+    if seen is None:
+        return True
+    program, started = seen
+    return program in _GATEWAY_PROGRAMS and started <= written + _PID_FILE_SLACK
+
+
+def _gateway_running(hermes_root: Path, is_gateway: Callable[[int, float], bool]) -> bool:
     for pid_file in list(hermes_root.glob("gateway.pid")) + list(hermes_root.glob("profiles/*/gateway.pid")):
         try:
             text = pid_file.read_text(encoding="utf-8").strip()
             pid = int(json.loads(text).get("pid") if text.startswith("{") else text)
+            written = pid_file.stat().st_mtime
         except (OSError, ValueError, TypeError, AttributeError):
             continue
-        if is_alive(pid):
+        if is_gateway(pid, written):
             return True
     return False
 
@@ -313,7 +374,7 @@ def apply(
     *,
     safety_dir: Path,
     app_version: str = "0.0.0",
-    is_alive: Callable[[int], bool] = pid_alive,
+    is_gateway: Callable[[int, float], bool] = still_the_gateway,
     hooks: dict[str, Callable[[], None]] | None = None,
     keep_local: bool = False,
 ) -> dict:
@@ -327,7 +388,7 @@ def apply(
     manifest = journal["manifest"]
     hermes_root = targets.get("hermes")
     live_root = Path(journal["live_root"]) if journal.get("live_root") else None
-    if live_root and live_root.exists() and _gateway_running(live_root, is_alive):
+    if live_root and live_root.exists() and _gateway_running(live_root, is_gateway):
         raise RestoreError("Chief is still running. Stop it before restoring.")
 
     # 1. Safety backup of everything that will be replaced (kept locally, secrets included, unencrypted, like the live data).

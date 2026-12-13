@@ -28,6 +28,35 @@ export function engineRunner(python: string, engineDir: string, env: Record<stri
     }) as ReturnType<EngineRunner>;
 }
 
+/** Only `module.py:line:function`: what the engine's `fault` may put in the log (no folders, no values). */
+const FRAME = /^[\w.-]{1,80}\.py:\d{1,6}:[\w<>.-]{1,80}$/;
+
+/**
+ * Where an unexpected engine failure happened (__main__.py `fault`): its exception type and innermost frame, and the
+ * innermost frame in the engine when that one is elsewhere. Null for an ordinary failure, or a malformed report.
+ */
+export function engineFault(result: { [key: string]: unknown }): { type: string; at?: string; in?: string } | null {
+  const f = result.fault as { type?: unknown; at?: unknown; in?: unknown } | undefined;
+  if (!f || typeof f !== "object" || typeof f.type !== "string" || !/^\w{1,80}$/.test(f.type)) return null;
+  const frame = (v: unknown) => (typeof v === "string" && FRAME.test(v) ? v : undefined);
+  return { type: f.type, at: frame(f.at), in: frame(f.in) };
+}
+
+/**
+ * The engine, with every failed command in the app's log: the command, the plain message the owner saw and, for an
+ * unexpected failure ("Something went wrong (TypeError)"), the exception type and where it happened.
+ */
+export function loggedEngine(run: EngineRunner, warn: (event: string, fields: Record<string, unknown>) => void): EngineRunner {
+  return async (args, onProgress) => {
+    const result = await run(args, onProgress);
+    if (!result.ok) {
+      const fault = engineFault(result);
+      warn("engine.failed", { command: args[0], error: result.error, ...(fault ? { fault } : {}) });
+    }
+    return result;
+  };
+}
+
 export type RestoreDeps = {
   engine: EngineRunner;
   stateDir: string;

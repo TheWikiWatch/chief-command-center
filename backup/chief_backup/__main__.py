@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from . import archive, crypto, restore
@@ -53,6 +55,25 @@ def _list(dest: Path) -> dict:
             }
         )
     return {"ok": True, "backups": items}
+
+
+def fault(exc: BaseException) -> dict:
+    """Where an unexpected failure happened, for the app's log: the exception's type and the innermost frame as
+    `module.py:line:function`, and the innermost frame in this package when that one is elsewhere (the standard library,
+    a dependency). File names only: no folders, no values, no message (it can hold paths or data)."""
+    frames = list(traceback.walk_tb(exc.__traceback__))
+
+    def where(frame, line: int) -> str:
+        return f"{os.path.basename(frame.f_code.co_filename)}:{line}:{frame.f_code.co_name}"
+
+    out: dict = {"type": type(exc).__name__}
+    if frames:
+        out["at"] = where(*frames[-1])
+        package = os.path.dirname(os.path.abspath(__file__))
+        ours = [f for f in frames if os.path.dirname(os.path.abspath(f[0].f_code.co_filename)) == package]
+        if ours and ours[-1] is not frames[-1]:
+            out["in"] = where(*ours[-1])
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -133,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     except crypto.BadPassphrase as exc:
         result = {"ok": False, "error": str(exc), "code": "passphrase"}
     except Exception as exc:  # a plain message, never a traceback with paths or data
-        result = {"ok": False, "error": f"Something went wrong ({type(exc).__name__})."}
+        result = {"ok": False, "error": f"Something went wrong ({type(exc).__name__}).", "fault": fault(exc)}
     sys.stdout.write(json.dumps(result) + "\n")
     return 0 if result.get("ok") else 1
 
