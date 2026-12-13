@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-13 · 0.1.58
+
+Going back to the version before a Hermes upgrade shows each step on the update card with its percent ("Unpacking the backup from before the update…", "Putting your data from before the update back…"). The backup taken before going back says it is for going back and that the current setup is kept, instead of the forward update's wording. A failed go-back shows its reason once, in the Go back row, and its Try again goes back again instead of starting a forward update.
+
+A leftover gateway.pid whose number Windows gave to another program no longer stops going back with "Chief is still running"; a live gateway still does. When the backup engine fails unexpectedly, the app log names the exception and where it happened (`engine.failed`) while the owner still sees a plain message. Undoing a return that Windows refused removes the older settings file when there was none before. After going back, the app log says where the safety backup of the newer data is.
+
+A reply being written now lays out exactly like the finished reply, with the cursor right after the last word, so nothing jumps when the stored reply arrives. Every button in Settings → Backup & updates is at least 44 px tall with a mouse too. A release is refused from a checkout that converts line endings, so the package carries the repository's bytes (0.1.57 was built from such a checkout).
+
 ## 2026-12-13 · 0.1.57 (Hermes 1.0.3)
 
 Hermes moves from 0.23.1 to 1.0.3 through the ordinary release path. The patch queue was refreshed for 1.0.3. 0001 (breakaway `gateway start`) is dropped because the app supervises `gateway run` itself. The two patches written for the managed transfer controller are left out (`app-owned-startup` and `canonical-windows-owner`): they let the gateway start only inside that controller's private workspace, and the controller stays merged but off.
