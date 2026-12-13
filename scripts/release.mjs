@@ -28,6 +28,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import net from "node:net";
 import path from "node:path";
 
+import { lineEndingProblem } from "./line-endings.mjs";
 import { slimEnv } from "./slim-env.mjs";
 
 const repo = path.resolve(import.meta.dirname, "..");
@@ -85,6 +86,8 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`--version must look like 1.2.3 (got 
 
 const git = (...a) => run("git", a, { capture: true }).stdout.trim();
 const dirty = git("status", "--porcelain");
+// The package carries the committed bytes: a checkout that converts line endings is refused (scripts/line-endings.mjs).
+const lineEndings = lineEndingProblem(run("git", ["ls-files", "--eol"], { capture: true }).stdout);
 const branch = git("branch", "--show-current");
 
 // The manifest describes Hermes from hermes/pin.json, but the package carries the payload: they must agree.
@@ -116,13 +119,14 @@ if (flag("plan")) {
   const prov = payloadProvenance();
   console.log(prov.error ? `Payload provenance: ${prov.error}` : `Payload provenance: matches (tree ${prov.tree.slice(0, 12)})`);
   console.log(`Branch: ${branch}${dirty ? " (uncommitted changes: commit them before releasing)" : " (clean)"}`);
+  console.log(`Line endings: ${lineEndings || "as committed"}`);
   console.log(`Dev server: ${(await devServer()) ? "RUNNING (stop it first: it shares the build folder)" : "stopped"}`);
   for (const k of need) console.log(`  ${k}: ${local[k]}${notFound.includes(k) ? "   ← NOT FOUND" : ""}`);
   console.log(`  testerCert: ${local.testerCert ? local.testerCert + (existsSync(local.testerCert) ? "" : "   ← NOT FOUND") : "(none: no tester setup zip)"}`);
   console.log(`  googleClient: ${local.googleClient ? local.googleClient + (existsSync(local.googleClient) ? "" : "   ← NOT FOUND") : "(none: Google connects through Quick only)"}`);
   const gh = run("gh", ["repo", "view", local.releasesRepo, "--json", "visibility"], { capture: true, allowFail: true });
   console.log(`Releases repository: ${gh.status === 0 ? JSON.parse(gh.stdout).visibility.toLowerCase() + ", reachable with your gh login" : "NOT reachable (gh auth login?)"}`);
-  process.exit(notFound.length || mismatch || prov.error || gh.status !== 0 ? 1 : 0);
+  process.exit(notFound.length || mismatch || prov.error || lineEndings || gh.status !== 0 ? 1 : 0);
 }
 
 if (opt("promote")) {
@@ -141,6 +145,7 @@ if (!notes) fail('Say what changed: --notes "…" (testers see it on the update 
 if (notFound.length) fail(`Not found: ${notFound.map((k) => `${k} (${local[k]})`).join(", ")}`);
 if (branch !== "main") fail(`Release from main (you're on ${branch}).`);
 if (dirty) fail("Commit (or discard) your changes first: a release is built from what's committed.");
+if (lineEndings) fail(lineEndings);
 if (await devServer()) fail("The dashboard dev server (3100 or 3102) is running; stop it first. It shares apps/web/.next with the build.");
 const mismatch = hermesMismatch();
 if (mismatch) fail(mismatch);
