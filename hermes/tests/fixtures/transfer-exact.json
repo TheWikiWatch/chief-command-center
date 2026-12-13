@@ -1,0 +1,308 @@
+{
+  "accepted": [
+    {
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "a2595221bdc1f7a6a99b8cc829f183d6cc0c8975126f6e8da46e1643506ecb2e",
+      "fields": {
+        "transaction": "d8e091657b8f4564de44e5bd027d3528",
+        "phase": "forward",
+        "owner": "b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e",
+        "installation": "00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5",
+        "scope": "29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680",
+        "observation": "3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c",
+        "profiles": ".,auxiliary,chief",
+        "issuedMs": "1800000000123",
+        "expiresMs": "1800000120123",
+        "permissions": "verified-exact",
+        "previousConnectors": "1",
+        "candidateConnectors": "1",
+        "unresolved": "0",
+        "historical": "442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262",
+        "previous": "05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03",
+        "candidate": "796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b",
+        "oauth": "260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666",
+        "capabilities": "4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3",
+        "inventory": "e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e"
+      },
+      "nowMs": 1800000000128
+    },
+    {
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=return\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=57ed8cae076209d7de0d02176148981f5fb330deef4fcf3611c8c5b1b0a5f0e0\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "739e7dd6dd772eb4779625637bf1751b6f2a6129c1391c45ebf0318c8a4c4900",
+      "fields": {
+        "transaction": "d8e091657b8f4564de44e5bd027d3528",
+        "phase": "return",
+        "owner": "b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e",
+        "installation": "00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5",
+        "scope": "29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680",
+        "observation": "57ed8cae076209d7de0d02176148981f5fb330deef4fcf3611c8c5b1b0a5f0e0",
+        "profiles": ".,auxiliary,chief",
+        "issuedMs": "1800000000123",
+        "expiresMs": "1800000120123",
+        "permissions": "verified-exact",
+        "previousConnectors": "1",
+        "candidateConnectors": "1",
+        "unresolved": "0",
+        "historical": "442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262",
+        "previous": "05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03",
+        "candidate": "796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b",
+        "oauth": "260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666",
+        "capabilities": "4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3",
+        "inventory": "e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e"
+      },
+      "nowMs": 1800000000128
+    },
+    {
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=prepared\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=e0efe19778c3e41a7304af591e85363b75f8724d2abef1b8b5a0c0dfcfc981c2\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "b44b52b1324b4463dd28b738734068256092ee6787ac2d0be31802a423d2100b",
+      "fields": {
+        "transaction": "d8e091657b8f4564de44e5bd027d3528",
+        "phase": "prepared",
+        "owner": "b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e",
+        "installation": "00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5",
+        "scope": "29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680",
+        "observation": "e0efe19778c3e41a7304af591e85363b75f8724d2abef1b8b5a0c0dfcfc981c2",
+        "profiles": ".,auxiliary,chief",
+        "issuedMs": "1800000000123",
+        "expiresMs": "1800000120123",
+        "permissions": "verified-exact",
+        "previousConnectors": "1",
+        "candidateConnectors": "1",
+        "unresolved": "0",
+        "historical": "442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262",
+        "previous": "05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03",
+        "candidate": "796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b",
+        "oauth": "260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666",
+        "capabilities": "4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3",
+        "inventory": "e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e"
+      },
+      "nowMs": 1800000000128
+    },
+    {
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=healthy\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=a49b39f9290af8017d992ea4743d7f523622e13245ea2496deb43d60c4657962\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "45040418280419d28ae0922d946c0b54323c6965457162bb08db58415cd40be4",
+      "fields": {
+        "transaction": "d8e091657b8f4564de44e5bd027d3528",
+        "phase": "healthy",
+        "owner": "b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e",
+        "installation": "00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5",
+        "scope": "29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680",
+        "observation": "a49b39f9290af8017d992ea4743d7f523622e13245ea2496deb43d60c4657962",
+        "profiles": ".,auxiliary,chief",
+        "issuedMs": "1800000000123",
+        "expiresMs": "1800000120123",
+        "permissions": "verified-exact",
+        "previousConnectors": "1",
+        "candidateConnectors": "1",
+        "unresolved": "0",
+        "historical": "442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262",
+        "previous": "05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03",
+        "candidate": "796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b",
+        "oauth": "260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666",
+        "capabilities": "4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3",
+        "inventory": "e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e"
+      },
+      "nowMs": 1800000000128
+    }
+  ],
+  "rejected": [
+    {
+      "name": "changed-transaction",
+      "wire": "chief.connector.exact.v2\ntransaction=bb7219e293324482b34e5d9e3f04db00\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "badea04833bfd02d151fa4ee5169260d71873b21d5d58a484114cb8cb8efed42",
+      "source": 0
+    },
+    {
+      "name": "changed-phase",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=return\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "766336d100f46bea69a6c3828a0ab19eff964d521820f708001b050873989c46",
+      "source": 0
+    },
+    {
+      "name": "changed-owner",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=5edf3694a27d51dc45e796ceb9af146b504898cf7ce6fe67af164af46b6dbc37\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "099a0cc7c6edeed703e9b267791e9fddfcddc64838ee49e170caebf97c60c7a1",
+      "source": 0
+    },
+    {
+      "name": "changed-installation",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=8c4ddb7b50da9acc4bd72a2ba776d111414b88ddea8b16ddd7c21d345a3437c6\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "5ab5baf37428e62f98123dc976caf3f79ddea2b20641391608283bdc891a6c19",
+      "source": 0
+    },
+    {
+      "name": "changed-scope",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=fa5c1757d62c8a8e169e431d93c8e79b0c7401f0e58e5292a9f8a25d10a921e1\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "d153bac1058d9c277a0465b2d676be2e20815cd7231e618662c6bbc717792ae5",
+      "source": 0
+    },
+    {
+      "name": "changed-observation",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=e9f5b35c936290ad54a520b018c952e824593cc0e09030545a9d1b69835fa902\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "3d7e2225f6f958c3fd2b173f1c4b5acb4914a42a6087e3e670a6ebd112bf16cc",
+      "source": 0
+    },
+    {
+      "name": "changed-profiles",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "acb831662237299a6a018c3ba9a7f5a54dbb9de372c1c522858a15f23f9e2577",
+      "source": 0
+    },
+    {
+      "name": "changed-issuedMs",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000122\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "ef32e9edda6aa3c887dc31dd8f274dfd2a90f3b4362b726eed90aa20aa963238",
+      "source": 0
+    },
+    {
+      "name": "changed-expiresMs",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120122\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "7867f5a636627c2e458b3029de1a39e5e511b2f27815d88935579daf5e037a33",
+      "source": 0
+    },
+    {
+      "name": "changed-permissions",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-empty\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "3df3feabb140f1de5f2c307e16e9e48a8b787edd20c5cc577d0108d631a38c25",
+      "source": 0
+    },
+    {
+      "name": "changed-previousConnectors",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=0\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "9163b32367f66b42060d5e7cc340c84adab894856f1f5c6fe67efeb1a3bfc9fc",
+      "source": 0
+    },
+    {
+      "name": "changed-candidateConnectors",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=2\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "bfba7a46fd00f89a6ad4f8841f4b59dabe4c06e42a36d4d2b7deaff9b265d7b8",
+      "source": 0
+    },
+    {
+      "name": "changed-unresolved",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=1\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "fc783c3ff84cf092de0c0d559375fb4c0551377a93c6ae2b6786c2eb5b0e648a",
+      "source": 0
+    },
+    {
+      "name": "changed-historical",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=591fa26428cd04a876eb88f5f48c9d7118fa90b83146b11911d609121b5c37fe\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "605f5707eb1c03d9a3ee7d9aa91058f16129ffbec2736486ef6abc23b7371cb4",
+      "source": 0
+    },
+    {
+      "name": "changed-previous",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=e651e0c29b9e2d5fac5434f448958c1f502253d69eb5be582931530c61ac4b6c\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "e2385a66fd059ea4af2e246c6955b1b47bb7e208b6b7d7ad0e43011b555afe11",
+      "source": 0
+    },
+    {
+      "name": "changed-candidate",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=f90d1b768e609abbf284ff9b84a79b87ca09fcb1249920ed018db573937c9fcf\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "51d8674afd4db4a96f940da8b6686e8f0ad9a0f22ef56c86d24ecb2301e0ccf3",
+      "source": 0
+    },
+    {
+      "name": "changed-oauth",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=e128e2b0c62bf195d9c1219c04d1e72179e4b16d656c2d8bd09841e9e7a35737\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "505bbe7a8e574a16370f9ade8a351a887586daac60cd0ba5a00574bc5d9faa2a",
+      "source": 0
+    },
+    {
+      "name": "changed-capabilities",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=cbe70a770578aa7d77a33b4faebf46c8be40d39074162ab1da365507f8d3a48d\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "97a516d77972ffa35238c4c221e8a45e994afb7eb69785f1e290ab78d3af3034",
+      "source": 0
+    },
+    {
+      "name": "changed-inventory",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=08756b42b7b1482dfde43853a400b8ffd2e290756c2984fbf08d06e5badf877a\n",
+      "digest": "f73658bb6fa1977ea6ef97f6295ec01585586bc1f0ce9eb915d85e41f65be86b",
+      "source": 0
+    },
+    {
+      "name": "stale-role",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=return\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=57ed8cae076209d7de0d02176148981f5fb330deef4fcf3611c8c5b1b0a5f0e0\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "739e7dd6dd772eb4779625637bf1751b6f2a6129c1391c45ebf0318c8a4c4900",
+      "source": 0
+    },
+    {
+      "name": "duplicate",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\npermissions=verified-exact\n",
+      "digest": "f2f9b24b1b1d3df9d15fd0ae683e981fd6b8ef0b763c22858cc23b6a639c9213",
+      "source": 0
+    },
+    {
+      "name": "missing-owner",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "5a2ca821df9e9184bbee0183661892c35a9601a89d5c34862f5babb19f57224d",
+      "source": 0
+    },
+    {
+      "name": "wrong-domain",
+      "wire": "chief.connector.exact.v1\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "a8e38fe53f53270a1e625a05d9aa7843b5259fb714e39559c91765d85ae77f7a",
+      "source": 0
+    },
+    {
+      "name": "zero-pin",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=0000000000000000000000000000000000000000000000000000000000000000\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "5c7251180fa4867c652254b092bcf35f57d5b1762623620632333a4dee3e6874",
+      "source": 0
+    },
+    {
+      "name": "same-pin",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "75e04ee1be0be0f41ac2df6f8de5ac28a2649ede25213157c61b813b4576f93e",
+      "source": 0
+    },
+    {
+      "name": "extra",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\nauthority=true\n",
+      "digest": "5b9d132195bab8516467740e77dc0f01b0632a7090a989a3e6b20fa5937ed4cb",
+      "source": 0
+    },
+    {
+      "name": "unterminated",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e",
+      "digest": "90f728fdab24d3430b6d126fc0f25b87e6f50f6d354e7810f3e7cad5629e4859",
+      "source": 0
+    },
+    {
+      "name": "crlf",
+      "wire": "chief.connector.exact.v2\r\ntransaction=d8e091657b8f4564de44e5bd027d3528\r\nphase=forward\r\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\r\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\r\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\r\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\r\nprofiles=.,auxiliary,chief\r\nissuedMs=1800000000123\r\nexpiresMs=1800000120123\r\npermissions=verified-exact\r\npreviousConnectors=1\r\ncandidateConnectors=1\r\nunresolved=0\r\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\r\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\r\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\r\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\r\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\r\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\r\n",
+      "digest": "44a8958b35873097e87b0172a4b8853fd8415dcbee0953d13fa68fb863ded0ce",
+      "source": 0
+    },
+    {
+      "name": "owner-installation",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "d03050b7b1ad9135bc28496c381cf03c23ae6662e4d0ddaba60ca5c0e2463052",
+      "source": 0
+    },
+    {
+      "name": "decimal-padding",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=01800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "ef7a026d79f435d52bca82adc8d6c219ebb4e80d71a720b5ebf15f5855e87659",
+      "source": 0
+    },
+    {
+      "name": "duplicate-profile",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,chief,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "acf4ef9310f6cae403125bdc9b4ed92a347db03f2bc6bd9dc78a08f4ca73636c",
+      "source": 0
+    },
+    {
+      "name": "extra-order",
+      "wire": "chief.connector.exact.v2\ntransaction=d8e091657b8f4564de44e5bd027d3528\nphase=forward\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,chief,auxiliary\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "82a6f3b1dde503062078b2c76b3f256b62b990ec2ff1c0d6242507f17f284d25",
+      "source": 0
+    },
+    {
+      "name": "swapped",
+      "wire": "chief.connector.exact.v2\nphase=forward\ntransaction=d8e091657b8f4564de44e5bd027d3528\nowner=b492b47e54febeae09532f85b82aab7051e2fcaac9479a495b472d20b5a2373e\ninstallation=00091ac4571f4abd44dac2da842ec9d8c5c25b0529dd301f3ac25fb3c4a2d2b5\nscope=29710196a4845d161643b0221693559729bb12f0f215f8da91ed384f45298680\nobservation=3ef3d34c70bcdf6bf86906b518bc05d49fc4ee098ebbb73f41acee14f93ac84c\nprofiles=.,auxiliary,chief\nissuedMs=1800000000123\nexpiresMs=1800000120123\npermissions=verified-exact\npreviousConnectors=1\ncandidateConnectors=1\nunresolved=0\nhistorical=442e5211fa29c5cdcf3f156b0508105c0284e82a61f599323b2064d730687262\nprevious=05bd6fea46ca2ae60c295b9e0926fb7333bc2cf7153d51d01c4b8f739e0afa03\ncandidate=796c1097a29ded8084019b11f06a6e505880cbd125acbb11ec8be2963054959b\noauth=260948ef442ea93b5f650c87b452641893c20d3c75d6920e3254eeff04cfc666\ncapabilities=4adec083369951879a7b662c93803e90fe2378c777a40e3ed2408a80c4b4f1e3\ninventory=e33fc334e77f241b9a32779405017b9ec451bde1ac93f9010f339cf190f7550e\n",
+      "digest": "6b5c465379b2553b6f794e31362f598c2b1b351c153ab9c40c25cb2111c16fe7",
+      "source": 0
+    }
+  ]
+}

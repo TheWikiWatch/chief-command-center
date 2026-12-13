@@ -1,0 +1,165 @@
+// Synthetic issuer and caller for offline tests only. No activation or registry API.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using Head = ChiefUpdater.AuthorityStore.Head;
+using Measurement = ChiefUpdater.DurableWitness.Measurement;
+using Window = ChiefUpdater.DurableWitness.Window;
+
+namespace ChiefUpdater;
+
+sealed class HolderProbe : DurableWitness.IHost
+{
+    const string Install="synthetic installation";
+    readonly bool back;
+    readonly long start;
+    readonly string mode, tx;
+    string Base => Environment.CurrentDirectory;
+    string Local => Path.Combine(Base,"restored");
+    public string Root => mode=="nested"?Path.Combine(Local,"bad"):
+        Path.Combine(Base,mode=="other-root"?"copy":"private");
+    public string[] RestoreRoots => new[]{mode=="wrong-root"?Base:Local};
+    public string Owner => Hash(mode=="wrong-owner"?"other account":"fixture account");
+    public string Installation => Hash(mode=="wrong-install"?"other installation":Install);
+    static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
+    static string Hash(string s) => AuthorityStore.Pin(Bytes(s));
+    static string D(long n) => n.ToString(CultureInfo.InvariantCulture);
+    string Key => back?"return":"forward";
+    long Generation => back?9:8;
+    string Seal => mode.StartsWith("account-",StringComparison.Ordinal)?
+        Reservation.Commitment(LocalState(),Facts(Hash("fixture challenge"))):Hash("independent seal "+Key);
+    string Proof => Hash("recorded "+Key);
+    static string Scope => Hash("verified scope");
+
+    HolderProbe(string mode,bool back,long start) {
+        this.mode=mode; this.back=back; this.start=start;
+        tx=Hash(mode=="other-tx"?"other":"fixture").Substring(0,32);
+    }
+    static void Need(bool ok) { if(!ok) throw new InvalidOperationException("Synthetic check failed."); }
+    public void RequireCurrent(string transaction,bool returning) {
+        Need(transaction==tx && returning==back && mode!="lost");
+    }
+    public Window Authorize(string transaction,bool returning) {
+        RequireCurrent(transaction,returning);
+        string seal=mode=="prepare" || mode=="blank"?"":mode=="seal-drift"?Hash("different"):Seal;
+        return new Window(mode=="floor"?7:Generation,mode=="expired"?start-1000:start+1800000,seal,
+            back?(mode=="wrong-prior"?Hash("wrong"):Hash("recorded forward")):"","");
+    }
+    static Dictionary<string,byte[]> Packets() => new() {
+        ["launch"]=Bytes("fixture transfer"),["evidence"]=Bytes("fixture evidence"),["owner"]=Bytes("fixture owner")
+    };
+    long End => start+1200000;
+    byte[] Frame(string phase,string nonce,string head) {
+        var packets=Packets();
+        const string profiles="[\".\",\"chief\"]";
+        string grants=Hash("{\"domain\":\"chief.oauth.56.v1\",\"grants\":[],\"profiles\":"+profiles+"}");
+        string routes=Hash("{\"domain\":\"chief.capabilities.56.v1\",\"profiles\":"+profiles+",\"routes\":[]}");
+        return Bytes("chief.receipt.first-start.v1\ntransaction="+tx+"\nphase="+phase+"\nchallenge="+nonce+
+            "\nscope="+Scope+"\nobservation="+Hash("observed "+nonce)+"\nissuedMs="+D(start)+
+            "\nexpiresMs="+D(End)+"\nissuedTicks="+D(621355968000000000L+start*10000)+
+            "\nexpiresTicks="+D(621355968000000000L+End*10000)+"\ngeneration="+D(Generation)+
+            "\nhead="+head+"\nprofiles=.,chief\ninventory="+Hash("empty")+
+            "\nprevious="+Hash("prior")+"\ncandidate="+Hash("proposed")+
+            "\npermissions=verified-empty\npreviousConnectors=0\ncandidateConnectors=0\nunresolved=0"+
+            "\noauth="+grants+"\ncapabilities="+routes+"\nlaunch="+AuthorityStore.Pin(packets["launch"])+
+            "\nevidence="+AuthorityStore.Pin(packets["evidence"])+"\nowner="+AuthorityStore.Pin(packets["owner"])+"\n");
+    }
+    public Measurement Measure(string transaction,string phase,string nonce,string head) {
+        RequireCurrent(transaction,false);
+        Need(mode!="no-measurement");
+        return new Measurement(mode=="digest-drift"?Hash("stale"):AuthorityStore.Pin(Frame(phase,nonce,head)),
+            mode=="future"?start+300000:start,mode=="late"?start+2300000:mode=="old"?start+1:End,
+            mode=="scope-drift"?Hash("different scope"):Scope,Hash("observed "+nonce),"");
+    }
+    Head Reserved() => new(Generation,"reserved",Seal,Hash("local reserved "+Key),"","");
+    Head Claimed() => new(Generation,"claiming",Seal,Hash("local reserved "+Key),Hash("intent "+Key),Hash("spend "+Key));
+    Head Spent() => new(Generation,"spent",Seal,Hash("local reserved "+Key),Hash("intent "+Key),Hash("spend "+Key));
+    Reservation.Measurement Facts(string nonce) => new Reservation.Measurement {
+        Challenge=nonce, Generation=Generation, Expires=621355968000000000L+End*10000,
+        TrustedIssuer=true, EmptyOnBoth=true, Account=AuthorityStore.Pin(File.ReadAllBytes(Path.Combine(Local,"account.bin"))),
+        Identity=Installation, Signer=Hash("signer"), SecurityFloor=Hash("floor"), Lease=Hash("lease"),
+        Roster=Hash("roster"), PreviousRoutes=Hash("earlier"), ProposedRoutes=Hash("proposed"),
+        Schedule=Hash("idle"), ProfileAndMedia=Hash("complete"), EarlierRecovery=Hash("original")
+    };
+    PairedRegistration.Observation LocalState() => new PairedRegistration.Observation {
+        Transaction=tx,Challenge=Hash("fixture challenge"),Offer=Hash("offer"),Binding=Hash("binding"),
+        Route="reserved",ManagedSha256=Hash("managed"),Data=Hash("cold"),Cold=Hash("cold"),
+        Backup=Hash("backup"),Readback=Hash("backup"),Authenticated=true,Exclusive=true,TrustedMedia=true,
+        OwnerVerified=true,FloorAllowsReturn=true,PriorMetadataVerified=true,Writers=0,Pending=0,
+        Stopped=true,Continuity=true
+    };
+    string Account(DurableWitness witness) {
+        string path=Path.Combine(Local,"local");
+        if(mode=="account-issue") AuthorityStore.CreateRoot(path);
+        using var store=new AuthorityStore(path,witness,Facts);
+        if(mode=="account-issue") {
+            Need(store.Issue(LocalState(),Hash("fixture challenge"))==Seal);
+            return "reserved";
+        }
+        if(mode=="account-check") return "status-"+store.InspectOnly().Status;
+        Need(mode=="account-spend");
+        store.RequireCurrent(Seal,Generation,"");
+        store.RecordOnce(Seal,Generation,Hash("intent"));
+        store.ConsumeOnce(Seal,Generation,Hash("intent"));
+        witness.Record(Proof);
+        return "spent";
+    }
+    static void Wait() {
+        Console.WriteLine("ready");
+        Need(Console.ReadLine()=="continue");
+    }
+    string Execute(string nonce) {
+        if(mode=="provision" || mode=="nested") {
+            Directory.CreateDirectory(Local);
+            DurableWitness.Provision(this,7);
+            return "provisioned";
+        }
+        var store=new DurableWitness(this,tx,back);
+        if(mode.StartsWith("account-",StringComparison.Ordinal)) return Account(store);
+        switch(mode) {
+            case "prepare": case "wrong-prior": case "floor": case "expired":
+                store.Prepare(); return "prepared";
+            case "latest": case "wrong-owner": case "wrong-install": case "other-tx":
+            case "other-root": case "wrong-root": case "lost":
+                return store.Latest().Phase;
+            case "reserve": case "reserve-race": case "blank": case "seal-drift":
+                if(mode=="reserve-race") Wait();
+                store.CompareExchange(new Head(Generation-1,"clear","","","",""),Reserved());
+                return "reserved";
+            case "claim": store.CompareExchange(Reserved(),Claimed()); return "claiming";
+            case "spend": store.CompareExchange(Claimed(),Spent()); return "spent";
+            case "record": store.Record(Proof); return "recorded";
+            case "inspect": Need(store.Recorded(Proof)); return "recorded";
+            case "revoke": store.Revoke(); return "revoked";
+            case "challenge": case "future": case "late": case "old": case "no-measurement":
+                return store.IssueChallenge("prepared");
+            case "healthy": return store.IssueChallenge("healthy");
+            case "receipt": case "receipt-race": case "healthy-receipt": case "altered": case "scope-drift":
+            case "digest-drift": case "old-nonce":
+                if(mode=="receipt-race") Wait();
+                string phase=mode=="healthy-receipt"?"healthy":"prepared";
+                string head=AuthorityStore.Pin(store.LatestHead(tx));
+                string challenge=mode=="old-nonce"?Hash("caller-chosen"):nonce;
+                Need(store.Scope(phase,challenge)==Scope);
+                byte[] wire=Frame(phase,challenge,head);
+                if(mode=="altered") wire[0]^=1;
+                var outcome=ReceiptProtocol.Compare(wire,Packets(),tx,phase,challenge,Scope,Hash("observed "+challenge),
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),store);
+                Need(outcome.Activation=="stop");
+                return "matched-stop";
+            default: throw new InvalidOperationException();
+        }
+    }
+    public static int Main(string[] args) {
+        try {
+            var probe=new HolderProbe(args[0],args[1]=="R",long.Parse(args[2],CultureInfo.InvariantCulture));
+            Console.WriteLine(probe.Execute(args.Length>3?args[3]:""));
+            return 0;
+        } catch(Exception) {
+            Console.WriteLine("held");
+            return 3;
+        }
+    }
+}

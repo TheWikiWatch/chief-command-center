@@ -17,12 +17,12 @@ internal static partial class ManagedTransfer
 {
     internal sealed class Scope
     {
-        internal readonly string Root, ReceiptRoot, Records, Layout, Transaction, Inventory, OriginalData, LaterData;
+        internal readonly string Root, ReceiptRoot, Records, Layout, Transaction, Inventory, OriginalData, LaterData, Connectors;
         internal readonly string[] Members;
         internal readonly bool Return;
 
         internal Scope(string root, string receipts, string records, string layout,
-            string transaction, string inventory, string[] members, bool returning, string baseline, string later)
+            string transaction, string inventory, string[] members, bool returning, string baseline, string later, string connectors = "")
         {
             Need((layout == "standard" || layout == "adopted") && Hex(transaction, 32) &&
                  Hex(inventory) && members.Length > 0 && Hex(baseline) &&
@@ -36,6 +36,8 @@ internal static partial class ManagedTransfer
                        !b.StartsWith(a, StringComparison.OrdinalIgnoreCase);
             }
             Need(Separate(root, receipts) && Separate(root, records) && Separate(receipts, records));
+            Need(connectors == "" || Hex(connectors));
+            Connectors = connectors;
             OriginalData = baseline;
             LaterData = later;
             Root = root;
@@ -110,7 +112,9 @@ internal static partial class ManagedTransfer
     {
         Need(snapshot.Status == "spent" && snapshot.Generation > 0 &&
              Hex(snapshot.Seal) && Hex(snapshot.Intent) && Hex(receipt));
-        return Fingerprint("chief.registration.spent.v1", scope.Transaction, scope.Layout, scope.Inventory,
+        string origin = scope.Connectors == "" ? "chief.registration.spent.v1" :
+            "chief.registration.spent.exact.v2:" + scope.Connectors;
+        return Fingerprint(origin, scope.Transaction, scope.Layout, scope.Inventory,
             scope.OriginalData, scope.LaterData, scope.Return ? "paired-return" : "reserved", snapshot.Generation.ToString(
                 System.Globalization.CultureInfo.InvariantCulture), snapshot.Seal, snapshot.Intent, receipt);
     }
@@ -185,7 +189,15 @@ internal static partial class ManagedTransfer
         {
             Stable();
             var m = host.Measure(nonce);
-            Need(m.Challenge == nonce && m.EmptyOnBoth && m.TrustedIssuer);
+            Need(m.Challenge == nonce && m.TrustedIssuer && m.Connection == null);
+            if (plan.Connectors == "") Need(m.EmptyOnBoth && !(host is ExactAccess.IAuthority));
+            else
+            {
+                Need(!m.EmptyOnBoth && host is ExactAccess.IAuthority);
+                m.Connection = ExactAccess.Read((ExactAccess.IAuthority)host, plan.Transaction,
+                    plan.Return ? "return" : "forward", nonce, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                Need(m.Connection.Inventory == plan.Connectors && ExactAccess.Matches(m));
+            }
             Stable();
             return m;
         }
@@ -208,7 +220,7 @@ internal static partial class ManagedTransfer
             if (prior != null)
             {
                 var p = prior.Window;
-                Need(!p.Return && p.OriginalData == plan.OriginalData && p.Transaction == plan.Transaction && p.Layout == plan.Layout &&
+                Need(!p.Return && p.Connectors == plan.Connectors && p.OriginalData == plan.OriginalData && p.Transaction == plan.Transaction && p.Layout == plan.Layout &&
                      p.Root == plan.Root && !String.Equals(p.Records, plan.Records, StringComparison.OrdinalIgnoreCase) &&
                      !String.Equals(p.ReceiptRoot, plan.ReceiptRoot, StringComparison.OrdinalIgnoreCase) &&
                      s.RestoredAndVerified && s.RecoveryConsumed && Hex(s.Retained) &&
@@ -223,6 +235,8 @@ internal static partial class ManagedTransfer
             s.Binding = Fingerprint("chief.registration.window.v1", s.Binding, plan.Inventory,
                 plan.Transaction, plan.Layout, plan.Root, plan.ReceiptRoot, plan.Records,
                 plan.OriginalData, plan.LaterData, previous);
+            if (observed.Connection != null)
+                s.Binding = Fingerprint("chief.registration.exact.v2", s.Binding, plan.Connectors, observed.Connection.Commitment);
             Stable();
             return s;
         }

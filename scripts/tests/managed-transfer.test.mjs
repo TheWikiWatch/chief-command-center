@@ -6,6 +6,10 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import held from "../transfer/held-start.cjs";
+const { compareHeld } = held;
+import holderTests from "./fixtures/holder-tests.cjs";
 
 const tests = import.meta.dirname;
 const managed = path.resolve(tests, "../../apps/desktop/updater-helper/Managed");
@@ -44,7 +48,7 @@ function recordOnly(raw) {
     "            next = new MemoryStream();",
   ].join("\n"));
   replace("LockedPackage? prior", "IDisposable? prior");
-  replace("            var current = Inspect(deployment, from, plan.store);\n", "");
+  replace("            var current = Inspect(deployment, from, plan.store);\n", "            deployment.FinalInspection();\n");
   replace("deployment.AddClosedAsync(restore ? plan.prior : plan.file, current, restore)", "deployment.RequestSeen(restore)");
   replace("            Inspect(deployment, to, plan.store);\n", "");
   for (const field of ["PriorPin", "PreviousEngine", "ManagedEngine"]) {
@@ -52,6 +56,50 @@ function recordOnly(raw) {
   }
   assert.doesNotMatch(source, /WindowsDeployment|InstalledPackage|LockedPackage|AddClosedAsync|\.msix|System\.Diagnostics/);
   return source;
+}
+
+// Python produced the four claims. The C# test issuer holds the protected
+// journal outside its simulated restore root. Each method below runs in a
+// fresh process. The JS reader cannot mint a challenge or an expected pin.
+function crossRuntime(root, layout, claims) {
+  const call = (...args) => run(root, path.join(root, "Fixture.exe"), [layout, ...args.map(String)]);
+  const hash = data => createHash("sha256").update(data).digest("hex");
+  assert.equal(call("prepare","forward"), "spent");
+  for (const phase of ["prepared","healthy"]) {
+    const claim = Buffer.from(claims[phase]);
+    const source = Object.fromEntries(claim.toString("ascii").trimEnd().split("\n").slice(1).map(line => line.split("=")));
+    const tx = source.transaction;
+    const ticket = s => {
+      const [transaction, p, challenge, scope, observation, issuedMs, expiresMs, connectors] = s.split("|");
+      assert.equal(transaction, tx);
+      assert.equal(p, phase);
+      return {transaction,phase:p,challenge,scope,observation,issuedMs:Number(issuedMs),expiresMs:Number(expiresMs),connectors};
+    };
+    let used;
+    const holder = {
+      lease: () => hash("independent test lease"),
+      issueChallenge: () => ticket(call("issue",phase)),
+      recheckChallenge: (transaction,p,n) => ticket(call("recheck",p,n)),
+      expectedDigest: (transaction,p,n) => call("expected",p,n),
+      latestHead: () => Buffer.from(call("head",phase),"base64"),
+      useChallengeOnce(transaction,p,n,...fields) {
+        used = ["use",p,n,transaction,...fields];
+        return call(...used) === "used";
+      },
+    };
+    const observe = challenge => {
+      const [previous,candidate] = call("observed",phase,challenge).split("|");
+      const {scope,observation,profiles,inventory,oauth,capabilities} = source;
+      const packets = { launch:Buffer.from("test launch"), evidence:Buffer.from("test evidence"), owner:Buffer.from("test owner") };
+      return {transaction:tx,phase,challenge,scope,observation,issuedMs:Number(source.issuedMs),expiresMs:Number(source.expiresMs),
+        connectors:inventory,profiles,inventory,previous,candidate,oauth,capabilities,packets};
+    };
+    const wire = q => Buffer.from(call("wire",phase,q.challenge),"base64");
+    const result = compareHeld(holder,observe,wire,()=>({claim,expectedDigest:hash(claim)}));
+    assert.equal(result.activation,"stop");
+    assert.equal(result.digest,used[4]);
+    assert.throws(()=>call(...used), /failed startup-bridge/);
+  }
 }
 
 function compiler() {
@@ -90,14 +138,14 @@ function run(cwd, command, args) {
 
 test("Managed reservations and recovery use the recorded Windows boundary", {
   skip: process.platform !== "win32" && "Windows file identities and current-user data protection are required",
-}, t => {
+}, async t => {
   const { command, csc } = compiler();
   const root = mkdtempSync(path.join(tmpdir(), "chief-review-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const framework = path.join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319");
   const refs = ["mscorlib", "System", "System.Core", "System.Security"].map(name => path.join(framework, name + ".dll"));
   assert.ok(refs.every(name => existsSync(name)), "Windows .NET Framework 4.8 is required");
-  const names = ["AuthorityStore", "Reservation", "Observe103", "ManagedTransfer", "PairedRegistration"];
+  const names = ["AuthorityStore", "Reservation", "Observe103", "ManagedTransfer", "PairedRegistration", "ExactAccess", "ReceiptProtocol", "DurableWitness"];
   for (const name of names) {
     const raw = readFileSync(path.join(managed, name + ".cs"), "utf8");
     const code = name === "PairedRegistration" ? recordOnly(raw) : raw;
@@ -106,16 +154,45 @@ test("Managed reservations and recovery use the recorded Windows boundary", {
   }
   const fixture = readFileSync(path.join(tests, "fixtures", "managed-transfer.cs.in"), "utf8");
   writeFileSync(path.join(root, "Fixture.cs"), fixture);
-  run(root, command, [
+  writeFileSync(path.join(root, "Exact.cs"), readFileSync(path.join(tests, "fixtures", "managed-exact.cs.in")));
+  const compile = [
     "exec", csc, "/noconfig", "/nostdlib+", "/nologo", "/langversion:latest", "/nullable:enable",
-    "/define:CHIEF_PAIR_ONLY", "/target:exe", "/deterministic+", "/out:Fixture.exe", "/main:ChiefUpdater.Fixture",
-    ...refs.map(file => "/reference:" + file), ...names.map(name => name + ".cs"), "Fixture.cs",
-  ]);
+    "/define:CHIEF_PAIR_ONLY", "/target:exe", "/deterministic+",
+    ...refs.map(file => "/reference:" + file), ...names.map(name => name + ".cs"), "Fixture.cs", "Exact.cs",
+  ];
+  run(root, command, [...compile, "/out:Fixture.exe", "/main:ChiefUpdater.Fixture"]);
+  // The only inputs are synthetic records from the Python contract test.
+  // Use the same interpreter available to the repository's Python suite.
+  const synthetic = path.resolve(tests, "../../hermes/tests/test_transfer_exact.py");
+  const python = [process.env.pythonLocation, ...(process.env.PATH || "").split(path.delimiter)]
+    .filter(dir => dir && path.isAbsolute(dir) && !/\\WindowsApps(?:\\|$)/i.test(dir))
+    .map(dir => path.join(dir, "python.exe")).find(existsSync);
+  assert.ok(python, "Use the same Python installation as the repository tests.");
+  const claims = JSON.parse(run(root, python, ["-I","-B","-S","-c", [
+    "import runpy,sys,time,json,hashlib",
+    "produce=runpy.run_path(sys.argv[1])['fixture_claim']",
+    "now=int(time.time()*1000)",
+    "phases=['forward','return','prepared','healthy']",
+    "print(json.dumps({p:produce(phase=p,transaction='a'*32,issued_ms=now-2000,expires_ms=now+3600000,observation=hashlib.sha256(p.encode()).hexdigest()).decode('ascii') for p in phases}))",
+  ].join("\n"), synthetic]));
+  for (const phase of ["forward","return","prepared","healthy"]) {
+    assert.match(claims[phase], /^chief\.connector\.exact\.v2\n/);
+    writeFileSync(path.join(root, phase + ".wire"), claims[phase]);
+  }
   for (const layout of ["standard", "adopted"]) {
     const report = run(root, path.join(root, "Fixture.exe"), [layout]);
     assert.match(report, /^passed [1-9]\d* checks$/);
     t.diagnostic(layout + " " + report);
+    crossRuntime(root,layout,claims);
+    t.diagnostic(layout + " exact Python, C# and JavaScript startup receipts held and replay blocked");
   }
+  writeFileSync(path.join(root, "HolderProbe.cs"), readFileSync(path.join(tests, "fixtures", "HolderProbe.cs.in")));
+  run(root, command, [...compile, "HolderProbe.cs", "/out:HolderProbe.exe", "/main:ChiefUpdater.HolderProbe"]);
+  const result = await holderTests.exercise(path.join(root, "HolderProbe.exe"), root);
+  assert.equal(result.races, 2);
+  assert.equal(result.cases, 15);
+  assert.equal(result.refusalChecks, 70);
+  t.diagnostic(result.processes + " Windows processes, " + result.refusalChecks + " expected refusals");
 });
 
 // The alternate helper cannot be selected by an ordinary job, ambient build

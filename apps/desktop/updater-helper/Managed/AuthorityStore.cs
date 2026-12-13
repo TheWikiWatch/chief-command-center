@@ -24,7 +24,9 @@ internal sealed class AuthorityStore : Reservation.ILocal, Reservation.IAuthorit
     // fallback. CompareExchange returns only after durable commit of this exact transition.
     internal interface IWitness
     {
+        // Latest is historical. RequireActive additionally enforces current custody and permission mode.
         Head Latest();
+        void RequireActive(Head expected, string connectors);
         void CompareExchange(Head expected, Head next);
     }
 
@@ -271,22 +273,25 @@ internal sealed class AuthorityStore : Reservation.ILocal, Reservation.IAuthorit
     static string Facts(Measurement m) {
         string[] fields={m.Account,m.Identity,m.Signer,m.SecurityFloor,m.Lease,m.Roster,
             m.PreviousRoutes,m.ProposedRoutes,m.Schedule,m.ProfileAndMedia,m.EarlierRecovery};
-        Need(m.EmptyOnBoth && m.TrustedIssuer && m.Generation>0 && m.Expires>DateTime.UtcNow.Ticks &&
+        Need(ExactAccess.Matches(m) && m.TrustedIssuer && m.Generation>0 && m.Expires>DateTime.UtcNow.Ticks &&
             m.Expires<=DateTime.MaxValue.Ticks && fields.All(Hex) &&
             (m.LaterRecovery=="" || (Hex(m.LaterRecovery) && m.EarlierRecovery!=m.LaterRecovery)));
-        return Pin(Text.GetBytes(String.Join("|","chief.authority.facts.v1",Decimal(m.Generation),
-            Decimal(m.Expires),String.Join("|",fields),m.LaterRecovery)));
+        string facts = String.Join("|","chief.authority.facts.v1",Decimal(m.Generation),
+            Decimal(m.Expires),String.Join("|",fields),m.LaterRecovery);
+        if (m.Connection != null)
+            facts = String.Join("|","chief.authority.exact.v2",facts,m.Connection.Commitment);
+        return Pin(Text.GetBytes(facts));
     }
     Measurement Observe(string nonce) {
         Need(Hex(nonce));
         var src=observe(nonce);
         var m=new Measurement {
             Challenge=src.Challenge,Seal=src.Seal,Generation=src.Generation,Expires=src.Expires,
-            EmptyOnBoth=src.EmptyOnBoth,TrustedIssuer=src.TrustedIssuer,
+            EmptyOnBoth=src.EmptyOnBoth,TrustedIssuer=src.TrustedIssuer,Connection=src.Connection,
             Account=src.Account,Identity=src.Identity,Signer=src.Signer,SecurityFloor=src.SecurityFloor,
             Lease=src.Lease,Roster=src.Roster,PreviousRoutes=src.PreviousRoutes,ProposedRoutes=src.ProposedRoutes,
             Schedule=src.Schedule,ProfileAndMedia=src.ProfileAndMedia,EarlierRecovery=src.EarlierRecovery,
-            LaterRecovery=src.LaterRecovery
+            LaterRecovery=src.LaterRecovery,AccessScope=src.AccessScope,AccessObservation=src.AccessObservation
         };
         Need(m.Challenge==nonce);
         return m;
@@ -372,6 +377,8 @@ internal sealed class AuthorityStore : Reservation.ILocal, Reservation.IAuthorit
         var again=Read();
         Need(again.Status==current.Status && current.Witness.Same(again.Witness) &&
             m.Expires>DateTime.UtcNow.Ticks);
+        witness.RequireActive(current.Witness, m.Connection?.Inventory ?? "");
+        Need(m.Expires>DateTime.UtcNow.Ticks);
         m.Seal=current.Seal;
         return m;
     }

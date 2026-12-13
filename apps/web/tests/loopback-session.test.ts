@@ -52,23 +52,38 @@ describe("the desktop app's loopback session", () => {
     expect(cookie.toLowerCase()).toContain("samesite=strict");
   });
 
+  // The signed value is deterministic for one launch and millisecond. Keep
+  // unrelated launches distinct even if the runner clocks never advance.
   it("refuses an expired, forged or far-future ticket", async () => {
-    expect(await ticketValid(await makeTicket(SECRET, Date.now() - 120_000), SECRET)).toBe(false);
-    expect(await ticketValid(await makeTicket("c".repeat(64)), SECRET)).toBe(false);
-    expect(await ticketValid(`${Date.now() + 3_600_000}.${"0".repeat(64)}`, SECRET)).toBe(false);
-    expect(await ticketValid("junk", SECRET)).toBe(false);
-    expect(await ticketValid(await makeTicket(SECRET), SECRET)).toBe(true);
+    const secret = "b".repeat(64);
+    const now = 1_770_000_000_000;
+    expect(await ticketValid(await makeTicket(secret, now - 120_000), secret, now)).toBe(false);
+    expect(await ticketValid(await makeTicket("c".repeat(64), now), secret, now)).toBe(false);
+    expect(await ticketValid(`${now + 3_600_000}.${"0".repeat(64)}`, secret, now)).toBe(false);
+    expect(await ticketValid(await makeTicket(secret, now + 1), secret, now)).toBe(false);
+    expect(await ticketValid("junk", secret, now)).toBe(false);
+    expect(await ticketValid(await makeTicket(secret, now), secret, now)).toBe(true);
   });
 
   it("a ticket works once, and only for 15 seconds", async () => {
-    const ticket = await makeTicket(SECRET);
-    expect(await ticketValid(ticket, SECRET)).toBe(true);
-    expect(await ticketValid(ticket, SECRET)).toBe(false);
-    expect(await ticketValid(await makeTicket(SECRET, Date.now() - 16_000), SECRET)).toBe(false);
+    const secret = "d".repeat(64);
+    const now = 1_770_000_000_000;
+    const ticket = await makeTicket(secret, now);
+    expect(await ticketValid(ticket, secret, now)).toBe(true);
+    expect(await ticketValid(ticket, secret, now)).toBe(false);
+    expect(await ticketValid(await makeTicket(secret, now - 16_000), secret, now)).toBe(false);
+    expect(await ticketValid(await makeTicket(secret, now + 1), secret, now + 15_002)).toBe(false);
   });
 
   it("accepts the desktop app's own tickets and cookie name", async () => {
-    expect(await ticketValid(openTicket(SECRET), SECRET)).toBe(true);
+    const secret = "e".repeat(64);
+    const now = 1_770_000_000_000;
+    const desktop = openTicket(secret, now);
+    const web = await makeTicket(secret, now);
+    expect(desktop).toBe(web);
+    expect(await ticketValid(desktop, secret, now)).toBe(true);
+    // Issuing the same value through the other implementation is a replay.
+    expect(await ticketValid(web, secret, now)).toBe(false);
     expect(desktopCookieName(3000)).toBe(sessionCookieName("127.0.0.1:3000"));
   });
 
