@@ -113,6 +113,12 @@ function writeDurably(file: string, text: string) {
 // Installation ownership is fixed before the first boot attempt. The version and
 // provisioning key alone change during an ordinary retry and cannot identify its origin.
 export type Setup53 = "standard" | "protected" | "blocked";
+export const CHECKED_RELEASE = "0.1.56";
+const checkedPredecessors = ["0.1.53", "0.1.54", "0.1.55"];
+
+function matchesKey(key: unknown, version: string) {
+  return typeof key === "string" && key.startsWith(version + ":") && /^[0-9a-f]{1,8}$/.test(key.slice(version.length + 1));
+}
 
 function hasDuplicateKeys(source: string, parsed: unknown) {
   // JSON.parse accepts repeated keys. Count actual member separators, excluding strings.
@@ -150,11 +156,10 @@ function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettin
     if (origin !== undefined && origin !== "standard" && origin !== "protected") return "blocked";
     const version = raw.lastVersion;
     const released = (v: unknown) => typeof v === "string" && /^0\.1\.(?:[1-9]|[1-4]\d|50)$/.test(v);
-    const previous = (v: unknown) => released(v) || ((v === "0.1.53" || v === "0.1.54") && origin === "standard");
-    const retry = origin === "standard" && raw.bootAttempts?.version === "0.1.55" &&
+    const previous = (v: unknown) => released(v) || (typeof v === "string" && checkedPredecessors.includes(v) && origin === "standard");
+    const retry = origin === "standard" && raw.bootAttempts?.version === CHECKED_RELEASE &&
       Number.isSafeInteger(raw.bootAttempts.count) && raw.bootAttempts.count > 0;
-    const matchingKey = (v: string) => typeof raw.provisionKey === "string" &&
-      raw.provisionKey.startsWith(v + ":") && /^[0-9a-f]{1,8}$/.test(raw.provisionKey.slice(v.length + 1));
+    const matchingKey = (v: string) => matchesKey(raw.provisionKey, v);
 
     // Never silently turn the guarded upgrade into a regular adoption on a later launch.
     let from51 = false;
@@ -169,21 +174,21 @@ function setup53(appDir: string, text: string | null, raw: Partial<DesktopSettin
       });
     }
     if (origin === "protected" || from51) {
-      return origin === "protected" && (version === "0.1.54" || version === "0.1.55") &&
+      return origin === "protected" && (version === "0.1.54" || version === "0.1.55" || version === CHECKED_RELEASE) &&
         raw.adopted && raw.ownLedger === false && raw.healthyVersion === version &&
-        raw.dataSchema === 1 && matchingKey(version) ? "protected" : "blocked";
+        raw.dataSchema === 1 && typeof raw.lastHermes === "string" && !!raw.lastHermes && matchingKey(version) ? "protected" : "blocked";
     }
 
     // A fresh migration from packaging/migrate/adopt.py hands over an existing token.
     if (version === undefined || version === "") {
       const adopting = raw.adopted && present("adopt-token.txt") && origin === undefined;
       return (adopting || retry) && !raw.dataSchema && !raw.healthyVersion && !raw.lastHermes &&
-        (!raw.provisionKey || (retry && matchingKey("0.1.55"))) ? "standard" : "blocked";
+        (!raw.provisionKey || (retry && matchingKey(CHECKED_RELEASE))) ? "standard" : "blocked";
     }
     if (raw.dataSchema !== 1 || !raw.lastHermes || typeof raw.lastHermes !== "string") return "blocked";
     if (typeof version === "string" && previous(version) && raw.healthyVersion === version &&
-        (matchingKey(version) || (retry && matchingKey("0.1.55")))) return "standard";
-    if (version === "0.1.55" && origin === "standard" && matchingKey(version) &&
+        (matchingKey(version) || (retry && matchingKey(CHECKED_RELEASE)))) return "standard";
+    if (version === CHECKED_RELEASE && origin === "standard" && matchingKey(version) &&
         (raw.healthyVersion === version || (retry && (!raw.healthyVersion || previous(raw.healthyVersion))))) return "standard";
     return "blocked";
   } catch {
@@ -235,6 +240,27 @@ export class Store {
     this.value = { ...DEFAULTS, ...raw, ports: { ...DEFAULTS.ports, ...(raw.ports || {}) }, webEnv: { ...(raw.webEnv || {}) } };
   }
 
+  /** Keep the previous same-engine install readable until the new dashboard actually opens.
+   * A different engine still needs its original early migration checkpoint and backup. */
+  deferInstall(version: string, engine: string): boolean {
+    if (this.startup53 === "protected") return true;
+    const s = this.value;
+    return this.startup53 === "standard" && version === CHECKED_RELEASE && checkedPredecessors.includes(s.lastVersion) &&
+      s.lastVersion === s.healthyVersion && matchesKey(s.provisionKey, s.lastVersion) &&
+      !!engine && s.lastHermes === engine && s.setup53 === "standard";
+  }
+
+  /** Save the version, engine, provision key and healthy marker together. The install-history
+   * append is idempotent if power was lost between it and the atomic desktop.json replacement. */
+  completeInstall(bootAttempts: NonNullable<DesktopSettings["bootAttempts"]>, engine: string, key: string, record: () => void) {
+    const version = bootAttempts.version;
+    if (version !== CHECKED_RELEASE || bootAttempts.count !== 0 || !engine || !matchesKey(key, version) ||
+        !this.deferInstall(version, engine)) throw new Error("The previous installation checkpoint no longer matches.");
+    record();
+    this.save({ bootAttempts, lastVersion: version, healthyVersion: version, lastHermes: engine, dataSchema: 1,
+      provisionKey: key, setup53: this.startup53 === "protected" ? "protected" : "standard" });
+  }
+
   /** A compatible database alone doesn't mean the previous desktop can open this setup. */
   rollbackBlock(version: string, sameEngine: boolean): string {
     if (this.startup53 !== "standard") {
@@ -246,11 +272,12 @@ export class Store {
     if (!sameEngine) {
       return "This release uses a different Hermes database version. Keep newer conversations separately and recover it with its matching pre-update backup.";
     }
-    if (version === "0.1.53" || version === "0.1.54") {
-      // Both versions refuse newer desktop versions and provisioning keys, even with the same database schema.
-      if (s.lastVersion !== s.healthyVersion || !/^0\.1\.(?:[1-9]|[1-4]\d|50|53|54)$/.test(s.lastVersion) ||
-          (s.lastVersion === "0.1.54" && version === "0.1.53") ||
-          !s.provisionKey.startsWith(s.lastVersion + ":") || ((s.lastVersion === "0.1.53" || s.lastVersion === "0.1.54") && s.setup53 !== "standard")) {
+    if (checkedPredecessors.includes(version)) {
+      // These desktops refuse a later version stamp or provision key even on the same engine.
+      const known = checkedPredecessors.indexOf(s.lastVersion);
+      const canRead = known >= 0 ? known <= checkedPredecessors.indexOf(version) && s.setup53 === "standard"
+        : /^0\.1\.(?:[1-9]|[1-4]\d|50)$/.test(s.lastVersion);
+      if (s.lastVersion !== s.healthyVersion || !canRead || !matchesKey(s.provisionKey, s.lastVersion)) {
         return version + " cannot open the current desktop settings. Use a compatible release or recover the previous app with its matching pre-update settings.";
       }
     }

@@ -645,6 +645,55 @@ class BridgeTests(unittest.TestCase):
         answer = route.run(req)
         self.assertEqual(answer[1], 503)  # the dashboard's outbox queues a 503 and sends it on its own
 
+    def test_native_approval_waits_for_the_matching_rendered_card(self):
+        current = {"request_id": "r1", "command": "Example", "allow_session": True}
+        entry = types.SimpleNamespace(data=current, card_deny_only=True)
+        api = types.SimpleNamespace(
+            _lock=threading.RLock(),
+            _gateway_queues={"owner": [entry]},
+            get_pending_gateway_approval=lambda sk: dict(current),
+            restrict_gateway_approval_card_to_deny=lambda *a: self.fail("Changed native policy"),
+        )
+        with patch.object(data, "_approval_api", return_value=api):
+
+            def options():
+                card = data.pending_approval("owner")
+                return tuple(card[k] for k in ("allowOnce", "allowSession", "allowPermanent"))
+
+            self.assertEqual(options(), (False, False, False))
+            self.assertFalse(data.resolve_approval("owner", "r1", "once")["ok"])
+            self.assertTrue(entry.card_deny_only)
+            entry.card_deny_only = False
+            self.assertEqual(options(), (True, True, True))
+            self.assertFalse(data.pending_approval("different")["allowOnce"])
+            entry.card_deny_only = 0
+            self.assertEqual(options(), (False, False, False))
+            entry.card_deny_only = False
+            current["card_deny_only"] = True
+            self.assertEqual(options(), (False, False, False))
+            current.pop("card_deny_only")
+            entry.data = dict(current, request_id="r2")
+            self.assertEqual(options(), (False, False, False))
+            entry.data = dict(current, command="Different")
+            self.assertEqual(options(), (False, False, False))
+            api._gateway_queues.clear()
+            self.assertEqual(options(), (False, False, False))
+            del api._lock
+            self.assertEqual(options(), (False, False, False))
+
+    def test_native_approval_keeps_legacy_rules_and_no_implicit_widening(self):
+        item = {"request_id": "r", "command": "Example", "allow_session": False}
+        api = types.SimpleNamespace(get_pending_gateway_approval=lambda sk: dict(item))
+        with patch.object(data, "_approval_api", return_value=api):
+            self.assertTrue(data.pending_approval("owner")["allowOnce"])
+            self.assertFalse(data.pending_approval("owner")["allowSession"])
+            api.list_gateway_approval_authority = lambda sk: []
+            self.assertFalse(data.pending_approval("owner")["allowOnce"])
+            item["card_deny_only"] = False
+            self.assertTrue(data.pending_approval("owner")["allowOnce"])
+            item["deny_only"] = True
+            self.assertFalse(data.pending_approval("owner")["allowOnce"])
+
     def test_approval_requires_specific_request(self):
         self.assertFalse(data.resolve_approval("session", "", "always")["ok"])
 
