@@ -51,14 +51,9 @@ def profile_home(profile: str) -> Path:
 
 @contextmanager
 def profile_scope(home: Path) -> Iterator[None]:
-    """Run Hermes code as if HERMES_HOME were this profile (memory dir, config limits)."""
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-
-    token = set_hermes_home_override(home)
-    try:
+    """Bind the bot's own configuration and credentials for the full operation."""
+    with data.profile_config_scope(home):
         yield
-    finally:
-        reset_hermes_home_override(token)
 
 
 def _hash(text: str) -> str:
@@ -76,12 +71,14 @@ def _read(path: Path) -> str:
 
 
 def _soul_warnings(text: str) -> list[str]:
-    try:
-        from tools.threat_patterns import scan_for_threats
-
-        return [str(f) for f in scan_for_threats(text, scope="context")] if text.strip() else []
-    except Exception:
+    if not text.strip():
         return []
+    try:
+        from .hermes_api import get
+
+        return [str(f) for f in get("tools.threat_patterns", "scan_for_threats")(text, scope="context")]
+    except Exception:
+        return ["Hermes could not check these instructions. Review them before use."]
 
 
 def _soul_limit() -> int | None:

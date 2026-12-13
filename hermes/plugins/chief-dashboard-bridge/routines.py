@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import hashlib
 import re
 import threading
 from collections.abc import Iterator
@@ -330,6 +331,11 @@ def _describe(profile: str, home: Path, job: dict[str, Any], jobs: Any) -> dict[
     built_in = name.startswith(BUILT_IN)
     thread = _thread_of(job.get("deliver"))
     deliver, external = destination(job.get("deliver"))
+    # 1.x keeps delivery receipts independently of run status. A quiet monitor tick
+    # can retain an old receipt, and an unfinished delivery has no final result yet.
+    silent_tick = job.get("last_run_silent") is True
+    unverified = job.get("last_delivery_unverified")
+    show_receipt = not silent_tick and job.get("last_status") in ("ok", "delivery_failed") and not job.get("last_delivery_queued")
     if profile != "chief" and thread is None:
         thread = _read(_THREADS_FILE).get(_key(profile, str(job.get("id") or "")))
     return {
@@ -344,6 +350,8 @@ def _describe(profile: str, home: Path, job: dict[str, Any], jobs: Any) -> dict[
         "nextRun": job.get("next_run_at"),
         "lastRun": job.get("last_run_at"),
         "lastStatus": job.get("last_status"),
+        "lastRunSilent": silent_tick,
+        "deliveryUnverified": show_receipt and isinstance(unverified, list) and bool(unverified),
         "lastError": job.get("last_error"),
         "lastOutput": _last_output(jobs, str(job.get("id") or "")),
         "thread": thread,
@@ -381,16 +389,19 @@ def _running(live: Any) -> dict[str, Any] | None:
 
 def list_routines() -> dict[str, Any]:
     items = []
-    for profile, home in _homes():
+    unavailable = []
+    homes = list(_homes())
+    for profile, home in homes:
         try:
             with _store(home) as jobs:
                 for job in jobs.list_jobs(include_disabled=True):
                     items.append(_describe(profile, home, job, jobs))
         except Exception:
+            unavailable.append(profile)
             logger.debug("routines read failed for %s", profile, exc_info=True)
     items.sort(key=lambda r: (r["builtIn"], r["profile"] != "chief", r["name"].lower()))
-    bots = [{"id": p, "name": _bot_name(p, h)} for p, h in _homes()]
-    return {"ok": True, "contract": CONTRACT, "routines": items, "bots": bots}
+    bots = [{"id": p, "name": _bot_name(p, h)} for p, h in homes]
+    return {"ok": True, "contract": CONTRACT, "routines": items, "bots": bots, "partial": bool(unavailable), "unavailableProfiles": unavailable}
 
 
 def _find(profile: str, routine_id: str) -> tuple[Path, dict[str, Any]]:
@@ -519,14 +530,20 @@ def run_now(profile: str, routine_id: str) -> dict[str, Any]:
     home, job = _find(profile, routine_id)
     profile = home.name if home != data.chief_home() else "chief"
     with _store(home) as jobs:
-        if not (job.get("enabled") and job.get("state") != "paused"):
-            jobs.resume_job(job["id"])
+        # Both supported engines enable a paused routine inside trigger_job.
+        # Don't resume separately: a failed or stale trigger must not change its schedule.
+        current = jobs.get_job(job["id"])
+        if not current or current.get("id") != job["id"]:
+            raise RoutineError("That routine no longer exists.")
         try:
-            jobs.trigger_job(job["id"])
-        except ValueError as exc:  # a one-off that already ran: Hermes's text is a command line
-            raise RoutineError("This routine was set to run once and already has. Make a new one to run it again.") from exc
-        job = jobs.get_job(job["id"]) or job
-        described = _describe(profile, home, job, jobs)
+            queued = jobs.trigger_job(job["id"])
+        except ValueError as exc:
+            if current.get("state") == "completed" and (current.get("schedule") or {}).get("kind") == "once":
+                raise RoutineError("This routine was set to run once and already has. Make a new one to run it again.") from exc
+            raise RoutineError("This routine cannot run again as scheduled. Review its schedule first.") from exc
+        if not queued or queued.get("id") != job["id"]:
+            raise RoutineError("That routine changed or no longer exists. Refresh before trying again.")
+        described = _describe(profile, home, queued, jobs)
     return {"ok": True, "routine": described}
 
 
@@ -618,7 +635,8 @@ def _relay(limit: int) -> int:
             relayed[key] = files[-1].name
             _write(_RELAYED_FILE, relayed)
             continue
-        fresh = [p for p in files if p.name > str(relayed.get(key) or "")][-limit:]
+        # The cursor advances after each post, so always take the oldest pending batch first.
+        fresh = [p for p in files if p.name > str(relayed.get(key) or "")][: max(0, limit)]
         for path in fresh:
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
@@ -630,8 +648,9 @@ def _relay(limit: int) -> int:
                     chat = threads.chat_id(thread if threads.exists(thread) else threads.MAIN)
                     # The chat shows its own card for it: the routine's name and bot in the title, Manage and Run again.
                     routine = {"name": str(job.get("name") or "Routine"), "jobId": job_id, "profile": profile, "bot": _bot_name(profile, home)}
-                    append_outbox(chat, answer, source="cron", routine=routine, failure=_failure(job, path == files[-1]) if failed else None)
-                    posted += 1
+                    run_id = hashlib.sha256(f"{key}/{path.name}".encode()).hexdigest()
+                    if append_outbox(chat, answer, source="cron", routine=routine, failure=_failure(job, path == files[-1]) if failed else None, run_id=run_id):
+                        posted += 1
                 relayed[key] = path.name
                 _write(_RELAYED_FILE, relayed)
             except Exception:

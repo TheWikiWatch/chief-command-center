@@ -7,6 +7,22 @@ import { useOutbox } from "@/components/chat/use-outbox";
 import { pushCapability } from "@/lib/web-push";
 afterEach(() => { cleanup(); setChatThread("main"); vi.unstubAllGlobals(); localStorage.clear(); });
 
+it("rejects a mismatched thread before accepting approvals, goals or older pages", async () => {
+  const request = vi.fn(async () => Response.json({ thread: "other", ok: true, sessionKey: "example", messages: [], lastId: 8 }));
+  vi.stubGlobal("fetch", request);
+  await expect(fetchTranscript()).rejects.toThrow(/conversation changed/);
+  await expect(fetchEarlier(8)).rejects.toThrow(/conversation changed/);
+  await expect(fetchPreviousConversation("example")).rejects.toThrow(/conversation changed/);
+});
+
+it("discards in-flight replies after a thread switch even when an old bridge omitted its echo", async () => {
+  vi.stubGlobal("fetch", async () => {
+    setChatThread("t-abcdef12");
+    return Response.json({ sessionKey: "example", messages: [], lastId: 8 });
+  });
+  await expect(fetchTranscript()).rejects.toThrow(/conversation changed/);
+});
+
 it("pairs stored cursors with the correct thread and conversation, leaving older URLs intact", async () => {
   const request = vi.fn(async (_path: string) => Response.json({ ok: true, sessionKey: "example", messages: [], lastId: 8 }));
   vi.stubGlobal("fetch", request);
@@ -35,6 +51,24 @@ it("a held earlier upload in one thread cannot block or be released by another c
   act(() => result.current.retryNow());
   expect(loadOutbox().map(x => x.id)).toEqual(["first", "next"]);
   expect(loadOutbox()[0].held).toBe(true);
+});
+it.each([" /approve", "/ALWAYS 1", "/new", "/deny", "/model-reset"])("never releases an old queued command %s, even on retry", async text => {
+  saveOutbox([{ id: "cmd", thread: "main", text, at: Date.now(), attempts: 1, files: [] }]);
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const { result } = renderHook(() => useOutbox({ thread: "main", ready: true, onDropped: vi.fn(), onDelivered: vi.fn() }));
+  await waitFor(() => expect(loadOutbox()[0].held).toBe(true));
+  await expect(result.current.enqueue("new", text, [])).rejects.toThrow(/Commands/);
+  act(() => result.current.retryNow());
+  expect(loadOutbox()[0]).toMatchObject({ text, held: true });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it.each([{ rebind: true }, { bind: { sessionKey: "different", bound: true } }])("drops mixed binding and controls from a long poll", async flags => {
+  vi.stubGlobal("fetch", async () => Response.json({ ...flags, thread:"main", sessionKey:"old", messages:[{id:1}], lastId:1, approval:{requestId:"old"}, draft:{text:"old"} }));
+  const response = await fetchTranscript(1);
+  expect(response).toMatchObject({ rebind:true, lastId:0, messages:[], sessionKey:"", approval:null });
+  expect(response.draft).toBeUndefined();
 });
 it("a capability read never generates a new device key", async () => {
   const methods: string[] = [];

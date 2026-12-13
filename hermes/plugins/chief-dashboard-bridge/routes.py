@@ -420,7 +420,7 @@ def build(bridge) -> list[Route]:
         Route(
             P,
             "/setup/model",
-            lambda r: _guarded(lambda: providers.choose_model(r.b("provider"), r.b("model"), confirm_expensive=bool(r.body.get("confirm")))),
+            lambda r: _guarded(lambda: providers.choose_model(r.b("provider"), r.b("model"), confirm_expensive=r.body.get("confirm") is True)),
             **A,
         ),
         Route(P, "/setup/endpoint/check", lambda r: _guarded(lambda: providers.check_endpoint(r.b("base_url"), r.b("api_key"))), **A),
@@ -552,14 +552,24 @@ def build(bridge) -> list[Route]:
         Route(
             P,
             "/fleet/model",
-            lambda r: _guarded(lambda: fleet.set_model(profile(r), r.b("provider"), r.b("model"), confirm_expensive=bool(r.body.get("confirm")))),
+            lambda r: _guarded(
+                lambda: fleet.set_model(profile(r), r.b("provider"), r.b("model"), confirm_expensive=r.body.get("confirm") is True, confirm_id=r.b("confirmId"))
+            ),
             **A,
         ),
         Route(G, "/fleet/effort", lambda r: _guarded(lambda: fleet.effort(r.q("profile", "chief")))),
         Route(P, "/fleet/effort", lambda r: _guarded(lambda: fleet.set_effort(profile(r), r.b("effort"))), limit=4 * KB, **A),
         # The model a profile's background helpers use (Hermes's delegation.provider / delegation.model).
         Route(G, "/fleet/helpers", lambda r: _guarded(lambda: fleet.helpers(r.q("profile", "chief")))),
-        Route(P, "/fleet/helpers", lambda r: _guarded(lambda: fleet.set_helpers(profile(r), r.b("provider"), r.b("model"))), limit=4 * KB, **A),
+        Route(
+            P,
+            "/fleet/helpers",
+            lambda r: _guarded(
+                lambda: fleet.set_helpers(profile(r), r.b("provider"), r.b("model"), confirm=r.body.get("confirm") is True, confirm_id=r.b("confirmId"))
+            ),
+            limit=4 * KB,
+            **A,
+        ),
         Route(
             P,
             "/fleet/favorite",

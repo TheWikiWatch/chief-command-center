@@ -91,6 +91,13 @@ export async function fetchSnapshot(signal?: AbortSignal): Promise<Snapshot> {
  */
 export type TranscriptWait = { wait: number; gen: boolean; approval: string; clarify: string; notice: string; bg?: string; draft?: string; choice?: string };
 
+function checkTranscriptThread(data: Transcript, requested: string) {
+  // Older pages can omit the echo. An explicit mismatch is never a valid fallback.
+  if (requested !== currentChatThread() || (data.thread !== undefined && data.thread !== requested)) {
+    throw new Error("The conversation changed. Refresh this chat before continuing.");
+  }
+}
+
 /** `noticeSince`: the newest notice the chat has (epoch seconds), so only newer ones come back. */
 export async function fetchTranscript(after = 0, signal?: AbortSignal, live?: TranscriptWait, noticeSince = 0, durable?: number, conversation?: string): Promise<Transcript> {
   const q = new URLSearchParams({ after: String(after) });
@@ -109,8 +116,14 @@ export async function fetchTranscript(after = 0, signal?: AbortSignal, live?: Tr
     if (live.choice !== undefined) q.set("choice", live.choice);
   }
   if (noticeSince) q.set("nsince", String(noticeSince));
-  if (currentChatThread() !== "main") q.set("thread", currentChatThread());
+  const thread = currentChatThread();
+  if (thread !== "main") q.set("thread", thread);
   const data = await get<Transcript>(`transcript?${q}`, signal, hold && live ? (live.wait + 15) * 1000 : 10_000);
+  checkTranscriptThread(data, thread);
+  if (data.rebind || (data.bind && data.bind.sessionKey !== data.sessionKey)) {
+    // Do not forward any pending action, draft or cursor from a mismatched snapshot.
+    return { thread, reset: true, rebind: true, messages: [], lastId: 0, sessionKey: "", approval: null, clarify: null, choice: null };
+  }
   if (!Array.isArray(data.messages) || typeof data.lastId !== "number" || typeof data.sessionKey !== "string") throw new Error("Invalid transcript");
   return data;
 }
@@ -120,7 +133,9 @@ export async function fetchEarlier(before: number, signal?: AbortSignal, durable
   const q = new URLSearchParams({ before: String(before) });
   if (durable) q.set("durable", String(durable));
   if (conversation) q.set("conversation", conversation);
+  const thread = currentChatThread();
   const data = await get<Transcript>(`transcript?${q}${threadQuery()}`, signal, 15_000);
+  checkTranscriptThread(data, thread);
   if (!Array.isArray(data.messages)) throw new Error("Invalid transcript");
   return data;
 }
@@ -130,7 +145,9 @@ export async function fetchPreviousConversation(session: string, before?: number
   if (before) q.set("before", String(before));
   if (durable) q.set("durable", String(durable));
   if (conversation) q.set("conversation", conversation);
+  const thread = currentChatThread();
   const data = await get<Transcript>(`transcript?${q}${threadQuery()}`, signal, 20_000);
+  checkTranscriptThread(data, thread);
   if (!Array.isArray(data.messages)) throw new Error("That conversation couldn't be read.");
   return data;
 }

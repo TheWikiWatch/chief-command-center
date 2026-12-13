@@ -310,6 +310,26 @@ class PickerFactsTests(CatalogTests):
         self.assertIsNone(providers._plan({"kind": "credits"}, {}), "only window plans get gauges")
         self.assertIsNone(providers._plan(None, None))
 
+    def test_window_v1_distinguishes_subscription_free_and_metered_models(self):
+        row = self.payload["providers"][0]
+        row.update(
+            models=["nova-free", "nova-sub", "nova-paid"],
+            usage_free_models=["nova-free"],
+            usage_multipliers={"nova-free": 2, "nova-paid": 0.4, "bad": True, "nan": float("nan"), "invalid": 9999999},
+            usage_basis="nova-base",
+            usage_basis_name="Base model",
+            plan_usage={"kind": "usage_window", "gauges": [{"label": "week", "left_fraction": 0}], "subscription_model_ids": ["nova-sub"]},
+        )
+        for overage in (True, False, None):
+            row["plan_usage"]["credits_pay"] = overage
+            plan = providers.connected_models()["groups"][0]["plan"]
+            self.assertTrue(plan["gauges"][0]["full"])
+            self.assertIs(plan["creditsPay"], overage)
+            self.assertEqual(plan["free"], ["nova-free", "nova-sub"])
+            self.assertEqual(plan["subscription"], ["nova-sub"])
+            self.assertEqual(plan["multipliers"], {"nova-paid": 0.4})
+            self.assertEqual((plan["basis"], plan["basisName"]), ("nova-base", "Base model"))
+
     def test_several_accounts_show_the_one_with_most_left_and_all_limited_says_so(self):
         accounts = [
             {"id": "a", "windows": [{"used_percent": 95.0, "resets_at": "2026-10-18T15:00:00+00:00"}], "state": "ready"},
@@ -377,7 +397,10 @@ class EffortTests(ProviderTestCase):
         # Hermes's one-key writer: the rest of the file is left as it is.
         self.written.append({key: json.loads(json.dumps(value))})
         section, _, name = key.partition(".")
-        self.raw.setdefault(section, {})[name] = value
+        if name:
+            self.raw.setdefault(section, {})[name] = value
+        else:
+            self.raw[section] = value
         return self.save_ok
 
     def test_reads_the_models_own_level_over_the_profiles(self):
@@ -404,10 +427,10 @@ class EffortTests(ProviderTestCase):
         self.assertEqual(providers.effort()["effort"], "none")
 
     def test_helpers_use_the_profiles_model_until_pinned_and_can_go_back(self):
+        self.raw["delegation"] = {"max_iterations": 250}
         self.assertEqual(providers.helpers(), {"ok": True, "provider": "", "model": ""})
         self.assertEqual(providers.set_helpers("orbit", "orbit.mini-1"), {"ok": True, "provider": "orbit", "model": "orbit.mini-1"})
-        # Hermes's own keys, one at a time (the dotted model name is a value, never a key path).
-        self.assertEqual(self.written, [{"delegation.provider": "orbit"}, {"delegation.model": "orbit.mini-1"}])
+        self.assertEqual(self.written, [{"delegation": {"max_iterations": 250, "provider": "orbit", "model": "orbit.mini-1"}}])
         self.assertEqual(providers.set_helpers("", ""), {"ok": True, "provider": "", "model": ""})
         for slug, model in (("orbit", ""), ("", "orbit-1"), ("../x", "m")):
             with self.subTest(slug=slug, model=model):
@@ -465,6 +488,54 @@ class GrantTests(ProviderTestCase):
         with self.assertRaisesRegex(providers.ProvidersError, "Couldn't save"):
             providers.grant_provider(self.SLUG, self.bot)
         self.assertEqual(self.env_saved, [])
+
+    def test_changed_grant_is_rejected_before_any_write(self):
+        changed, revision = providers.provider_change(self.SLUG, self.bot)
+        self.assertTrue(changed)
+        self.raw[Path("chief") / "config.yaml"]["providers"][self.SLUG]["base_url"] = "http://127.0.0.1:8081"
+        with self.assertRaisesRegex(providers.ProvidersError, "changed"):
+            providers.grant_provider(self.SLUG, self.bot, revision=revision)
+        self.assertFalse(self.saved_config or self.env_saved)
+
+    def test_failed_selection_or_partial_key_write_restores_only_the_granted_fields(self):
+        initial = {"OLD_KEY": "existing", "UNRELATED": "keep"}
+        state = {"old.box": {"label": "keep"}, self.SLUG: {"label": "previous"}}
+        before = dict(state)
+        env = dict(initial)
+        self.raw[self.bot / "config.yaml"]["providers"] = state
+
+        def save_cfg(key, value):
+            state.clear()
+            state.update(value)
+            return True
+
+        def save_key(key, value):
+            env[key] = value
+            if key == "BROKEN_KEY":
+                raise OSError("write failed after replacement")
+
+        def refused():
+            state["unrelated"] = {"label": "added concurrently"}
+            return {"ok": False, "error": "model refused"}
+
+        cfg = sys.modules["hermes_cli.config"]
+        keys = {"OLD_KEY": "replacement", "NEW_KEY": "new"}
+        with (
+            patch.object(providers, "_provider_material", return_value=({"label": "custom"}, keys)),
+            patch.object(cfg, "load_env", side_effect=lambda: dict(env)),
+            patch.object(cfg, "save_env_value", side_effect=save_key),
+            patch.object(cfg, "remove_env_value", side_effect=lambda k: env.pop(k, None), create=True),
+            patch.object(sys.modules["cli"], "save_config_value", side_effect=save_cfg),
+        ):
+            revision = providers.provider_change(self.SLUG, self.bot)[1]
+            self.assertFalse(providers.grant_provider(self.SLUG, self.bot, revision=revision, assign=refused)["ok"])
+            self.assertEqual(env, initial)
+            self.assertEqual(state, {**before, "unrelated": {"label": "added concurrently"}})
+            keys["BROKEN_KEY"] = "new"
+            with self.assertRaises(OSError):
+                providers.grant_provider(self.SLUG, self.bot, assign=refused)
+            self.assertEqual(env, initial)
+            self.assertEqual(state[self.SLUG], before[self.SLUG])
 
 
 class KeyTests(ProviderTestCase):

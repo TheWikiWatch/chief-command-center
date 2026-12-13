@@ -24,11 +24,13 @@ Everything runs in the chief profile's scope. Keys are accepted, never returned 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -111,7 +113,7 @@ def _row(raw: dict[str, Any]) -> dict[str, Any]:
         "caps": _caps(raw),
         "usage": _usage(raw.get("usage")),
         "limit": _limit(raw.get("limit")),
-        "plan": _plan(raw.get("plan_usage"), raw.get("usage_levels")),
+        "plan": _plan(raw.get("plan_usage"), raw.get("usage_levels"), raw),
     }
 
 
@@ -159,7 +161,7 @@ def _usage(raw: Any) -> dict[str, Any] | None:
     return None
 
 
-def _plan(raw: Any, levels: Any) -> dict[str, Any] | None:
+def _plan(raw: Any, levels: Any, row: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """A Nous plan with usage windows (Hermes 0.22.5), as its own pickers draw it (`hermes_cli/model_picker_usage.py`):
     each allowance (`day`, `week`, `month`, `top_tier` or the server's own) with how much is used, when it refills
     (epoch seconds) and which models it covers (`all`, or `large` ones); the plan's picks; which models are Large and
@@ -188,6 +190,26 @@ def _plan(raw: Any, levels: Any) -> dict[str, Any] | None:
         )
     levels = levels if isinstance(levels, dict) else {}
     credits = raw.get("credits_pay")
+    row = row or {}
+    # 1.x sends explicit exemptions and gateway-computed multipliers instead of levels.
+    # A subscription is exempt from this meter, but is not advertised as free.
+    free = row.get("usage_free_models")
+    if not isinstance(free, list):
+        free = [m for m, level in levels.items() if level == "free"]
+    subscription = [m for m in (raw.get("subscription_model_ids") or []) if isinstance(m, str) and m][:200]
+    exempt = list(dict.fromkeys(m for m in [*free, *subscription] if isinstance(m, str) and m))
+    meters = {
+        m: value
+        for m, value in subdict(row, "usage_multipliers").items()
+        if isinstance(m, str) and m and m not in exempt and type(value) in (int, float) and 0 < value <= 100_000
+    }
+    rates: dict[str, Any] = {}
+    if meters:
+        rates["multipliers"] = dict(list(meters.items())[:200])
+        for key, source in (("basis", "usage_basis"), ("basisName", "usage_basis_name")):
+            label = row.get(source)
+            if isinstance(label, str) and label.strip():
+                rates[key] = label.strip()[:160]
     return {
         "name": str(raw.get("plan") or ""),
         "gauges": gauges,
@@ -195,10 +217,9 @@ def _plan(raw: Any, levels: Any) -> dict[str, Any] | None:
         "creditsPay": credits if isinstance(credits, bool) else None,
         "featured": [str(m) for m in (raw.get("featured_model_ids") or [])][:20],
         "large": [str(m) for m in (raw.get("top_tier_model_ids") or [])][:200],
-        "free": [str(m) for m, level in levels.items() if level == "free"][:200],
-        # Billed by the subscription (Hermes 0.23): still `free` above, so never stopped by a full allowance, but
-        # "Free" would read as free of charge, so the pickers tag them nothing.
-        "subscription": [str(m) for m in (raw.get("subscription_model_ids") or [])][:200],
+        "free": exempt[:200],
+        "subscription": subscription,
+        **rates,
     }
 
 
@@ -681,10 +702,13 @@ def set_helpers(slug: str, model: str, home: Path | None = None) -> dict[str, An
         return {"ok": False, "error": "Choose a provider and a model."}
     with _scope(home):
         from cli import save_config_value
-        from hermes_cli.config import get_config_path
+        from hermes_cli.config import get_config_path, read_user_config_raw
 
         path = get_config_path()
-        if not (save_config_value("delegation.provider", slug) and save_config_value("delegation.model", model)):
+        # One native write: a failed second field must never mix a new provider
+        # with the old model. Keep explicit delegation limits and permissions.
+        previous = subdict(read_user_config_raw(path) or {}, "delegation")
+        if not save_config_value("delegation", {**previous, "provider": slug, "model": model}):
             return {"ok": False, "error": "Couldn't save the helpers' model. Try again."}
     from .data import forget_yaml
 
@@ -692,15 +716,9 @@ def set_helpers(slug: str, model: str, home: Path | None = None) -> dict[str, An
     return helpers(home)
 
 
-def grant_provider(slug: str, home: Path) -> dict[str, Any]:
-    """Let another profile use one of the chief's providers: its API key (copied from the chief's profile into
-    that profile's own .env, through Hermes's env writer; never returned) and, for a custom or local endpoint,
-    its `providers:` definition. Nothing else of the chief's crosses over."""
-    slug = (slug or "").strip()
-    if not _SLUG.match(slug.lower()):
-        return {"ok": False, "error": "Unknown provider."}
-    from cli import save_config_value
-    from hermes_cli.config import load_env, read_user_config_raw, save_env_value
+def _provider_material(slug: str) -> tuple[dict | None, dict[str, str]]:
+    """Private, one-provider snapshot. Never include the result in a response or log."""
+    from hermes_cli.config import load_env, read_user_config_raw
 
     with chief_config_scope():
         from hermes_constants import get_hermes_home
@@ -718,20 +736,117 @@ def grant_provider(slug: str, home: Path) -> dict[str, Any]:
                 env_names.append(name)
         except Exception:
             pass
-    copied = 0
+    return (custom if isinstance(custom, dict) else None), {name: chief_env[name] for name in env_names if chief_env.get(name)}
+
+
+def _grant_revision(slug: str, home: Path, custom: dict | None, keys: dict[str, str]) -> tuple[bool, str]:
+    """Inside the recipient's scope. Bind consent to both the source and any existing values it would replace."""
+    from hermes_cli.config import load_env, read_user_config_raw
+
+    current = subdict(read_user_config_raw(home / "config.yaml") or {}, "providers").get(slug) if custom is not None else None
+    env = load_env() if keys else {}
+    existing = {name: env.get(name) for name in keys}
+    state = [str(home.resolve()), home.stat().st_ino, slug, custom, current, keys, existing]
+    return (custom != current or keys != existing), hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def provider_change(slug: str, home: Path) -> tuple[bool, str]:
+    """Does the model require granting or replacing a credential or endpoint? Read-only."""
+    if not _SLUG.fullmatch(slug.lower()):
+        raise ProvidersError("Unknown provider.")
+    custom, keys = _provider_material(slug)
     with _scope(home):
-        if isinstance(custom, dict):
-            mine = subdict(read_user_config_raw(home / "config.yaml") or {}, "providers")
-            # A slug can hold dots ("local-127.0.0.1:8283"), which Hermes's dotted key path would split into nested
-            # keys: the bot's whole `providers:` mapping goes under the one key.
-            if not save_config_value("providers", {**mine, slug: custom}):
-                raise ProvidersError("Couldn't save the bot's settings. Try again.")
-        for name in env_names:
-            value = chief_env.get(name, "")
-            if value:
-                save_env_value(name, value)
-                copied += 1
-    return {"ok": True, "provider": slug, "keys": copied}
+        return _grant_revision(slug, home, custom, keys)
+
+
+def model_warning(slug: str, model: str) -> str:
+    """Run Hermes's own preflight before a provider grant, without assigning the model."""
+    from hermes_cli.model_selection_guards import combined_selection_warning
+
+    with chief_config_scope():
+        warning = combined_selection_warning(model, provider=slug, base_url="")
+    return str(warning.message) if warning is not None else ""
+
+
+_grant_lock = threading.RLock()
+
+
+def _restore_grant(home: Path, slug: str, custom: dict | None, previous: dict, keys: dict[str, str], prior_env: dict) -> None:
+    """Compensate failed writes in the recipient's scope. Never restore over a different concurrent value."""
+    from cli import save_config_value
+    from hermes_cli.config import load_env, read_user_config_raw, save_env_value
+
+    conflict = False
+    for name, value in keys.items():
+        try:
+            current = load_env().get(name)
+            if current == prior_env.get(name):
+                continue
+            if current != value:
+                conflict = True
+                continue
+            if name in prior_env:
+                save_env_value(name, prior_env[name])
+            else:
+                from hermes_cli.config import remove_env_value
+
+                remove_env_value(name)
+            if load_env().get(name) != prior_env.get(name):
+                conflict = True
+        except Exception:
+            conflict = True
+    if custom is not None:
+        try:
+            latest = subdict(read_user_config_raw(home / "config.yaml") or {}, "providers")
+            if latest.get(slug) != previous.get(slug):
+                if latest.get(slug) != custom:
+                    conflict = True
+                else:
+                    restored = {k: v for k, v in latest.items() if k != slug}
+                    if slug in previous:
+                        restored[slug] = previous[slug]
+                    if not save_config_value("providers", restored):
+                        conflict = True
+                    if subdict(read_user_config_raw(home / "config.yaml") or {}, "providers").get(slug) != previous.get(slug):
+                        conflict = True
+        except Exception:
+            conflict = True
+    if conflict:
+        raise ProvidersError("Provider access could not be fully restored. Review this bot's provider settings before retrying.")
+
+
+def grant_provider(slug: str, home: Path, *, revision: str = "", assign: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Copy only this provider's keys and endpoint. Model changes supply the exact reviewed revision."""
+    slug = (slug or "").strip()
+    if not _SLUG.fullmatch(slug.lower()):
+        return {"ok": False, "error": "Unknown provider."}
+    from cli import save_config_value
+    from hermes_cli.config import load_env, read_user_config_raw, save_env_value
+
+    with _grant_lock:
+        custom, keys = _provider_material(slug)
+        with _scope(home):
+            if revision and _grant_revision(slug, home, custom, keys)[1] != revision:
+                raise ProvidersError("Provider access changed. Select the model again.")
+            mine = subdict(read_user_config_raw(home / "config.yaml") or {}, "providers") if custom is not None else {}
+            prior_env = {k: v for k, v in load_env().items() if k in keys} if keys else {}
+            complete = False
+            try:
+                if custom is not None and not save_config_value("providers", {**mine, slug: custom}):
+                    raise ProvidersError("Couldn't save the bot's settings. Try again.")
+                for name, value in keys.items():
+                    save_env_value(name, value)
+                if assign is None:
+                    complete = True
+                    return {"ok": True, "provider": slug, "keys": len(keys)}
+                if _grant_revision(slug, home, custom, keys)[0]:
+                    raise ProvidersError("Could not verify provider access. Select the model again.")
+                result = assign()
+                complete = result.get("ok") is True
+                return {**result, "keys_granted": len(keys)} if complete else result
+            finally:
+                if not complete:
+                    _restore_grant(home, slug, custom, mine, keys, prior_env)
 
 
 def check_endpoint(base_url: str, api_key: str = "") -> dict[str, Any]:

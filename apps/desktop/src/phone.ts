@@ -6,6 +6,33 @@ import { ctx, log } from "./state";
 
 const ALLOW_ENV = "CHIEF_DASHBOARD_TAILSCALE_USER";
 
+// Attach only policy fields to the specific server process. Settings may already have
+// changed while an earlier process is still handling phone requests during a backup.
+export function phoneStartupReady(version: string) {
+  const store = ctx.store;
+  return store.startup53 === "standard" || (store.startup53 === "protected" &&
+    store.value.lastVersion === version && store.value.healthyVersion === version);
+}
+
+const policies = new WeakMap<object, { host: string; allowed: string; tailnet: boolean }>();
+
+export function rememberPhonePolicy(child: object, env: Record<string, string>) {
+  policies.set(child, {
+    host: String(env.CHIEF_PHONE_HOST || "").trim().toLowerCase(),
+    allowed: String(env[ALLOW_ENV] || "").trim(),
+    tailnet: env.CHIEF_PHONE_ACCESS === "tailnet",
+  });
+}
+
+export function phonePolicy(host: string, allowed: string) {
+  const current = ctx.web.state === "running" && ctx.web.child ? policies.get(ctx.web.child) : undefined;
+  if (!current) return { pending: true, effectiveAccess: "unknown" as const, effectiveAllowed: "" };
+  const effectiveAccess = !current.host ? "off" : current.allowed ? "owner" : current.tailnet ? "tailnet" : "off";
+  const pending = current.host !== host.trim().toLowerCase() ||
+    (!!host && (current.allowed !== allowed || effectiveAccess !== (allowed ? "owner" : "tailnet")));
+  return { pending, effectiveAccess, effectiveAllowed: current.host ? current.allowed : "" };
+}
+
 /** Tailscale's state for Settings → Phone, with the app's own view of it. The login is the owner's own, shown only on this PC. */
 export async function phoneState() {
   const ui = ctx.store.value.ports.ui;
@@ -23,6 +50,7 @@ export async function phoneState() {
     moved,
     access: allow ? ("owner" as const) : ("tailnet" as const),
     allowed: allow,
+    ...phonePolicy(recorded?.host || "", allow),
   };
 }
 
@@ -67,11 +95,14 @@ export async function restartWeb(busy = () => backupRunning(ctx.paths.appDir), e
         while (!ctx.quitting && (await busy())) await new Promise((r) => setTimeout(r, everyMs));
         restartWaiting = false;
         if (!ctx.quitting) await restartWeb(busy, everyMs);
-      })();
+      })().catch(() => {
+        restartWaiting = false;
+        log.info("web.restart-failed", { reason: "phone settings pending" });
+      });
     }
     return { deferred: true };
   }
-  await ctx.web.stop(true).catch(() => undefined);
+  await ctx.web.stop(true);
   await ctx.web.start();
   return { deferred: false };
 }
@@ -84,8 +115,7 @@ export async function setPhoneAccess(mode: "owner" | "tailnet", login?: string) 
     webEnv[ALLOW_ENV] = who;
   } else delete webEnv[ALLOW_ENV];
   ctx.store.save({ webEnv });
-  await restartWeb();
-  return { ok: true };
+  return { ok: true, ...(await restartWeb()) };
 }
 
 export async function enablePhone(wanted?: number) {
@@ -105,9 +135,10 @@ export async function enablePhone(wanted?: number) {
   ctx.store.save({ phoneServe: { port, uiPort: ctx.store.value.ports.ui, host: state.dnsName.toLowerCase() } });
   // Turning it on for the first time: only the owner's own Tailscale account, unless they widened it before.
   // Either way the dashboard restarts, so it accepts phone requests for this PC's name from now on.
-  if (!ctx.store.value.webEnv[ALLOW_ENV] && state.login && !recorded) await setPhoneAccess("owner", state.login);
-  else await restartWeb();
-  return { ok: true, url: phoneUrl(state.dnsName, port) };
+  const update = !ctx.store.value.webEnv[ALLOW_ENV] && state.login && !recorded
+    ? await setPhoneAccess("owner", state.login)
+    : { ok: true, ...(await restartWeb()) };
+  return { ...update, url: phoneUrl(state.dnsName, port) };
 }
 
 export async function disablePhone() {
@@ -116,14 +147,12 @@ export async function disablePhone() {
   const ours = state.serve.find((e) => e.ours);
   if (!exe || !ours) {
     ctx.store.save({ phoneServe: null });
-    await restartWeb();
-    return { ok: true };
+    return { ok: true, ...(await restartWeb()) };
   }
   const result = await disableServe(exe, ours.port, ctx.store.value.ports.ui);
   if (result.ok) {
     ctx.store.save({ phoneServe: null });
-    // The dashboard stops accepting phone requests at once, not at the next start.
-    await restartWeb();
+    return { ...result, ...(await restartWeb()) };
   }
   return result;
 }

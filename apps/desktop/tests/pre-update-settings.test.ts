@@ -41,7 +41,7 @@ it("sends only current settings and freezes those bytes through the private-fold
     expect(path.dirname(staging)).toBe(dir);
     expect(readdirSync(staging)).toEqual(["settings.json"]);
     expect(readFileSync(path.join(staging, "settings.json"), "utf8")).toBe(written);
-    expect(args.slice(3, 10)).toEqual(["--parts", "setup", "--kind", "pre-update", "--local", "--keep", "2"]);
+    expect(args.slice(3, 10)).toEqual(["--parts", "setup", "--kind", "pre-update", "--local", "--keep", "0"]);
     destinations.push(args[args.indexOf("--dest") + 1]);
     writeFileSync(live, '{"setting":"new work"}');
     return destinations.length === 1 ? { ok: false, code: "not-private" } : { ok: true };
@@ -51,6 +51,16 @@ it("sends only current settings and freezes those bytes through the private-fold
   expect(existsSync(staging)).toBe(false);
   expect(readFileSync(live, "utf8")).toContain("new work");
   expect(readFileSync(path.join(stale, "settings.json"), "utf8")).toContain("stale");
+});
+
+it("never rotates away the first checkpoint during repeated pre-update failures", async () => {
+  engine.mockResolvedValue({ ok: true });
+  for (let i = 0; i < 4; i++) {
+    writeFileSync(live, JSON.stringify({ revision: i }));
+    expect((await preUpdateBackup()).ok).toBe(true);
+  }
+  expect(engine).toHaveBeenCalledTimes(4);
+  for (const [args] of engine.mock.calls) expect(args[args.indexOf("--keep") + 1]).toBe("0");
 });
 
 it("has no stale settings to restore when the app has never written settings", async () => {

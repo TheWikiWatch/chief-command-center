@@ -15,6 +15,20 @@ const exactly = (s: string) => `\n\n${EXACT_MARK}Exact call:\n${s}`;
 const sheet = (approval: ExecApproval) =>
   render(<ApprovalSheet approval={approval} minimized={false} resolving={false} error="" onMinimize={() => {}} onExpand={() => {}} onChoose={() => {}} />);
 
+it.each([{ command: "inspect", allowOnce: false }, { command: "   ", allowOnce: true }])("offers only denial when the gateway cannot safely grant %o", (fields) => {
+  sheet({ requestId: "deny", ...fields, reason: "Review required", allowSession: true, allowPermanent: true });
+  expect(screen.getByText(/can only be denied/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /allow/i })).toBeNull();
+  expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
+});
+
+it("never acts on an unidentified card", () => {
+  sheet({ requestId: "", command: "inspect", reason: "Review required", allowSession: true, allowPermanent: true });
+  expect(screen.getByText(/missing its ID/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /allow/i })).toBeNull();
+  expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+});
+
 it("a mail action shows its email and then the exact call that will run", () => {
   const call = 'python google_api.py gmail send --to boss@example.com --subject Weekly --body "See you"';
   sheet({
@@ -29,7 +43,13 @@ it("a mail action shows its email and then the exact call that will run", () => 
   expect(screen.getByText("copy@example.com")).toBeTruthy(); // Bcc is shown, not dropped
   expect(screen.getByText("Exact call")).toBeTruthy();
   expect(screen.getByText(call)).toBeTruthy();
-  expect(screen.getByRole("button", { name: /Always allow/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Always allow|session/i })).toBeNull();
+});
+
+it.each(["mail-send", "mail-send:123", "file-share", "calendar-invite"])("never widens a truncated %s approval", rule => {
+  sheet({ requestId: "mail", patternKey: "plugin_rule:chief:" + rule, command: "<terminal> (plugin approval rule)",
+    reason: "Send…", allowSession: true, allowPermanent: true });
+  expect(screen.queryByRole("button", { name: /Always allow|session/i })).toBeNull();
 });
 
 it("a mail call the guard couldn't read exactly can't be always-allowed", () => {

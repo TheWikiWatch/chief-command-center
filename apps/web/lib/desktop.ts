@@ -84,9 +84,13 @@ export type PhoneState = {
   /** owner: only the allow-listed login(s); tailnet: anyone on the tailnet. */
   access: "owner" | "tailnet";
   allowed: string;
+  /** Saved settings can differ from the active child until a deferred restart finishes. */
+  pending?: boolean;
+  effectiveAccess?: "owner" | "tailnet" | "off" | "unknown";
+  effectiveAllowed?: string;
 };
 
-export type PhoneResult = { ok: boolean; error?: string; consentUrl?: string; url?: string; cancelled?: true };
+export type PhoneResult = { ok: boolean; error?: string; consentUrl?: string; url?: string; cancelled?: true; deferred?: boolean };
 
 export type DesktopPhone = {
   state: () => Promise<PhoneState>;

@@ -129,3 +129,7 @@ export async function deleteFiles(keys: string[]): Promise<void> {
     for (const key of keys) store.delete(key);
   });
 }
+/** Commands act on the active turn. A delayed retry could answer a different request. */
+export function isChatCommand(text: string): boolean {
+  return /^\/[a-z][\w-]*(\s|$)/i.test(text.trim());
+}

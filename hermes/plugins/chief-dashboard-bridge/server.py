@@ -294,14 +294,48 @@ class BridgeServer:
         bind, chat = self.thread_bind(thread)
         sk = bind.get("sessionKey") or ""
         draft_chat = chat or identity.owner_id()
+        adapter = self.discord_adapter if bind.get("platform") == "discord" else self.command_center_adapter
+        fields = ("sessionKey", "bound", "platform", "userId")
+        initial = tuple(bind.get(field) for field in fields)
+
+        def changed() -> bool:
+            # Compare the binding that authorized the read, never relabel a page or
+            # pending decision from a previous adapter with the new binding.
+            try:
+                current, channel = self.thread_bind(thread)
+            except threads.ThreadError:
+                return True
+            live = self.discord_adapter if current.get("platform") == "discord" else self.command_center_adapter
+            return live is not adapter or (channel or identity.owner_id()) != draft_chat or initial != tuple(current.get(field) for field in fields)
+
+        def detached() -> dict[str, Any]:
+            return {
+                "thread": thread or threads.MAIN,
+                "sessionKey": "",
+                "reset": True,
+                "rebind": True,
+                "messages": [],
+                "previous": [],
+                "lastId": 0,
+                "generating": False,
+                "approval": None,
+                "clarify": None,
+                "choice": None,
+                "goal": None,
+                "draft": None,
+                "background": [],
+                "notices": [],
+                "longpoll": False,
+            }
+
         if session:
-            if session not in {p["id"] for p in threads.previous_sessions(thread)}:
+            if session not in {p["id"] for p in threads.previous_sessions(thread, bound_key=sk, previews=False)}:
                 raise threads.ThreadError("That conversation isn't part of this thread.")
             payload = data.transcript(
                 session, limit=400, before_id=before, after_id=after if not before else 0, durable_id=durable, conversation=conversation, archive_for=sk
             )
             payload.update({"thread": thread, "session": session, "longpoll": False})
-            return payload
+            return detached() if changed() else payload
         if before:
             payload = data.transcript(sk, before_id=before, limit=60, durable_id=durable, conversation=conversation)
         else:
@@ -331,12 +365,17 @@ class BridgeServer:
                 if choice is not None and ((chat_state.pending_choice(draft_chat) or {}).get("id") or "") != choice:
                     break
                 seen = changes.wait(seen, min(_LONGPOLL_STEP, max(0.0, deadline - time.monotonic())))
-                if thread in ("", threads.MAIN):
-                    bind = self.binding()
-                    if (bind.get("sessionKey") or "") != sk:
-                        break
+                if changed():
+                    return detached()
             payload = data.transcript(sk, after_id=after, durable_id=durable, conversation=conversation)
+        if changed():
+            return detached()
         payload["bind"] = bind
+        if bind.get("bound") is False:
+            # Saved chat can stay readable during startup, but a disconnected
+            # adapter must not supply live prompts, decisions or drafts.
+            payload.update(thread=thread or threads.MAIN, longpoll=True, generating=False, approval=None, clarify=None, choice=None, draft=None)
+            return payload
         payload["generating"] = self.generating(sk)
         payload["approval"] = data.pending_approval(sk)
         payload["clarify"] = chat_state.pending_clarify(sk)
@@ -359,10 +398,10 @@ class BridgeServer:
             payload["notices"] = chat_state.notices(sk, since=since, chat_id=chat or identity.owner_id())
             payload["noticeHead"] = chat_state.notice_head()
             if not after or payload.get("reset"):
-                payload["previous"] = threads.previous_sessions(thread)
+                payload["previous"] = threads.previous_sessions(thread, bound_key=sk)
         payload["thread"] = thread or threads.MAIN
         payload["longpoll"] = True
-        return payload
+        return detached() if changed() else payload
 
     def answer_question(self, clarify_id: str, answer: Any, thread: str = threads.MAIN) -> dict[str, Any]:
         bind, _chat = self.thread_bind(thread)
@@ -673,12 +712,20 @@ class BridgeServer:
         return {"ok": True, "approval": item, "approvals": [item] if item else []}
 
     def approve(self, request_id: str, choice: str, thread: str = threads.MAIN) -> dict[str, Any]:
-        bind, _chat = self.thread_bind(thread)
+        bind, chat = self.thread_bind(thread)
         if not bind.get("bound"):
             return {"ok": False, "error": "The conversation is not attached."}
         adapter = self.discord_adapter if bind.get("platform") == "discord" else self.command_center_adapter
         if adapter is None or getattr(adapter, "_owner_profile", None) not in (None, "", "chief"):
             return {"ok": False, "error": "Approval identity is unavailable."}
+        if bind.get("platform") == "command_center":
+            owner = identity.owner_id()
+            key = bind.get("sessionKey")
+            derive = getattr(adapter, "session_key_for_chat", None)
+            if not _owned_adapter(adapter) or bind.get("userId") != owner or key not in data.command_center_keys(chat or owner):
+                return {"ok": False, "error": "Approval identity is unavailable."}
+            if callable(derive) and derive(chat or owner) != key:
+                return {"ok": False, "error": "This approval belongs to a different conversation."}
         result = data.resolve_approval(bind.get("sessionKey") or "", request_id, choice, actor=bind.get("userId"), adapter=adapter)
         if result.get("ok") and int(result.get("resolved") or 0) > 0:
             self.broadcast({"type": "approved", "at": time.time()})

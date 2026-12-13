@@ -126,6 +126,7 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
   const [archives, setArchives] = useState<Archive[] | null>(null);
   const [busyId, setBusyId] = useState("");
   const [confirmRemove, setConfirmRemove] = useState("");
+  const [confirmRestore, setConfirmRestore] = useState("");
   const [note, setNote] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
   const load = useCallback(() => {
@@ -148,6 +149,7 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
     } finally {
       setBusyId("");
       setConfirmRemove("");
+      setConfirmRestore("");
     }
   }
 
@@ -159,7 +161,8 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
           Propose a specialist
         </h3>
         <p className="text-callout text-fg-3">
-          Describe the recurring work. {assistant} will ask a few questions, draft the bot&apos;s identity and show it to you; nothing is created until you say yes.
+          Describe the recurring work. {assistant} will ask a few questions and show you a draft before creating the bot.
+          New bots can inherit your model provider access and shared Second Brain. Their requests may use paid credits.
         </p>
         <label htmlFor={fieldId} className="sr-only">
           What should the new specialist do?
@@ -178,7 +181,7 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
           onClick={async () => {
             setAsking(true);
             try {
-              await onAskChief(`I'd like a new specialist for this: ${need.trim()}\n\nPlease use your fleet-builder skill: interview me, then draft the SOUL for me to sign before you mint anything.`);
+              await onAskChief(`I'd like a new specialist for this. ${need.trim()}\n\nPlease use your fleet-builder skill. Interview me, then show me the draft SOUL, provider, possible costs and shared Second Brain access for approval before you mint anything.`);
               setNeed("");
             } catch (e) {
               setNote({ tone: "error", text: friendlyError(e, `Couldn't reach ${assistant}.`) });
@@ -205,13 +208,22 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
                     <p className="truncate text-body text-fg">{a.title}</p>
                     <p className="text-caption text-fg-3">Retired {new Date(a.retired_at).toLocaleDateString()}</p>
                   </div>
-                  <Small disabled={!!busyId} onClick={() => void act(a.id, () => fleetApi.restore(a.id), `${a.title} is back on the team.`)}>
+                  <Small disabled={!!busyId} onClick={() => { setConfirmRemove(""); setConfirmRestore(a.id); }}>
                     {busyId === a.id ? "Working…" : "Restore"}
                   </Small>
-                  <Small subtle disabled={!!busyId} onClick={() => setConfirmRemove(confirmRemove === a.id ? "" : a.id)}>
+                  <Small subtle disabled={!!busyId} onClick={() => { setConfirmRestore(""); setConfirmRemove(confirmRemove === a.id ? "" : a.id); }}>
                     Remove…
                   </Small>
                 </div>
+                {confirmRestore === a.id ? (
+                  <div className="space-y-2 rounded-card border border-line px-3 py-2">
+                    <p className="break-words text-callout text-fg">Restoring {a.title} can share your current credentials for {a.model?.provider || "the archived model provider"}. Requests may use paid credits.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Small disabled={!!busyId} onClick={() => void act(a.id, () => fleetApi.restore(a.id), `${a.title} is back on the team.`)}>Confirm restore</Small>
+                      <Small subtle disabled={!!busyId} onClick={() => setConfirmRestore("")}>Cancel</Small>
+                    </div>
+                  </div>
+                ) : null}
                 {confirmRemove === a.id ? (
                   <div className="space-y-2 rounded-card border border-danger/30 bg-danger/6 px-3 py-2">
                     <p className="text-callout text-fg">Remove {a.title}&apos;s archive for good? Its identity, memory and history can&apos;t be brought back after this.</p>

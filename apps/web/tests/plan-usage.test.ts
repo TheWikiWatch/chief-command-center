@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { NousPlan, PlanGauge } from "@/lib/fleet-client";
-import { blocks, featuredFirst, limitLine, resetsIn, sizeWord, spentFor } from "@/lib/plan-usage";
+import { blocks, featuredFirst, limitLine, rateBasis, resetsIn, sizeWord, spentFor } from "@/lib/plan-usage";
 
 const NOW = 1_800_000_000;
 const gauge = (over: Partial<PlanGauge>): PlanGauge => ({ label: "day", title: "", used: 10, full: false, resetsAt: NOW + 3600, scope: "all", ...over });
@@ -18,6 +18,18 @@ const plan = (over: Partial<NousPlan> = {}): NousPlan => ({
 
 // The rules of Hermes's own pickers (hermes_cli/model_picker_usage.py): `blocks`, `exhausted_gauge`, `limit_line`.
 describe("a Nous plan with usage windows", () => {
+  it("uses the gateway’s ratio basis for metered models and exempts subscriptions and free rows", () => {
+    const metered = plan({ gauges: [gauge({ full: true })], subscription: ["sub"], creditsPay: false, basis: "model-a", basisName: "Model A",
+      multipliers: { sub: 2, gratis: 3, tiny: 0.01, small: 0.25, big: 3, invalid: Infinity, large: 100001, zero: 0 } });
+    expect(rateBasis(metered)).toBe("1× = Model A price");
+    expect(["sub", "gratis", "tiny", "small", "big", "invalid", "large", "zero"].map((id) => sizeWord(metered, id)))
+      .toEqual(["", "Free", "<0.1×", "0.3×", "3×", "", "", ""]);
+    expect(blocks(metered, "sub")).toBe(false);
+    expect(blocks(metered, "small")).toBe(true);
+    expect(blocks({ ...metered, creditsPay: true }, "small")).toBe(false);
+    expect(limitLine(metered)).toContain("Free and subscription");
+    expect(rateBasis({ ...metered, multipliers: { sub: 3 } })).toBe("");
+  });
   it("a full allowance stops the models it covers, never a Free one, and not when credits pay", () => {
     const weekFull = plan({ gauges: [gauge({}), gauge({ label: "week", used: 100, full: true, resetsAt: NOW + 7200 })] });
     expect(blocks(weekFull, "small")).toBe(true);

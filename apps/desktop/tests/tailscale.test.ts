@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { restartWeb } from "../src/phone";
+import { phonePolicy, phoneStartupReady, rememberPhonePolicy, restartWeb } from "../src/phone";
 import { ctx } from "../src/state";
 import { choosePort, consentUrl, disableServe, enableServe, findTailscale, parseServe, parseStatus, phoneUrl, readState, type Exec } from "../src/tailscale";
 
@@ -148,6 +148,53 @@ describe("finding tailscale.exe", () => {
 describe("a phone-access change while a backup runs", () => {
   const calls: string[] = [];
   ctx.web = { stop: async () => void calls.push("stop"), start: async () => void calls.push("start") } as never;
+
+  it("preserves protected settings if the web server is ready but the gateway failed", () => {
+    const prior = ctx.store;
+    const value = { lastVersion: "0.1.54", healthyVersion: "0.1.54" };
+    const save = vi.fn();
+    ctx.store = { value, startup53: "protected", save } as never;
+    try {
+      const frozen = JSON.stringify(value);
+      if (phoneStartupReady("0.1.55")) save();
+      expect(save).not.toHaveBeenCalled();
+      expect(JSON.stringify(value)).toBe(frozen);
+      value.lastVersion = "0.1.55";
+      expect(phoneStartupReady("0.1.55")).toBe(false);
+      value.healthyVersion = "0.1.55";
+      expect(phoneStartupReady("0.1.55")).toBe(true);
+    } finally {
+      ctx.store = prior;
+    }
+  });
+
+  it("keeps reporting the running policy until the new child is healthy", () => {
+    const prior = ctx.web;
+    const server = { child: {}, state: "running" };
+    ctx.web = server as never;
+    try {
+      const host = "desk.example.ts.net";
+      const owner = "owner@example.com";
+      const policy = { CHIEF_PHONE_HOST: host, CHIEF_PHONE_ACCESS: "tailnet" };
+      rememberPhonePolicy(server.child, policy);
+      expect(phonePolicy(host, "")).toMatchObject({ pending: false, effectiveAccess: "tailnet" });
+      expect(phonePolicy(host, owner)).toMatchObject({ pending: true, effectiveAccess: "tailnet" });
+      expect(phonePolicy("", owner).pending).toBe(true);
+      server.state = "starting";
+      server.child = {};
+      rememberPhonePolicy(server.child, { ...policy, CHIEF_PHONE_ACCESS: "owner", CHIEF_DASHBOARD_TAILSCALE_USER: owner });
+      expect(phonePolicy(host, owner)).toMatchObject({ pending: true, effectiveAccess: "unknown" });
+      server.state = "running";
+      expect(phonePolicy(host, owner)).toEqual({ pending: false, effectiveAccess: "owner", effectiveAllowed: owner });
+      expect(phonePolicy(host, "someone-else").pending).toBe(true);
+      expect(phonePolicy("changed", owner).pending).toBe(true);
+      server.child = {};
+      rememberPhonePolicy(server.child, {});
+      expect(phonePolicy("", owner)).toMatchObject({ pending: false, effectiveAccess: "off" });
+    } finally {
+      ctx.web = prior;
+    }
+  });
 
   it("restarts the dashboard server at once when nothing is running", async () => {
     calls.length = 0;

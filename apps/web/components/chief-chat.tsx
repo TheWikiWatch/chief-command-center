@@ -16,6 +16,7 @@ import { FollowupCards, followupAsk, useFollowupWatch } from "@/components/chat/
 import { Composer, type PendingFile } from "@/components/chat/composer";
 import { Thread } from "@/components/chat/thread";
 import { PreviousConversations } from "@/components/chat/previous-conversations";
+import { GoalStatus, readSessionGoal } from "@/components/chat/goal-status";
 import { CheckIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { type MicStatus } from "@/components/mic-button";
 import { meterStream } from "@/lib/audio-level";
@@ -32,7 +33,7 @@ import type { ApprovalChoice, ChatAttachment, ChatMessage, ChatNotice, ExecAppro
 import { BackgroundWork, backgroundTaskCount } from "@/components/chat/background-work";
 import { admitFiles } from "@/lib/upload-limits";
 import { shrinkImage } from "@/lib/image-shrink";
-import { queuedThread, retryable, timedOut, type QueuedSend } from "@/lib/outbox";
+import { isChatCommand, queuedThread, retryable, timedOut, type QueuedSend } from "@/lib/outbox";
 import { useOutbox } from "@/components/chat/use-outbox";
 import { logSpeech } from "@/lib/speech-log";
 import { dropReplays, sameText } from "@/lib/replay-guard";
@@ -40,6 +41,7 @@ import { useAssistantName, assistantName } from "@/lib/identity";
 import { createDraftStore, useDraft, type DraftStore } from "@/lib/draft-store";
 import { speechFailureReason, useReplySpeech } from "@/components/chat/use-reply-speech";
 import { focusComposer, OPEN_VOICE_MODE_EVENT, SET_DRAFT_EVENT } from "@/lib/app-events";
+import { approvalChoices } from "@/lib/mail-approval";
 import { ReportReplySheet } from "@/components/chat/report-reply-sheet";
 import { readStart, writeStart } from "@/lib/start-cache";
 import { markStart } from "@/lib/startup-timing";
@@ -240,6 +242,7 @@ export function ChiefChat({
   const settledDraft = useRef(0);
   const [background, setBackground] = useState<BackgroundUnit[]>([]);
   const [previous, setPrevious] = useState<PreviousConversation[]>([]);
+  const [goal, setGoal] = useState<Transcript["goal"]>(null);
   const quickReturns = useRef(0);
   const failStreak = useRef(0);
   const approvalUpdate = useRef(onApprovalUpdate);
@@ -474,11 +477,13 @@ export function ChiefChat({
     (data: Transcript, after: number) => {
       setGenerating(!!data.generating);
       if (historyPrimed.current && data.sessionKey !== sessionKeyRef.current) {
+        setGoal(null);
         // An answer without a session (a gateway restarting) is a blip, not a new conversation: keep what's shown.
         if (!data.sessionKey) return;
         // A real new conversation: what's on screen stays until its history arrives (the full fetch below
         // replaces it), so the chat never flashes empty.
         historyPrimed.current = false;
+        setPrevious([]);
         lastIdRef.current = 0;
         noticeSince.current = 0;
         setEarlier({ more: true, loading: false, error: "" });
@@ -490,11 +495,16 @@ export function ChiefChat({
       }
       if (after && data.conversationId && conversation.current && data.conversationId !== conversation.current && !data.reset) {
         // No page from a different conversation may be appended, even if row ids overlap.
+        setGoal(null);
+        setPrevious([]);
         reread.current = true;
         generation.current += 1;
         return;
       }
       conversation.current = data.conversationId;
+      setGoal(data.sessionKey && (data.thread === thread || (data.thread === undefined && thread === "main")) ? readSessionGoal(data.goal) : null);
+      if (Array.isArray(data.previous)) setPrevious(data.previous);
+      else if (data.reset) setPrevious([]);
       tailUid.current = data.lastDurableId ?? data.messages?.find(m => m.id === data.lastId)?.durableId;
       if (!after || data.reset || !historyPrimed.current) {
         earlierCursor.current = data.cursor ?? null;
@@ -562,7 +572,7 @@ export function ChiefChat({
         if (data.messages.some((m) => !m.replay && m.role === "assistant" && chatTone(m) === "reply" && (m.content || "").trim())) fx("reply");
       }
     },
-    [primeFromSnapshot, raiseSpeakFloor, historyPrimed, sessionKeyRef],
+    [primeFromSnapshot, raiseSpeakFloor, historyPrimed, sessionKeyRef, thread],
   );
 
   useEffect(() => poll(async signal => {
@@ -582,6 +592,32 @@ export function ChiefChat({
       if (signal.aborted) {
         reread.current ||= fromTop;
         return;
+      }
+      if (data.rebind || (historyPrimed.current && !!data.sessionKey && data.sessionKey !== sessionKeyRef.current) ||
+          (after && data.conversationId && conversation.current && data.conversationId !== conversation.current && !data.reset)) {
+        generation.current += 1;
+        historyPrimed.current = false;
+        readingEarlier.current = false;
+        conversation.current = tailUid.current = headUid.current = undefined;
+        lastIdRef.current = noticeSince.current = settledDraft.current = 0;
+        earlierCursor.current = null;
+        bridgeState.current = { generating: false, approval: "", clarify: "", notice: "" };
+        stopSpeech();
+        setEarlier({ more: false, loading: false, error: "" });
+        setMessages([]);
+        setGoal(null);
+        setPrevious([]);
+        setQuestion(null);
+        setChoice(null);
+        setActivity(null);
+        setBackground([]);
+        setNotices([]);
+        setReplyDraft(null);
+        setGenerating(false);
+        setPendingReply(false);
+        setModelOverride(null);
+        approvalUpdate.current?.(null);
+        if (data.rebind || after) return;
       }
       applyTranscript(fromTop ? { ...data, reset: true } : data, after);
       setLoadedOnce(true);
@@ -610,7 +646,6 @@ export function ChiefChat({
       if ("clarify" in data) setQuestion(data.clarify ?? null);
       if ("choice" in data) setChoice(data.choice ?? null);
       if ("modelOverride" in data) setModelOverride((was) => (was?.model === data.modelOverride?.model ? was : data.modelOverride ?? null));
-      if (Array.isArray(data.previous)) setPrevious(data.previous);
       setActivity(data.activity ?? null);
       if (Array.isArray(data.notices)) {
         const fresh = data.notices;
@@ -636,12 +671,13 @@ export function ChiefChat({
       reread.current ||= fromTop;
       if (!signal.aborted) {
         transcriptHealth.failure(error);
+        setGoal(null);
         failStreak.current += 1;
       }
     }
     // After a failure, wait before the next try (1 s, 2 s, 4 s … 10 s): two tries 150 ms apart fail for the same
     // reason, and "two failures in a row" (a real error) needs them to be separate. A read from the top goes at once.
-  }, () => (failStreak.current ? Math.min(1000 * 2 ** (failStreak.current - 1), 10_000) : reread.current ? 0 : longpollRef.current ? (quickReturns.current > 3 ? 2500 : 150) : awaitingRef.current ? 800 : 2500)), [applyTranscript, transcriptHealth, historyPrimed]);
+  }, () => (failStreak.current ? Math.min(1000 * 2 ** (failStreak.current - 1), 10_000) : reread.current ? 0 : longpollRef.current ? (quickReturns.current > 3 ? 2500 : 150) : awaitingRef.current ? 800 : 2500)), [applyTranscript, transcriptHealth, historyPrimed, sessionKeyRef]);
 
   // Load earlier: pages of older rows before the oldest one shown.
   // Where the next page starts: the bridge's cursor, so rows skipped here are never asked for again.
@@ -774,6 +810,9 @@ export function ChiefChat({
   async function sendOne(body: string, files: PendingFile[]): Promise<void> {
     const trimmed = body.trim();
     if (!trimmed && !files.length) throw new Error("Message is empty.");
+    if (isChatCommand(trimmed) && (!connected || files.length)) {
+      throw new Error("Your command is still in the draft. Check the current chat and send it while connected without attachments.");
+    }
     if (authFailed) throw new Error(`${assistantName()} is unavailable. Your message has been kept.`);
     // While the chief waits on its question, what you type is the answer (shown as the question and its
     // answer, not as a new message).
@@ -793,7 +832,7 @@ export function ChiefChat({
     }
     // A gateway command ("/new", "/approve"): Hermes answers it with a notice and never stores it as a
     // message, so it gets no bubble that would wait forever for its stored copy.
-    if (connected && !files.length && /^\/[a-z][\w-]*(\s|$)/i.test(trimmed)) {
+    if (connected && !files.length && isChatCommand(trimmed)) {
       busyRef.current = true;
       setBusy(true);
       setSendError("");
@@ -918,6 +957,10 @@ export function ChiefChat({
   function sendAfter() {
     const body = draft.get().trim();
     if (!body) return;
+    if (isChatCommand(body)) {
+      setSendError("Commands apply to the current chat. Check the active request and send directly.");
+      return;
+    }
     setAfterQueue((q) => [...q, { id: newSendId(), text: body }]);
     setText("");
     showNotice(`Will send when ${assistantName()} finishes.`);
@@ -934,6 +977,10 @@ export function ChiefChat({
     const timer = setTimeout(() => {
       if (generatingRef.current || busyRef.current) return;
       const [next, ...rest] = afterQueue;
+      if (isChatCommand(next.text)) {
+        setSendError("Take the waiting command back into your draft to review before sending.");
+        return;
+      }
       setAfterQueue(rest);
       void sendBody(next.text, []).catch((error) => afterFailed(next, error));
     }, 600);
@@ -988,8 +1035,7 @@ export function ChiefChat({
 
   function chooseApproval(choice: ApprovalChoice) {
     if (!approval || resolvingRef.current || thread !== currentChatThread()) return;
-    if ((choice === "once" && approval.allowOnce === false) || (choice === "session" && approval.allowSession === false) ||
-        (choice === "always" && approval.allowPermanent === false)) return;
+    if (!approvalChoices(approval)[choice]) return;
     const requestId = approval.requestId;
     resolvingRef.current = true;
     setResolving(true);
@@ -1142,6 +1188,9 @@ export function ChiefChat({
         face={chiefFace}
       />
       <ChatAurora mood={mood} color={chief ? chiefColor(chief) : undefined} />
+      {goal && connected && !authFailed ? (
+        <GoalStatus key={JSON.stringify([goal.title,goal.status])} goal={goal} canReply={!question && !choice && !approval && !busy && !generating} />
+      ) : null}
       {reportSetup ? (
         <ReportReplySheet
           key={reportKey}

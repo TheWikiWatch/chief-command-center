@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { sendToChief, type OutboundAttachment } from "@/lib/bridge";
-import { deleteFiles, expired, getFile, loadOutbox, putFile, queuedThread, retryable, saveOutbox, timedOut, type QueuedSend } from "@/lib/outbox";
+import { deleteFiles, expired, getFile, isChatCommand, loadOutbox, putFile, queuedThread, retryable, saveOutbox, timedOut, type QueuedSend } from "@/lib/outbox";
 import type { ChatAttachment, ChatMessage } from "@/lib/types";
 import { blobToDataUrl } from "@/lib/voice-client";
 import { assistantName } from "@/lib/identity";
@@ -48,11 +48,13 @@ export function useOutbox({
   const [queued, setQueued] = useState<QueuedSend[]>([]);
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const previewRef = useRef(previews);
-  previewRef.current = previews;
   const flushing = useRef(false);
   const [retryTick, setRetryTick] = useState(0);
   const callbacks = useRef({ onDelivered, onDropped });
-  callbacks.current = { onDelivered, onDropped };
+  useLayoutEffect(() => {
+    previewRef.current = previews;
+    callbacks.current = { onDelivered, onDropped };
+  }, [previews, onDelivered, onDropped]);
 
   const commit = useCallback((next: QueuedSend[]) => {
     queue.current = next;
@@ -106,6 +108,7 @@ export function useOutbox({
   /** Queue a message written in this thread. `failed`: it was just tried and failed on the network, so wait before the retry. */
   const enqueue = useCallback(
     async (id: string, text: string, files: QueueFile[], failed?: QueueFailure) => {
+      if (isChatCommand(text)) throw new Error("Commands must be sent from the current chat while connected.");
       if (queue.current.some((q) => q.id === id)) return;
       const stored = [];
       const made: Record<string, string> = {};
@@ -160,6 +163,13 @@ export function useOutbox({
         if (!alive.current) break;
         if (!queue.current.some((q) => q.id === item.id)) continue; // cancelled meanwhile
         const lane = queuedThread(item);
+        if (isChatCommand(item.text)) {
+          if (!item.held) commit(queue.current.map(q => q.id === item.id
+            ? { ...q, held: true, lastError: "Take this command back and check the current chat before sending.", nextAt: undefined }
+            : q));
+          held.add(lane);
+          continue;
+        }
         if (held.has(lane)) continue;
         if (item.held) {
           held.add(lane);
@@ -248,7 +258,7 @@ export function useOutbox({
   /** Try this thread’s waiting messages now instead of after the retry pause ("Retry now" under a failed send, Retry under a
    * held upload, which then gets two more tries). */
   const retryNow = useCallback(() => {
-    commit(queue.current.map((q) => queuedThread(q) === thread ? { ...q, nextAt: undefined, held: false, timeouts: 0 } : q));
+    commit(queue.current.map((q) => queuedThread(q) === thread && !isChatCommand(q.text) ? { ...q, nextAt: undefined, held: false, timeouts: 0 } : q));
     clearTimeout(retryTimer.current);
     setRetryTick((n) => n + 1);
   }, [commit, thread]);

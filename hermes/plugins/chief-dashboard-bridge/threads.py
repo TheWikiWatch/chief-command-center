@@ -108,7 +108,7 @@ def exists(thread: str) -> bool:
     return any(t.get("id") == thread for t in _load()["threads"])
 
 
-def _sessions(key: str) -> list[dict[str, Any]]:
+def _sessions(key: str, *, previous: bool = False, previews: bool = False) -> list[dict[str, Any]]:
     """Every Hermes session of a thread's key, newest first (a fresh start adds one)."""
     db = chief_home() / "state.db"
     if not db.is_file():
@@ -117,35 +117,57 @@ def _sessions(key: str) -> list[dict[str, Any]]:
         conn = sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
-            from .data import _message_session_id
+            from .data import _message_session_id, history_preview
 
+            conn.execute("BEGIN")
             current = _message_session_id(conn, key)
-            rows = conn.execute(
-                "SELECT id, title, started_at, ended_at, last_activity_at, message_count FROM sessions "
-                "WHERE session_key = ? ORDER BY id = ? DESC, COALESCE(last_activity_at, started_at) DESC",
-                (key, current),
-            ).fetchall()
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+            visible = " AND COALESCE(hidden, 0) = 0" if "hidden" in columns else ""
+            lineage = ", parent_session_id, end_reason" if previous and {"parent_session_id", "end_reason"} <= columns else ""
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    f"SELECT id, title, started_at, ended_at, last_activity_at, message_count{lineage} FROM sessions "
+                    f"WHERE session_key = ?{visible} ORDER BY id = ? DESC, COALESCE(last_activity_at, started_at) DESC",
+                    (key, current),
+                )
+            ]
+            if previous:
+                parents = {r["parent_session_id"] for r in rows if r.get("parent_session_id")}
+                rows = [r for r in rows if r["id"] != current and int(r.get("message_count") or 0) > 0]
+                for row in rows:
+                    row["continuation"] = row.get("end_reason") == "compression" and row["id"] in parents
+                if previews and rows:
+                    fields = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+                    for row in rows[:40]:
+                        row["preview"] = history_preview(conn, row["id"], fields)
         finally:
             conn.close()
-        return [dict(r) for r in rows]
+        return rows
     except sqlite3.Error:
         logger.debug("thread sessions read failed", exc_info=True)
         return []
 
 
-def previous_sessions(thread: str) -> list[dict[str, Any]]:
+def previous_sessions(thread: str, *, bound_key: str | None = None, previews: bool = True) -> list[dict[str, Any]]:
     """The thread's earlier conversations (before its fresh starts), newest first."""
-    rows = _sessions(session_key(thread))[1:]
+    from .data import _excerpt, command_center_keys
+
+    key = bound_key if bound_key is not None else session_key(thread)
+    if key not in command_center_keys(chat_id(thread)):
+        return []
+    rows = _sessions(key, previous=True, previews=previews)
     return [
         {
             "id": r["id"],
-            "title": str(r.get("title") or ""),
+            "title": _excerpt(r.get("title"), 160),
             "started": float(r.get("started_at") or 0),
             "ended": float(r.get("last_activity_at") or r.get("ended_at") or 0),
             "messages": int(r.get("message_count") or 0),
+            "continuation": r["continuation"],
+            **({"preview": r["preview"]} if r.get("preview") else {}),
         }
         for r in rows
-        if int(r.get("message_count") or 0) > 0
     ]
 
 
