@@ -660,14 +660,19 @@ body {
   }
 }
 
-/* The reply as it's written: plain growing text with a soft cursor after the last line (no per-word motion). */
-.draft-text > .chat-md {
-  display: inline;
-}
-.draft-text > .chat-md > :last-child {
-  display: inline;
-}
-.draft-cursor {
+/*
+ * The reply as it's written (thread.tsx ReplyMarkdown): the same Markdown container as the stored reply, so nothing
+ * moves when that replaces it. `.draft-md` only adds a soft cursor, a ::after inline after the last text: in the
+ * deepest last block (a paragraph, a heading, the last item of the last list), that is a text block whose own last
+ * child isn't a block and that sits in no earlier sibling's subtree. After a code block or a table it starts the
+ * next line. No per-word motion; the blink stops when motion is reduced.
+ */
+.draft-md
+  :is(p, li, h1, h2, h3, h4, h5, h6):last-child:not(:has(> :is(p, ul, ol, pre, div, table, blockquote):last-child)):not(
+    .draft-md :not(:last-child) *
+  )::after,
+.draft-md:has(> :is(div, pre, table, hr):last-child)::after {
+  content: "";
   display: inline-block;
   width: 0.55em;
   height: 1.05em;
@@ -675,7 +680,7 @@ body {
   vertical-align: -0.15em;
   border-radius: 2px;
   background: rgb(var(--c-fg) / 0.55);
-  animation: draft-blink 1.1s steps(2, start) infinite;
+  animation: var(--draft-blink, draft-blink) 1.1s steps(2, start) infinite;
 }
 @keyframes draft-blink {
   to {
@@ -683,12 +688,12 @@ body {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .draft-cursor {
-    animation: none;
+  .draft-md {
+    --draft-blink: none;
   }
 }
-[data-motion="reduced"] .draft-cursor {
-  animation: none;
+[data-motion="reduced"] .draft-md {
+  --draft-blink: none;
 }
 
 /*

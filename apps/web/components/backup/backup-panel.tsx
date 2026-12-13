@@ -315,7 +315,7 @@ function Note({ tone, children }: { tone: "ok" | "warn" | "error" | "idle"; chil
 
 function SmallButton({ children, onClick, disabled, primary }: { children: ReactNode; onClick: () => void; disabled?: boolean; primary?: boolean }) {
   return (
-    <button type="button" disabled={disabled} onClick={onClick} className={btn(primary ? "primary" : "secondary", "sm", "shrink-0 [@media(hover:none)]:min-h-11")}>
+    <button type="button" disabled={disabled} onClick={onClick} className={btn(primary ? "primary" : "secondary", "md", "shrink-0")}>
       {children}
     </button>
   );

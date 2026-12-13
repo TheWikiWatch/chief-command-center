@@ -149,7 +149,7 @@ function InstallThisVersion({ version, onStarted }: { version: string; onStarted
   };
   return (
     <div className="mt-2">
-      <button type="button" disabled={busy} onClick={() => void go()} className="press min-h-9 rounded-full border border-line-2 px-3 text-callout text-fg-2 hover:text-fg [@media(hover:none)]:min-h-11 disabled:opacity-60">
+      <button type="button" disabled={busy} onClick={() => void go()} className="press min-h-11 rounded-full border border-line-2 px-3 text-callout text-fg-2 hover:text-fg disabled:opacity-60">
         Install this version
       </button>
       {error ? (
@@ -169,7 +169,7 @@ export function UpdateHistoryButton({ className = "" }: { className?: string }) 
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className={`press inline-flex min-h-9 items-center gap-1.5 rounded-full border border-line-2 px-3 text-callout text-fg-2 hover:text-fg ${className}`}
+        className={`press inline-flex min-h-11 items-center gap-1.5 rounded-full border border-line-2 px-3 text-callout text-fg-2 hover:text-fg ${className}`}
       >
         History
       </button>
