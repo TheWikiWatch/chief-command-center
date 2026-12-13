@@ -625,7 +625,7 @@ const MessageRow = memo(function MessageRow({ row, chief, animate, onCancelQueue
         ) : null}
       </div>
       <div className="min-w-0 flex-1">
-        {text ? <Streamdown className="chat-md max-w-none">{plainCustomEmoji(linkifyVaultRefs(text))}</Streamdown> : null}
+        {text ? <ReplyMarkdown text={text} /> : null}
         <MessageMedia attachments={m.attachments} />
         {!text && !m.attachments?.length ? <span className="text-fg-3">…</span> : null}
         {(last && time) || text ? (
@@ -865,9 +865,21 @@ function useElapsed(since: number) {
   return Math.max(0, Math.floor((now - since) / 1000));
 }
 
+/** The markdown container every reply's text renders in. */
+const REPLY_MARKDOWN = "chat-md max-w-none";
+
 /**
- * The reply as the chief writes it: the text so far through the same Markdown pipeline as a finished reply, with
- * a soft cursor at the end (plain growing text; no per-word animation, so reduced motion needs nothing). The
+ * A reply's text: the one container for the stored reply and for the draft being written, so the text stays where it
+ * is when the stored reply replaces the draft. `writing` only adds the marker the soft cursor hangs on (globals.css
+ * `.draft-md`: a ::after inline after the last text, never a box of its own).
+ */
+function ReplyMarkdown({ text, writing = false }: { text: string; writing?: boolean }) {
+  return <Streamdown className={writing ? `${REPLY_MARKDOWN} draft-md` : REPLY_MARKDOWN}>{plainCustomEmoji(linkifyVaultRefs(text))}</Streamdown>;
+}
+
+/**
+ * The reply as the chief writes it: the text so far in the same Markdown container as a finished reply, with
+ * a soft cursor after its last word (plain growing text; no per-word animation, so reduced motion needs nothing). The
  * stored reply replaces it when the turn ends.
  */
 const DraftRow = memo(function DraftRow({ chief, text }: { chief: Person | undefined; text: string }) {
@@ -881,12 +893,9 @@ const DraftRow = memo(function DraftRow({ chief, text }: { chief: Person | undef
       animate={{ opacity: 1, y: 0, transition: { duration: 0.22, ease: EASE.enter } }}
       exit={{ opacity: 0, transition: { duration: 0.14 } }}
     >
-      <div className="w-7 shrink-0">{chief ? <BotFace {...faceProps(chief)} mood="thinking" size={28} /> : null}</div>
+      <div className="w-7 shrink-0 pt-0.5">{chief ? <BotFace {...faceProps(chief)} mood="thinking" size={28} /> : null}</div>
       <div className="min-w-0 flex-1">
-        <div className="chat-md draft-text max-w-none text-fg">
-          <Streamdown className="chat-md max-w-none">{linkifyVaultRefs(text)}</Streamdown>
-          <span aria-hidden="true" className="draft-cursor" />
-        </div>
+        <ReplyMarkdown text={text} writing />
       </div>
     </motion.div>
   );

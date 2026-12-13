@@ -69,6 +69,21 @@ it("a backup of unknown length shows a sweep, not a made-up percentage", async (
   expect(screen.queryByText(/%$/)).toBeNull();
 });
 
+it("the backup before going back says it's for going back, and that the current version's setup is kept", async () => {
+  const older = { ...release, version: "1.0.0" };
+  fakeShell({ status: "preparing", release: older, step: "backup", pct: 40, older: true, current: "1.1.0" });
+  render(<UpdateCard />);
+  expect(await screen.findByText("Backing up before going back to 1.0.0…")).toBeTruthy();
+  expect(screen.getByText(/^Your current setup is saved first, so nothing from 1\.1\.0 is lost\. .* keeps working\.$/)).toBeTruthy();
+  expect(screen.queryByText(/brings a new Hermes/)).toBeNull();
+  cleanup();
+  // A shell before 0.1.58 doesn't say it's going back: the forward wording stays.
+  fakeShell({ status: "preparing", release: older, step: "backup", pct: 40 });
+  render(<UpdateCard />);
+  expect(await screen.findByText("Backing up before 1.0.0…")).toBeTruthy();
+  expect(screen.getByText(/It brings a new Hermes, so your setup is saved first\./)).toBeTruthy();
+});
+
 it("once ready, Restart to update restarts; the time it takes depends on whether Windows unpacked it already", async () => {
   const calls = fakeShell({ status: "ready", release, file: "x.msix", staged: true }, { restart: () => ({ status: "restarting", release, step: "Closing Chief…" }) });
   render(<UpdateCard />);

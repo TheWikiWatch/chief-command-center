@@ -16,8 +16,9 @@ export type UpdateState =
   | { status: "up-to-date"; checkedAt: number }
   | { status: "available"; checkedAt: number; release: Release }
   | { status: "downloading"; release: Release; done: number; total: number }
-  /** Backing up (when the release brings a different Hermes) or having Windows unpack it; `pct` null while unknown. */
-  | { status: "preparing"; release: Release; step: "backup" | "stage"; pct: number | null }
+  /** Backing up (when the release brings a different Hermes) or having Windows unpack it; `pct` null while unknown.
+   * `older`: going back to an older version (`current` is the running one); shells before 0.1.58 never say. */
+  | { status: "preparing"; release: Release; step: "backup" | "stage"; pct: number | null; older?: boolean; current?: string }
   /** Ready to restart into; `staged`: already unpacked, so the restart takes seconds. */
   | { status: "ready"; release: Release; file: string; staged: boolean; older?: boolean }
   | { status: "busy"; release: Release; file: string; staged: boolean; reasons: string[]; older?: boolean }

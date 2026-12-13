@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { CircleAlertIcon, CircleCheckIcon, DownloadIcon } from "@/components/icons";
 import { SwitchRow } from "@/components/settings/shared";
@@ -19,9 +19,71 @@ export function useUpdates(): { state: UpdateState | null; api: UpdatesApi | nul
     if (!api) return;
     void api.state().then(setState).catch(() => undefined);
     void api.options?.().then(setOptions).catch(() => undefined);
-    return api.onState(setState);
+    return api.onState((next) => {
+      noteGoBack(next);
+      setState(next);
+    });
   }, [api]);
   return { state, api, options };
+}
+
+/*
+ * Going back (Settings → "Go back to X.Y.Z") runs through the same updater as an update, and a failed go-back is an
+ * ordinary error state carrying the release it was going back to: the shell doesn't say which action failed. So the
+ * page remembers the go-back it started. From its first state on, until the state moves to anything else, an error is
+ * the go-back's: shown once, in the Go back row, whose Try again goes back again (rollback), never prepare().
+ */
+type GoBack = { version: string; seen: boolean };
+let goBack: GoBack | null = null;
+const goBackListeners = new Set<() => void>();
+const setGoBack = (next: GoBack | null) => {
+  goBack = next;
+  goBackListeners.forEach((fn) => fn());
+};
+const partOfGoBack = (state: UpdateState, version: string) =>
+  state.status === "error"
+    ? !state.release || state.release.version === version
+    : (state.status === "preparing" || state.status === "ready" || state.status === "busy" || state.status === "restarting") && state.release.version === version;
+
+/** Called as the Go back row asks the shell to go back (`version`), and with "" when the owner said no. */
+export function startGoBack(version: string): void {
+  setGoBack(version ? { version, seen: false } : null);
+}
+
+/** Each state the shell sends: one of the go-back's own marks it seen; anything else ends it. */
+function noteGoBack(state: UpdateState): void {
+  if (!goBack) return;
+  if (!partOfGoBack(state, goBack.version)) setGoBack(null);
+  else if (!goBack.seen) setGoBack({ ...goBack, seen: true });
+}
+
+/**
+ * The version a failed go-back was for, when `state` is that failure ("" otherwise). Without the page's own mark (it
+ * was reloaded since), an error about a release this PC still keeps to go back to counts too: an update's release is
+ * newer, and those are never kept for going back.
+ */
+export function useFailedGoBack(api: UpdatesApi | null, state: UpdateState | null): string {
+  const mark = useSyncExternalStore(
+    (fn) => (goBackListeners.add(fn), () => goBackListeners.delete(fn)),
+    () => goBack,
+    () => null,
+  );
+  const release = state?.status === "error" ? (state.release?.version ?? "") : "";
+  const [kept, setKept] = useState({ version: "", kept: false });
+  useEffect(() => {
+    if (!release || mark || !api?.rollbackOptions) return;
+    let alive = true;
+    void api.rollbackOptions().then(
+      (options) => alive && setKept({ version: release, kept: options.some((o) => o.version === release) }),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, release, mark]);
+  if (state?.status !== "error") return "";
+  if (mark) return mark.seen && partOfGoBack(state, mark.version) ? mark.version : "";
+  return release && kept.version === release && kept.kept ? release : "";
 }
 
 const mb = (n: number) => `${Math.max(1, Math.round(n / 1e6))} MB`;
@@ -43,6 +105,7 @@ export function UpdateCard({ compact = false, onLater }: { compact?: boolean; on
   const assistant = useAssistantName();
   const { state, api, options } = useUpdates();
   const [acting, setActing] = useState(false);
+  const failedGoBack = useFailedGoBack(api, state);
   if (!api || !state) return null;
   const act = async (fn: () => Promise<unknown>) => {
     setActing(true);
@@ -53,7 +116,8 @@ export function UpdateCard({ compact = false, onLater }: { compact?: boolean; on
     }
   };
 
-  if (compact && !floats(state, options?.prepare ?? true)) return null;
+  // A failed go-back says so in its own row in Settings, where it was started, and nowhere else.
+  if (compact && (failedGoBack || !floats(state, options?.prepare ?? true))) return null;
 
   const content = (() => {
     switch (state.status) {
@@ -70,6 +134,15 @@ export function UpdateCard({ compact = false, onLater }: { compact?: boolean; on
           </Row>
         );
       case "error":
+        if (failedGoBack)
+          return (
+            <Row>
+              <Line tone="idle">Going back to {failedGoBack} didn&apos;t finish; the Go back row says why.</Line>
+              <Button subtle disabled={acting} onClick={() => void act(() => api.check())}>
+                Check now
+              </Button>
+            </Row>
+          );
         return (
           <div className="space-y-2">
             <Line tone="error">{state.error}</Line>
@@ -94,7 +167,13 @@ export function UpdateCard({ compact = false, onLater }: { compact?: boolean; on
           />
         );
       case "preparing":
-        return state.step === "backup" ? (
+        return state.step === "backup" && state.older ? (
+          <Progress
+            label={`Backing up before going back to ${state.release.version}…`}
+            pct={state.pct}
+            detail={`Your current setup is saved first, so nothing from ${state.current} is lost. ${assistant} keeps working.`}
+          />
+        ) : state.step === "backup" ? (
           <Progress label={`Backing up before ${state.release.version}…`} pct={state.pct} detail={`It brings a new Hermes, so your setup is saved first. ${assistant} keeps working.`} />
         ) : (
           <Progress label={`Getting ${state.release.version} ready…`} pct={state.pct} detail={`Windows is unpacking it beside the current version. ${assistant} keeps working.`} />
@@ -286,7 +365,7 @@ export function UpdatesPanel() {
             value={feed}
             onChange={(e) => setFeed(e.target.value)}
             spellCheck={false}
-            placeholder="github:owner/releases-repo, or a release folder"
+            placeholder="github:owner/repo, or a folder"
             className={field({ mono: true, extra: "min-w-0 flex-1 py-2" })}
           />
           {feed.trim() !== saved ? (
@@ -384,7 +463,7 @@ function Button({ children, onClick, disabled, subtle }: { children: ReactNode; 
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className={`press min-h-10 rounded-full px-4 text-callout font-medium disabled:opacity-50 ${subtle ? "border border-line-2 text-fg-2 hover:text-fg" : "bg-fg text-canvas"}`}
+      className={`press min-h-11 rounded-full px-4 text-callout font-medium disabled:opacity-50 ${subtle ? "border border-line-2 text-fg-2 hover:text-fg" : "bg-fg text-canvas"}`}
     >
       {children}
     </button>
