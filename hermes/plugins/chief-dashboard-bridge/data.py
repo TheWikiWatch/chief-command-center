@@ -1816,6 +1816,25 @@ def approvals_available() -> bool:
         return False
 
 
+def _card_ready(api: Any, session_key: str, pending: dict[str, Any]) -> bool:
+    """The native card remains deny-only until its full command is presented."""
+    if pending.get("card_deny_only", False) is not False:
+        return False
+    if not callable(getattr(api, "restrict_gateway_approval_card_to_deny", None)):
+        # Older command-only resolvers have no separate native presentation gate.
+        return not callable(getattr(api, "list_gateway_approval_authority", None)) or pending.get("card_deny_only") is False
+    try:
+        # Both distributed APIs copy only entry.data in their public snapshots.
+        # The native hold is a separate attribute. Read the exact head under
+        # the same lock as the card resolver without mutating or settling it.
+        with api._lock:
+            queue = api._gateway_queues.get(session_key)
+            return bool(queue and queue[0].data == pending and queue[0].card_deny_only is False)
+    except Exception:
+        # Keep the denial action available if a native API changes shape.
+        return False
+
+
 def pending_approval(session_key: str) -> dict[str, Any] | None:
     """Oldest unresolved gateway exec approval for the bound Chief session."""
     if not session_key:
@@ -1833,7 +1852,7 @@ def pending_approval(session_key: str) -> dict[str, Any] | None:
             return None
         smart = bool(pending.get("smart_denied"))
         command = str(pending.get("command") or "")
-        allow_once = bool(command.strip()) and pending.get("allow_once", True) is True and not pending.get("deny_only") and not pending.get("card_deny_only")
+        allow_once = bool(command.strip()) and pending.get("allow_once", True) is True and not pending.get("deny_only") and _card_ready(api, session_key, pending)
         # A plugin-rule command is a synthetic tool label. Even an intact-looking
         # mail preview cannot prove the exact payload or authorize future calls.
         pattern = str(pending.get("pattern_key") or "")

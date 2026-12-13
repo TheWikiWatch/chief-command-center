@@ -364,9 +364,15 @@ class BridgeServer:
                     break
                 if choice is not None and ((chat_state.pending_choice(draft_chat) or {}).get("id") or "") != choice:
                     break
+                prior = seen
                 seen = changes.wait(seen, min(_LONGPOLL_STEP, max(0.0, deadline - time.monotonic())))
                 if changed():
                     return detached()
+                if approval and seen != prior:
+                    # Rendering can lift a native hold without changing the request ID.
+                    reasons = changes.reasons(prior, seen)
+                    if reasons is None or "approval" in reasons:
+                        break
             payload = data.transcript(sk, after_id=after, durable_id=durable, conversation=conversation)
         if changed():
             return detached()

@@ -35,7 +35,7 @@ import { builtInFeed, builtInReportEmail, effectiveFeed, folderSource, githubSou
 import { engine, envFor, hermesCommit, hermesUpstream, logLine, preUpdateBackup, provisionKey, runPython, toolEnv } from "./runtime";
 import { bridgeToken, legacyTokenFiles, readUpdateKey, rotateBridgeToken } from "./secrets";
 import { assistantName, bootSteps, ctx, hiddenLaunch, log, setStep, uiOrigin, uiUrl } from "./state";
-import { Store } from "./store";
+import { CHECKED_RELEASE, Store } from "./store";
 import { runJsonTool } from "./python";
 import { Supervisor, type SupervisorEvent } from "./supervisor";
 import { APP_ID, type ChiefLook, handOff, helperCopy, lookFromPage, markReady, PACKAGE_NAME, readResult, resultFile, resultMessage, runStage, updaterDir } from "./update-helper";
@@ -182,6 +182,7 @@ function guardedStart() {
   return ctx.store.startup53 === "protected";
 }
 let preparedKey = "";
+let deferInstall = false;
 
 async function guardedProvision() {
   const { ports } = ctx.store.value;
@@ -250,7 +251,7 @@ const boot = createBoot({
   restoreJournalExists: () => existsSync(path.join(ctx.paths.appDir, "restore", "restore-journal.json")),
   recover: () => guardedStart() ? Promise.resolve({ ok: false, action: "blocked", error: "Finish the earlier restore first." }) : engine()(["recover", "--state-dir", path.join(ctx.paths.appDir, "restore")]) as Promise<{ ok: boolean; action?: string }>,
   provisionKey,
-  lastProvisionKey: () => guardedStart() ? "" : ctx.store.value.provisionKey || "",
+  lastProvisionKey: () => deferInstall ? "" : ctx.store.value.provisionKey || "",
   // About a hundred small files on each side; one that can't be read counts as changed (provisioning puts it back).
   pluginEdited: async () => {
     const digests = await Promise.all([pluginDigest(path.join(ctx.paths.plugins, "chief-dashboard-bridge")), pluginDigest(installedPlugin(ctx.hermesRoot))]).catch(() => null);
@@ -262,7 +263,7 @@ const boot = createBoot({
       HERMES_HOME: profileHome(ctx.hermesRoot),
       PYTHONPATH: payloadLayout(ctx.paths.payload).pythonPath.join(";"),
     }),
-  saveProvisionKey: (key) => { if (guardedStart()) preparedKey = key; else ctx.store.save({ provisionKey: key }); },
+  saveProvisionKey: (key) => { if (deferInstall) preparedKey = key; else ctx.store.save({ provisionKey: key }); },
   // First launch of a new version that brings a different Hermes: a local backup before Hermes starts and
   // migrates anything. An update that keeps the same Hermes build can't migrate the data, so it skips the
   // backup (it is the whole setup, databases included, and takes minutes on a large install).
@@ -276,7 +277,7 @@ const boot = createBoot({
   },
   backup: (onProgress) => preUpdateBackup(onProgress),
   recordStart: () => {
-    if (guardedStart()) return;
+    if (deferInstall) return;
     recordInstall(ctx.paths.appDir, app.getVersion(), ctx.store.value.lastVersion);
     ctx.store.save({ lastVersion: app.getVersion(), dataSchema: DATA_SCHEMA, lastHermes: hermesCommit() });
   },
@@ -294,7 +295,11 @@ const boot = createBoot({
   },
   openDashboard: async () => {
     await setSessionCookie();
-    await ctx.window?.loadURL(uiUrl());
+    if (!ctx.window || ctx.window.isDestroyed()) throw new Error("The dashboard closed before startup finished.");
+    await ctx.window.loadURL(uiUrl());
+    if (ctx.quitting || ctx.web.state !== "running" || (!ctx.externalGateway && ctx.gateway.state !== "running")) {
+      throw new Error("Chief stopped before the dashboard was ready.");
+    }
     ctx.notifier?.stop();
     ctx.notifier = new Notifier({
       port: () => ctx.store.value.ports.bridge,
@@ -317,22 +322,22 @@ const boot = createBoot({
 async function runBoot() {
   if (boot.running) return boot.run();
   const version = app.getVersion();
+  preparedKey = "";
+  deferInstall = ctx.store.deferInstall(version, hermesCommit());
   return countedStart({
     version,
     attempts: () => ctx.store.value.bootAttempts,
     healthyVersion: () => ctx.store.value.healthyVersion,
     saveAttempts: (bootAttempts, healthy) => {
-      if (!guardedStart()) return ctx.store.save({
+      if (!guardedStart() && !(healthy && deferInstall)) return ctx.store.save({
         bootAttempts, ...(healthy ? { healthyVersion: version } : {}),
-        ...(app.isPackaged && version === "0.1.55" ? { setup53: "standard" as const } : {}),
+        ...(app.isPackaged && version === CHECKED_RELEASE ? { setup53: "standard" as const } : {}),
       });
       // A failed attempt must leave the old version, hash and schema together for retries.
-      if (healthy && preparedKey) {
-        recordInstall(ctx.paths.appDir, version, ctx.store.value.lastVersion);
-        ctx.store.save({ bootAttempts, lastVersion: version, healthyVersion: version, lastHermes: hermesCommit(),
-          dataSchema: DATA_SCHEMA, provisionKey: preparedKey, setup53: "protected" });
-        // Both supervisors are now healthy and the frozen recovery snapshot is no longer needed for retries.
-        if (phoneStartupReady(version)) void resumeServe();
+      if (healthy) {
+        ctx.store.completeInstall(bootAttempts, hermesCommit(), preparedKey,
+          () => recordInstall(ctx.paths.appDir, version, ctx.store.value.lastVersion));
+        if (guardedStart() && phoneStartupReady(version)) void resumeServe();
       }
     },
     boot: () => boot.run(),
@@ -421,7 +426,7 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
   app.setAppUserModelId("org.chiefcommandcenter.desktop");
   app.whenReady().then(async () => {
     ctx.paths = resolvePaths({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), env: process.env });
-    ctx.store = new Store(ctx.paths.appDir, app.isPackaged && app.getVersion() === "0.1.55");
+    ctx.store = new Store(ctx.paths.appDir, app.isPackaged && app.getVersion() === CHECKED_RELEASE);
     if (ctx.store.startup53 === "blocked") {
       dialog.showErrorBox("Command Center needs its original settings",
         "The saved installation or its update history could not be verified. Restore the matching desktop settings before reopening. No profile was provisioned.");
