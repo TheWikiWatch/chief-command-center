@@ -1852,7 +1852,9 @@ def pending_approval(session_key: str) -> dict[str, Any] | None:
             return None
         smart = bool(pending.get("smart_denied"))
         command = str(pending.get("command") or "")
-        allow_once = bool(command.strip()) and pending.get("allow_once", True) is True and not pending.get("deny_only") and _card_ready(api, session_key, pending)
+        allow_once = (
+            bool(command.strip()) and pending.get("allow_once", True) is True and not pending.get("deny_only") and _card_ready(api, session_key, pending)
+        )
         # A plugin-rule command is a synthetic tool label. Even an intact-looking
         # mail preview cannot prove the exact payload or authorize future calls.
         pattern = str(pending.get("pattern_key") or "")

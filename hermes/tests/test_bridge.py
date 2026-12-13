@@ -649,11 +649,13 @@ class BridgeTests(unittest.TestCase):
         current = {"request_id": "r1", "command": "Example", "allow_session": True}
         entry = types.SimpleNamespace(data=current, card_deny_only=True)
         api = types.SimpleNamespace(
-            _lock=threading.RLock(), _gateway_queues={"owner": [entry]},
+            _lock=threading.RLock(),
+            _gateway_queues={"owner": [entry]},
             get_pending_gateway_approval=lambda sk: dict(current),
             restrict_gateway_approval_card_to_deny=lambda *a: self.fail("Changed native policy"),
         )
         with patch.object(data, "_approval_api", return_value=api):
+
             def options():
                 card = data.pending_approval("owner")
                 return tuple(card[k] for k in ("allowOnce", "allowSession", "allowPermanent"))
