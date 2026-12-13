@@ -164,9 +164,9 @@ assert.deepEqual(norm(glob.globSync(pattern,opts)), expected);
 
 def smoke(payload: Path, work: Path, expected: str):
     node = payload / "tools/node-26.12.1-win32-x64"
-    npm = payload / "tools/npm-12.0.2-win32-x64"
+    npm = payload / "tools/npm-12.2.2-win32-x64"
     with tempfile.TemporaryDirectory(dir=work, prefix="tooling-") as temp:
-        for key, folder, version in (("node", node, "11.20.0"), ("npm", npm, "12.0.2")):
+        for key, folder, version in (("node", node, "11.20.0"), ("npm", npm, "12.2.2")):
             print(json.dumps(exercise(Path(temp) / key, node, folder, version, expected)), flush=True)
 
 
