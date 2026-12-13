@@ -12,7 +12,7 @@ import type { Store } from "./store";
 import { recordInstall } from "./release-history";
 import { DOMAIN, PREDECESSOR, PREVIOUS, RELEASE, MAX, canonical, checkContinuity, checkOwner, fixedDir, hex, masterScope, recheck,
   requireProof, scopedEnvironment, sha, validateJournal, type Journal, type Scope } from "./managed-approval";
-import { take, type Entry } from "./entry-gate";
+import { take, type Entry, type EntryCheckpoint } from "./entry-gate";
 import { APPROVED } from "./managed-releases";
 
 const SOURCE = PREDECESSOR;
@@ -186,7 +186,7 @@ export class ManagedPackage {
       const value = process.env[name];
       if (value) env[name] = value;
     }
-    this.confirmEntry();
+    this.confirmEntry("clear");
     this.io = exchange(this.layout.python, parts.helper, env, path.dirname(parts.helper));
   }
   get root() { return this.scope.root; }
@@ -225,11 +225,11 @@ export class ManagedPackage {
     this.state = "checking";
     try {
       this.unchanged();
-      this.confirmEntry();
+      this.confirmEntry("clear");
       const {proof} = this.transition(key);
       await this.confirm("reconcile",undefined,undefined,proof);
       requireProof(this.phase() === "checking" && !this.stopped);
-      this.confirmEntry();
+      this.confirmEntry("clear");
       this.commit(proof);
       this.repaired=true;
       this.state = "idle";
@@ -239,7 +239,7 @@ export class ManagedPackage {
     requireProof(!this.interrupted && this.state === "idle" && !this.stopped);
     packagedPaths(this.paths,this.version);
     this.unchanged();
-    this.confirmEntry();
+    this.confirmEntry("clear");
   }
   available(pid: number | undefined) {
     return !this.stopped && pid === this.activePid && (this.state === "online" || this.state === "healthy");
@@ -256,7 +256,7 @@ export class ManagedPackage {
     return !this.lostReply && held === true && (this.dispatched
       ? this.stopped && this.locksReleased : !this.admissionUncertain);
   }
-  private confirmEntry() {
+  private confirmEntry(at: EntryCheckpoint) {
     requireProof(!this.cancelled);
     const read = (name: string) => {
       const file=path.join(this.paths.appDir,name);
@@ -265,7 +265,7 @@ export class ManagedPackage {
     };
     const clear=(name: string) => Buffer.from(safeStorage.decryptString(read(name)), "utf8");
     this.entry({launch:clear("engine-launch.dpapi"), evidence:clear("engine-evidence.dpapi"),
-      owner:read("engine-owner.json")},this.interrupted);
+      owner:read("engine-owner.json")},this.interrupted,at);
     requireProof(this.desktopHash()===this.originalDesktop);
   }
   private owner() { return localFile(this.ownerFile,MAX,true); }
@@ -304,7 +304,7 @@ export class ManagedPackage {
         !existsSync(path.join(this.paths.appDir,"update-history.json.tmp")) &&
         !existsSync(path.join(this.paths.appDir,"restore","restore-journal.json")));
       const snapshot = {...env};
-      this.confirmEntry();
+      this.confirmEntry("clear");
       this.admissionUncertain = true;
       const grant = await recheck(this.journal,this.scope,bytes => this.io("recheck",bytes),() => this.owner());
       // The controller records possible dispatch when issuing its reply. Even
@@ -312,7 +312,7 @@ export class ManagedPackage {
       this.unchanged();
       requireProof(this.phase() === "checking" && !this.stopped &&
         snapshot.CHIEF_DASHBOARD_PORT === String(this.store.value.ports.bridge));
-      this.confirmEntry();
+      this.confirmEntry("grant");
       const ticket = Object.freeze({ transaction:this.journal.request.transaction });
       this.outstanding = ticket;
       tickets.set(ticket, {
@@ -325,7 +325,7 @@ export class ManagedPackage {
               !existsSync(path.join(this.paths.appDir,"desktop.json.tmp")) &&
               !existsSync(path.join(this.paths.appDir,"update-history.json.tmp")) &&
               !existsSync(path.join(this.paths.appDir,"restore","restore-journal.json")));
-            this.confirmEntry();
+            this.confirmEntry("dispatch");
             this.dispatched = true;
           } catch (error) { this.hold(); throw error; }
         },

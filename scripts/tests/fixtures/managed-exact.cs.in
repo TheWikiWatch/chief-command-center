@@ -14,8 +14,18 @@ namespace ChiefUpdater;
 internal partial class Fixture
 {
     // Each record is provided by the Python test producer, before the proposed request.
-    sealed class TestEvidence : Holder.IHost, ExactAccess.IAuthority
+    sealed class TestEvidence : Holder.IStartupHost, ExactAccess.IAuthority
     {
+        internal string Intent="";
+        public Holder.Subject Inspect(string tx) {
+            RequireCurrent(tx,false);
+            return new Holder.Subject(H("lease"),H("offer"),H("package"),H("desktop"),Intent);
+        }
+        public void RecordPossibleDispatch(string tx,string challenge,string intent) {
+            RequireCurrent(tx,false);
+            Check(Intent=="" && challenge.Length==64 && intent.Length==64);
+            Intent=intent;
+        }
         internal readonly byte[] Claim;
         internal readonly string Pin;
         readonly Dictionary<string,string> data;
@@ -154,6 +164,18 @@ internal partial class Fixture
         var result=Try();
         Check(result.Activation=="stop" && result.Generation=="1" && result.Digest==ReceiptProtocol.Sha(wire));
         Refused(()=>Try());
+        a.Intent=""; // Simulated external reconciliation before the next fixture.
+        using var session=new Holder.StartupSession(a,tx,phase);
+        var challenge=(string)session.IssueChallenge()["challenge"];
+        var observed=ReceiptProtocol.CompareExact(startup.Wire,startup.Packet,tx,phase,challenge,scope,
+            observation,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),session,startup);
+        var current=session.Current(challenge);
+        Check(observed.Activation=="stop" && (string)current["connectors"]==a.Value("inventory") &&
+            (string)current["phase"]==phase && (string)current["challenge"]==challenge && !(bool)current["dispatchRecorded"]);
+        session.MarkPossibleDispatch();
+        Check((bool)session.Current(challenge)["dispatchRecorded"]);
+        a.Intent=H("another admission");
+        Refused(()=>session.Current(challenge));
     }
     // Test-only process boundary. Every step reopens the independently retained
     // journal. No wire bytes, user input or connection are used to issue a grant.

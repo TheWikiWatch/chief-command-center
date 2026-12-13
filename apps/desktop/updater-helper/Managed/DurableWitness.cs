@@ -18,7 +18,7 @@ using Files = ChiefUpdater.AuthorityStore.Files;
 
 namespace ChiefUpdater;
 
-internal sealed class DurableWitness : AuthorityStore.IWitness, ReceiptProtocol.IWitness
+internal sealed partial class DurableWitness : AuthorityStore.IWitness, ReceiptProtocol.IWitness
 {
     // This boundary belongs to the independently authenticated storage operator.
     // Pin one root per owner and installation, beyond all app, archive and restore roots.

@@ -155,9 +155,12 @@ test("Managed reservations and recovery use the recorded Windows boundary", {
   const fixture = readFileSync(path.join(tests, "fixtures", "managed-transfer.cs.in"), "utf8");
   writeFileSync(path.join(root, "Fixture.cs"), fixture);
   writeFileSync(path.join(root, "Exact.cs"), readFileSync(path.join(tests, "fixtures", "managed-exact.cs.in")));
+  const host = readFileSync(path.join(tests, "../transfer/authority/StartupSession.cs"), "utf8");
+  assert.doesNotMatch(host, /Windows\.Management|Windows\.ApplicationModel|PackageManager|System\.Net\b|Process\.Start/);
+  writeFileSync(path.join(root, "StartupSession.cs"), host);
   const compile = [
     "exec", csc, "/noconfig", "/nostdlib+", "/nologo", "/langversion:latest", "/nullable:enable",
-    "/define:CHIEF_PAIR_ONLY", "/target:exe", "/deterministic+",
+    "/define:CHIEF_PAIR_ONLY;CHIEF_AUTHORITY_HOST", "StartupSession.cs", "/target:exe", "/deterministic+",
     ...refs.map(file => "/reference:" + file), ...names.map(name => name + ".cs"), "Fixture.cs", "Exact.cs",
   ];
   run(root, command, [...compile, "/out:Fixture.exe", "/main:ChiefUpdater.Fixture"]);
@@ -190,8 +193,8 @@ test("Managed reservations and recovery use the recorded Windows boundary", {
   run(root, command, [...compile, "HolderProbe.cs", "/out:HolderProbe.exe", "/main:ChiefUpdater.HolderProbe"]);
   const result = await holderTests.exercise(path.join(root, "HolderProbe.exe"), root);
   assert.equal(result.races, 2);
-  assert.equal(result.cases, 15);
-  assert.equal(result.refusalChecks, 70);
+  assert.equal(result.cases, 34);
+  assert.equal(result.refusalChecks, 71);
   t.diagnostic(result.processes + " Windows processes, " + result.refusalChecks + " expected refusals");
 });
 

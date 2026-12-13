@@ -3,6 +3,7 @@ import test from "node:test";
 import { EventEmitter } from "node:events";
 import crypto from "node:crypto";
 import path from "node:path";
+import { types } from "node:util";
 import { review } from "./desktop-review.mjs";
 
 // This allowlist loader cannot import the shell's dependencies through Node.
@@ -75,6 +76,121 @@ export function checkDesktop(options) {
       });
       assert.equal(result.activation, "stop");
       assert.equal(result.route, domain.endsWith("observation.v1") ? "hold" : "verify-measurement");
+    }
+  });
+
+  test("consumed holder measurements must be exact plain data on every read", () => {
+    // Exercise the compiled entry and its final package recheck. Stub only
+    // the already-verified observation and the desktop's read-only inputs.
+    const hash = s => crypto.createHash("sha256").update(s).digest("hex");
+    const now = Date.now(), version = "0.99.1";
+    const data = Buffer.from("desktop");
+    const packet = { launch: Buffer.from("a"), evidence: Buffer.from("b"), owner: Buffer.from("c") };
+    const transfer = { version, descriptorHash: hash("offer"), packageHash: hash("package") };
+    class Store {
+      value = { lastVersion: "0.1.56" };
+      problem = "";
+      startup53 = "standard";
+    }
+    const routes = ["inspect-prepared", "inspect-healthy", "inspect-publication"];
+    for (const connectors of ["", hash("inventory")]) for (const route of routes) {
+      const split = route === "inspect-publication";
+      const phase = route === "inspect-prepared" ? "prepared" : "healthy";
+      const first = {
+        transaction: "a".repeat(32), phase, challenge: hash("nonce"), digest: hash("receipt"),
+        headDigest: hash("head"), scope: hash("scope"), observation: hash("observation"),
+        issuedMs: now - 1000, expiresMs: now + 60000, connectors,
+      };
+      const expected = Object.freeze({ ...first, lease: hash("lease"), offer: transfer.descriptorHash,
+        packageHash: transfer.packageHash, desktopHash: hash(data), dispatchRecorded: false });
+      const recorded = Object.freeze({ ...expected, dispatchRecorded: true });
+      const load = evaluate(code, {
+        "node:crypto": crypto, "node:path": path, "node:util": { types },
+        "node:fs": { readFileSync: () => data },
+        electron: { app: { getVersion: () => version, isPackaged: true, getAppPath: () => "fixture" } },
+        "./paths": { resolvePaths: () => ({ appDir: "fixture" }) }, "./store": { Store },
+        "./offer": { authenticated: value => value === transfer },
+        "./inspect-held-start": { inspectHeldStart(_offer, owner, holder) {
+          owner.inspect(first.challenge, "first-start");
+          holder.useChallengeOnce(...Object.values(first));
+          return { activation: "stop", route };
+        } },
+      }, { windowsStore: true, platform: "win32", env: { LOCALAPPDATA: "local", USERPROFILE: "user" } });
+      const { inspect, take } = load("./entry-gate");
+      let traps = 0, consumed = 0, current;
+      const trap = () => { traps++; throw new Error("Unexpected access to untrusted data"); };
+      const channel = {
+        transfer, current: nonce => { assert.equal(nonce, first.challenge); return current; },
+        holder: { lease: () => expected.lease, useChallengeOnce: () => { consumed++; return true; } },
+        custodian: { inspect: () => ({ local: "local", user: "user", packet, store: new Store() }) },
+      };
+      const hold = /verified transfer/;
+      current = Object.freeze(Object.fromEntries(Object.entries(expected).reverse()));
+      const entry = inspect(channel);
+      const confirm = take(entry, entry.paths, entry.store);
+      assert.throws(() => take(entry, entry.paths, entry.store), hold);
+      current = Object.assign(Object.create(null), expected);
+      confirm(packet, split, "clear");
+      const revoked = Proxy.revocable({ ...expected }, {});
+      revoked.revoke();
+      const proxy = new Proxy({ ...expected }, {
+        get: trap, getPrototypeOf: trap, ownKeys: trap, getOwnPropertyDescriptor: trap,
+      });
+      const bad = [
+        { ...expected, extra: undefined }, { ...expected, [Symbol("extra")]: true },
+        null, false, JSON.stringify(expected), revoked.proxy, proxy, { ...expected, lease: proxy },
+        Object.create(expected), Object.assign(Object.create({ extra: true }), expected),
+        Object.assign(Object.create({ get toJSON() { return trap(); } }), expected),
+        Object.defineProperty({ ...expected }, "challenge", { get: trap }),
+        Object.defineProperty({ ...expected }, "lease", { set: trap }),
+        Object.defineProperty({ ...expected }, "digest", { enumerable: false }),
+        Object.defineProperty({ ...expected }, "hidden", { value: 1 }),
+        { ...expected, toJSON: trap }, { ...expected, get toJSON() { return trap(); } },
+        { ...expected, issuedMs: String(first.issuedMs) }, { ...expected, expiresMs: NaN },
+        { ...expected, scope: new String(first.scope) }, { ...expected, offer: { toJSON: trap, valueOf: trap } },
+        { ...expected, get dispatchRecorded() { return trap(); } },
+        recorded, { ...expected, dispatchRecorded: 0 },
+      ];
+      for (const field of Object.keys(expected)) {
+        const missing = { ...expected };
+        delete missing[field];
+        bad.push(missing, { ...expected, [field]: typeof expected[field] === "number" ?
+          expected[field] + 1 : expected[field] + "x" });
+      }
+      for (current of bad) assert.throws(() => confirm(packet, split, "clear"), hold);
+      const premature = () => confirm(packet, split, "grant");
+      const dispatch = () => confirm(packet, split, "dispatch");
+      current = recorded;
+      assert.throws(dispatch, hold); // cannot skip the post-controller check
+      if (split) {
+        assert.throws(premature, hold);
+        assert.throws(() => confirm(packet, true, "clear"), hold);
+        assert.throws(() => confirm(packet, false, "grant"), hold);
+        current = expected;
+        confirm(packet, true, "clear"); // verify again before the repair commit
+      } else {
+        const absent = { ...expected };
+        delete absent.dispatchRecorded;
+        const wrong = [expected, absent, { ...expected, dispatchRecorded: 1 },
+          { ...expected, dispatchRecorded: "true" }, { ...recorded, headDigest: hash("stale") },
+          { ...expected, get dispatchRecorded() { return trap(); } }];
+        for (current of wrong) assert.throws(premature, hold);
+        current = recorded;
+        confirm(packet, false, "grant");
+        assert.throws(premature, hold);
+        for (current of wrong) assert.throws(dispatch, hold);
+        current = expected;
+        assert.throws(() => confirm(packet, false, "clear"), hold);
+        current = recorded;
+        dispatch();
+        assert.throws(dispatch, hold);
+      }
+      assert.equal(consumed, 1);
+      current = recorded;
+      assert.throws(() => inspect(channel), hold);
+      current = proxy;
+      assert.throws(() => inspect(channel), hold);
+      assert.equal(traps, 0);
     }
   });
 
