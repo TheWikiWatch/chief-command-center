@@ -92,61 +92,94 @@ export type ReturnDeps = {
 };
 
 export type ReturnResult =
-  | { ok: true; commit: () => Promise<void>; undo: () => Promise<{ ok: boolean; error?: string }> }
+  | {
+      ok: true;
+      /** The restore's safety backup of the newer data ("" when there was nothing to keep). */
+      safetyBackup: string;
+      commit: () => Promise<void>;
+      undo: () => Promise<{ ok: boolean; error?: string }>;
+    }
   | { ok: false; error: string };
+
+const UNPACKING = "Unpacking the backup from before the update…";
+const PUTTING_BACK = "Putting your data from before the update back…";
+
+/** desktop.json and its backup as they were before the return; null: the file wasn't there. */
+type KeptSettings = { desktop: string | null; bak: string | null };
+
+function readIfThere(file: string): string | null {
+  return existsSync(file) ? readFileSync(file, "utf8") : null;
+}
+
+/** Each settings file back as it was before the return: its old text, or gone when the return created it. */
+function putSettingsBack(desktopFile: string, kept: KeptSettings) {
+  for (const [file, text] of [
+    [desktopFile, kept.desktop],
+    [`${desktopFile}.bak`, kept.bak],
+  ] as const) {
+    if (text === null) rmSync(file, { force: true });
+    else writeDurably(file, text);
+  }
+}
 
 /** With Chief stopped: the pre-update data and the older version's settings go back in place. */
 export async function applyEngineReturn(r: EngineReturn, deps: ReturnDeps): Promise<ReturnResult> {
   const stateDir = stateDirFor(deps.appDir);
   const desktopFile = path.join(deps.appDir, "desktop.json");
-  const kept = path.join(deps.appDir, KEEP_DESKTOP);
+  const keptFile = path.join(deps.appDir, KEEP_DESKTOP);
   // An earlier attempt cut short: put that back first (`recover` rolls back a half-done swap, drops a staged one).
   const recovered = await deps.engine(["recover", "--state-dir", stateDir]);
   if (!recovered.ok) return { ok: false, error: recovered.error || "An earlier attempt to go back couldn't be undone." };
   // Applied but never finished (the app closed before Windows took the package): that data is the live data now.
   if (recovered.action === "awaiting-finish") await deps.engine(["finish", "--state-dir", stateDir]);
-  deps.progress?.("Unpacking the backup from before the update…");
+  deps.progress?.(UNPACKING);
   const staged = await deps.engine(
     ["stage", "--file", r.archive, "--parts", "setup", "--state-dir", stateDir, "--hermes-root", deps.hermesRoot, "--app-version", deps.appVersion],
-    (fraction) => deps.progress?.("Unpacking the backup from before the update…", fraction),
+    (fraction) => deps.progress?.(UNPACKING, fraction),
   );
   if (!staged.ok) {
     await deps.engine(["recover", "--state-dir", stateDir]).catch(() => undefined);
     return { ok: false, error: staged.error || "The backup from before the update couldn't be unpacked." };
   }
-  deps.progress?.("Putting the data from before the update back…");
+  deps.progress?.(PUTTING_BACK);
   const applied = await deps.engine(["apply", "--state-dir", stateDir, "--safety-dir", deps.safetyDir, "--app-version", deps.appVersion, "--keep-local"], (fraction) =>
-    deps.progress?.("Putting the data from before the update back…", fraction),
+    deps.progress?.(PUTTING_BACK, fraction),
   );
   if (!applied.ok) {
     await deps.engine(["rollback", "--state-dir", stateDir]).catch(() => undefined);
-    return { ok: false, error: applied.error || "The data from before the update couldn't be put back; nothing was changed." };
+    return { ok: false, error: applied.error || "Your data from before the update couldn't be put back; nothing was changed." };
   }
+  const safetyBackup = typeof applied.safety_backup === "string" ? applied.safety_backup : "";
+  let kept: KeptSettings | null = null;
   try {
-    const current = existsSync(desktopFile) ? readFileSync(desktopFile, "utf8") : "";
-    writeDurably(kept, current);
+    kept = { desktop: readIfThere(desktopFile), bak: readIfThere(`${desktopFile}.bak`) };
+    writeDurably(keptFile, JSON.stringify(kept));
     const older = desktopFor(r);
     writeDurably(desktopFile, older);
     writeDurably(`${desktopFile}.bak`, older);
   } catch (e) {
     const undone = await deps.engine(["rollback", "--state-dir", stateDir]);
+    try {
+      if (kept) putSettingsBack(desktopFile, kept);
+      rmSync(keptFile, { force: true });
+    } catch {
+      /* the store falls back to defaults or its backup; the data itself is back */
+    }
     return { ok: false, error: `The settings of ${r.from} couldn't be put back (${e instanceof Error ? e.message : String(e)}).${undone.ok ? "" : " " + (undone.error || "")}` };
   }
   return {
     ok: true,
+    safetyBackup,
     // Windows has the older package: the swapped-out (newer) folders go; the safety backup still holds them.
     commit: async () => {
       await deps.engine(["finish", "--state-dir", stateDir]).catch(() => undefined);
+      rmSync(keptFile, { force: true });
     },
     undo: async () => {
       const undone = await deps.engine(["rollback", "--state-dir", stateDir]);
       try {
-        const current = readFileSync(kept, "utf8");
-        if (current) {
-          writeDurably(desktopFile, current);
-          writeDurably(`${desktopFile}.bak`, current);
-        }
-        rmSync(kept, { force: true });
+        putSettingsBack(desktopFile, JSON.parse(readFileSync(keptFile, "utf8")) as KeptSettings);
+        rmSync(keptFile, { force: true });
       } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : String(e) };
       }

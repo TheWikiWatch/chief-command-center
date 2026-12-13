@@ -512,13 +512,26 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
       rollbackBlock: (release) => ctx.store.rollbackBlock(release.version, !!release.hermes?.commit &&
         release.hermes.commit === hermesUpstream() && ctx.store.value.lastHermes === hermesCommit(),
         !!returnFor(ctx.paths.appDir, release.version, hermesCommit()) && ctx.store.value.lastHermes === hermesCommit()),
-      returnData: async (release) => {
+      returnData: async (release, progress) => {
         const paired = returnFor(ctx.paths.appDir, release.version, hermesCommit());
         if (!paired || (release.hermes?.commit && release.hermes.commit === hermesUpstream())) return null;
         if (ctx.externalGateway) return { ok: false as const, error: "another program runs Chief's gateway, so its data can't be put back now." };
-        return applyEngineReturn(paired, {
-          engine: engine(), appDir: ctx.paths.appDir, hermesRoot: ctx.hermesRoot, safetyDir: backupsDir(), appVersion: app.getVersion(),
+        const returned = await applyEngineReturn(paired, {
+          engine: engine(), appDir: ctx.paths.appDir, hermesRoot: ctx.hermesRoot, safetyDir: backupsDir(), appVersion: app.getVersion(), progress,
         });
+        if (!returned.ok) {
+          log.warn("engine-return.failed", { to: release.version, error: returned.error });
+          return returned;
+        }
+        log.info("engine-return.applied", { to: release.version, safetyBackup: returned.safetyBackup });
+        return {
+          ...returned,
+          // Where this version's (newer) data is kept once the older version has it: the restore's safety backup.
+          commit: async () => {
+            await returned.commit();
+            log.info("engine-return.committed", { to: release.version, from: app.getVersion(), safetyBackup: returned.safetyBackup });
+          },
+        };
       },
       publicKey: RELEASE_KEYS,
       // Beside the backups when the owner moved those off a full system drive.

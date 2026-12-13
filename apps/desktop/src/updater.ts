@@ -53,8 +53,9 @@ export type UpdateState =
   | { status: "up-to-date"; checkedAt: number }
   | { status: "available"; checkedAt: number; release: Release }
   | { status: "downloading"; release: Release; done: number; total: number }
-  /** Backing up (when the release brings a different Hermes) or staging the package; `pct` null while unknown. */
-  | { status: "preparing"; release: Release; step: "backup" | "stage"; pct: number | null }
+  /** Backing up (when the release brings a different Hermes) or staging the package; `pct` null while unknown.
+   * `older`: going back to a version older than the running one (`current`): the backup keeps the current setup. */
+  | { status: "preparing"; release: Release; step: "backup" | "stage"; pct: number | null; older?: boolean; current?: string }
   /** Ready to restart into; `staged`: Windows already unpacked it (the restart takes seconds, not a full install);
    * `older`: a version older than the running one, chosen from the history. */
   | { status: "ready"; release: Release; file: string; staged: boolean; older?: boolean }
@@ -92,7 +93,11 @@ export type UpdaterDeps = {
    * Going back to a version on a different Hermes (engine-return.ts): with Chief stopped, put that version's data and
    * settings back before Windows gets the package. `undo` when Windows then refuses it; `commit` once it has it.
    */
-  returnData?: (release: Release) => Promise<{ ok: true; commit: () => Promise<void>; undo: () => Promise<{ ok: boolean; error?: string }> } | { ok: false; error: string } | null>;
+  returnData?: (
+    release: Release,
+    /** Each step as it starts ("Unpacking the backup from before the update…"), and how far it is (0..1) when known. */
+    progress?: (step: string, fraction?: number) => void,
+  ) => Promise<{ ok: true; safetyBackup?: string; commit: () => Promise<void>; undo: () => Promise<{ ok: boolean; error?: string }> } | { ok: false; error: string } | null>;
   onState?: (state: UpdateState) => void;
   /** The verified release descriptions this install keeps (release-history.ts), for "Go back to X.Y.Z". */
   history?: () => Release[];
@@ -270,6 +275,8 @@ export class Updater {
 
   private set(state: UpdateState): UpdateState {
     if ((state.status === "ready" || state.status === "busy") && compareVersions(state.release.version, this.deps.currentVersion) < 0) state = { ...state, older: true };
+    // Going back: the card says the backup keeps this version's setup, not that the release brings a new Hermes.
+    if (state.status === "preparing" && compareVersions(state.release.version, this.deps.currentVersion) < 0) state = { ...state, older: true, current: this.deps.currentVersion };
     this.state = state;
     this.deps.onState?.(state);
     return state;
@@ -541,9 +548,17 @@ export class Updater {
     // Only for going back: an older release whose data has to come back first (null: nothing to put back).
     let returned: Awaited<ReturnType<NonNullable<UpdaterDeps["returnData"]>>> = null;
     if (compareVersions(release.version, this.deps.currentVersion) < 0 && this.deps.returnData) {
-      this.set({ status: "restarting", release, step: "Putting your data from before the update back…" });
+      const shown = { step: "", pct: -1 };
+      const progress = (step: string, fraction?: number) => {
+        const pct = fraction === undefined ? -1 : Math.floor(Math.min(1, Math.max(0, fraction)) * 100);
+        if (step === shown.step && pct === shown.pct) return;
+        shown.step = step;
+        shown.pct = pct;
+        this.set({ status: "restarting", release, step: pct < 0 ? step : `${step} ${pct}%` });
+      };
+      progress("Putting your data from before the update back…");
       try {
-        returned = await this.deps.returnData(release);
+        returned = await this.deps.returnData(release, progress);
       } catch (e) {
         returned = { ok: false, error: e instanceof Error ? e.message : String(e) };
       }
@@ -564,7 +579,8 @@ export class Updater {
       let note = "";
       if (returned?.ok) {
         const undone = await returned.undo().catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-        if (!undone.ok) note = ` Your newer data is in the safety backup; putting it back failed (${undone.error || "unknown error"}).`;
+        const safety = returned.safetyBackup ? ` (${path.basename(returned.safetyBackup)}, in the backups folder)` : "";
+        if (!undone.ok) note = ` Your newer data is in the safety backup${safety}; putting it back failed (${undone.error || "unknown error"}).`;
       }
       this.set({ status: "restarting", release, step: "Starting Chief again…" });
       await this.deps.startChief?.().catch(() => undefined);
