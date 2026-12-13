@@ -135,6 +135,11 @@ describe.skipIf(!hasPython)("with the real backup engine", () => {
     mkdirSync(chief, { recursive: true });
     writeFileSync(path.join(chief, "config.yaml"), "model: old\n");
     writeFileSync(path.join(chief, "SOUL.md"), "before the update\n");
+    // What a backup leaves out: a photo sent in chat, npm installs. They stay on this PC across the return.
+    mkdirSync(path.join(chief, "cache", "inbound"), { recursive: true });
+    writeFileSync(path.join(chief, "cache", "inbound", "photo.jpg"), "a photo");
+    mkdirSync(path.join(hermes, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(path.join(hermes, "node_modules", "pkg", "index.js"), "module");
     const engine = engineRunner(python, path.join(repo, "backup"), { ...process.env } as Record<string, string>);
     const backups = path.join(dir, "backups");
     const made = await engine(["backup", "--dest", backups, "--parts", "setup", "--kind", "pre-update", "--local", "--keep", "0", "--hermes-root", hermes, "--app-version", "0.1.57"]);
@@ -142,6 +147,10 @@ describe.skipIf(!hasPython)("with the real backup engine", () => {
     // The new Hermes migrates: files change and new ones appear.
     writeFileSync(path.join(chief, "config.yaml"), "model: new\nschema: 35\n");
     writeFileSync(path.join(chief, "after.md"), "a conversation after the update\n");
+    writeFileSync(path.join(chief, "cache", "inbound", "later.jpg"), "a photo after the update");
+    writeFileSync(path.join(chief, "state.db-wal"), "newer engine's log");
+    mkdirSync(path.join(chief, "runtime"), { recursive: true });
+    writeFileSync(path.join(chief, "runtime", "seal.json"), "newer engine's runtime");
     writeFileSync(path.join(appDir, "desktop.json"), "{\"lastVersion\":\"0.1.57\"}");
     recordEngineReturn(appDir, transition({ archive: made.path as string }));
 
@@ -150,6 +159,12 @@ describe.skipIf(!hasPython)("with the real backup engine", () => {
     expect(readFileSync(path.join(chief, "config.yaml"), "utf8")).toBe("model: old\n");
     expect(readFileSync(path.join(chief, "SOUL.md"), "utf8")).toBe("before the update\n");
     expect(existsSync(path.join(chief, "after.md"))).toBe(false);
+    // Uploads and npm installs stay; the newer engine's database log and runtime state don't sit beside older data.
+    expect(readFileSync(path.join(chief, "cache", "inbound", "photo.jpg"), "utf8")).toBe("a photo");
+    expect(readFileSync(path.join(chief, "cache", "inbound", "later.jpg"), "utf8")).toBe("a photo after the update");
+    expect(readFileSync(path.join(hermes, "node_modules", "pkg", "index.js"), "utf8")).toBe("module");
+    expect(existsSync(path.join(chief, "state.db-wal"))).toBe(false);
+    expect(existsSync(path.join(chief, "runtime"))).toBe(false);
     // The newer setup is kept twice until Windows has the older package: beside the root and in the safety backup.
     expect(readdirSync(dir).some((n) => n.startsWith("hermes.before-restore-"))).toBe(true);
     expect(readdirSync(backups).filter((n) => n.endsWith(".chiefbackup")).length).toBeGreaterThanOrEqual(2);
@@ -159,6 +174,9 @@ describe.skipIf(!hasPython)("with the real backup engine", () => {
     expect(undone.ok).toBe(true);
     expect(readFileSync(path.join(chief, "config.yaml"), "utf8")).toBe("model: new\nschema: 35\n");
     expect(readFileSync(path.join(chief, "after.md"), "utf8")).toBe("a conversation after the update\n");
+    expect(readFileSync(path.join(chief, "cache", "inbound", "later.jpg"), "utf8")).toBe("a photo after the update");
+    expect(readFileSync(path.join(hermes, "node_modules", "pkg", "index.js"), "utf8")).toBe("module");
+    expect(readFileSync(path.join(chief, "state.db-wal"), "utf8")).toBe("newer engine's log");
     expect(readFileSync(path.join(appDir, "desktop.json"), "utf8")).toBe("{\"lastVersion\":\"0.1.57\"}");
     expect(existsSync(path.join(stateDirFor(appDir), "journal.json"))).toBe(false);
   }, 60_000);

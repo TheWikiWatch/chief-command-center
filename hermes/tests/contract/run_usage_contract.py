@@ -53,15 +53,42 @@ def check(name: str, cond: bool, detail: object = "") -> None:
 
 from hermes_state import SessionDB
 
+
+def record_calls(*calls: dict) -> None:
+    """Record API calls the way the running agent does. Up to 0.23 that is SessionDB.update_token_counts; from
+    1.0 the SessionDB shim no longer writes usage, and the agent queues each call on the storage interface."""
+    db = SessionDB(home / "state.db")
+    try:
+        if hasattr(type(db), "update_token_counts"):
+            for call in calls:
+                db.update_token_counts("switch", api_call_count=1, **call)
+            return
+    finally:
+        db.close()
+    from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
+    from persistence_assembly import open_persistence, profile_scope
+
+    with open_persistence(profile_scope(home=home), eager=True) as store:
+        for call in calls:
+            store.usage.queue_usage(
+                "switch",
+                UsageDelta(
+                    tokens=TokenCounts(input_tokens=call["input_tokens"], output_tokens=call["output_tokens"]),
+                    api_call_count=1,
+                    estimated_cost_usd=call["estimated_cost_usd"],
+                    source="command_center",
+                    route=BillingRoute(model=call["model"], billing_provider=call["billing_provider"]),
+                ),
+            )
+        assert store.usage.flush_usage(), "the usage queue did not drain"
+
+
 db = SessionDB(home / "state.db")
 db.create_session("switch", "command_center", model="deepseek-flash")
-# Two calls on the first model, then the picker switches the same conversation to another provider.
-for _ in range(2):
-    db.update_token_counts(
-        "switch", input_tokens=1000, output_tokens=100, model="deepseek-flash", billing_provider="deepseek", estimated_cost_usd=0.001, api_call_count=1
-    )
-db.update_token_counts("switch", input_tokens=500, output_tokens=50, model="glm-5.3-flash", billing_provider="zai", estimated_cost_usd=0.004, api_call_count=1)
 db.close()
+# Two calls on the first model, then the picker switches the same conversation to another provider.
+first = dict(input_tokens=1000, output_tokens=100, model="deepseek-flash", billing_provider="deepseek", estimated_cost_usd=0.001)
+record_calls(first, first, dict(input_tokens=500, output_tokens=50, model="glm-5.3-flash", billing_provider="zai", estimated_cost_usd=0.004))
 
 conn = sqlite3.connect(home / "state.db")
 row = conn.execute("SELECT model, input_tokens, api_call_count FROM sessions WHERE id='switch'").fetchone()
@@ -89,9 +116,7 @@ check("Hermes names the provider", glm.get("providerName") not in (None, "", "za
 check("totals are not counted twice", summary["totals"]["input"] == 2500 and summary["totals"]["sessions"] == 1, summary["totals"])
 
 # The journal: a later call in the same long conversation adds only itself, once.
-db = SessionDB(home / "state.db")
-db.update_token_counts("switch", input_tokens=300, output_tokens=30, model="glm-5.3-flash", billing_provider="zai", estimated_cost_usd=0.002, api_call_count=1)
-db.close()
+record_calls(dict(input_tokens=300, output_tokens=30, model="glm-5.3-flash", billing_provider="zai", estimated_cost_usd=0.002))
 # Reads sync at most every 15 s; an explicit `now` (as the budget check passes) always syncs.
 from datetime import datetime
 

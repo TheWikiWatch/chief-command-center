@@ -115,7 +115,7 @@ export async function applyEngineReturn(r: EngineReturn, deps: ReturnDeps): Prom
     return { ok: false, error: staged.error || "The backup from before the update couldn't be unpacked." };
   }
   deps.progress?.("Putting the data from before the update back…");
-  const applied = await deps.engine(["apply", "--state-dir", stateDir, "--safety-dir", deps.safetyDir, "--app-version", deps.appVersion], (fraction) =>
+  const applied = await deps.engine(["apply", "--state-dir", stateDir, "--safety-dir", deps.safetyDir, "--app-version", deps.appVersion, "--keep-local"], (fraction) =>
     deps.progress?.("Putting the data from before the update back…", fraction),
   );
   if (!applied.ok) {
