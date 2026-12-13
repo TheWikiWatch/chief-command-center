@@ -87,6 +87,21 @@ async function exercise(executable, parent) {
     timed.full();
     const expiredNonce=timed.run('challenge','nonce');
 
+    const sessions=fresh('consumed receipt under continuous lease');
+    sessions.full();
+    sessions.run('session-verified','observed');
+    for(const mode of ['lease','offer','package','desktop','measurement','scope','lost','nonce',
+                       'foreign','cleared','conflict','uncertain','twice','replay','reuse','revoked']){
+      const one=fresh('session '+mode);
+      one.full();
+      one.run('session-'+mode,'closed');
+    }
+    const superseded=fresh('consumed challenge superseded');
+    superseded.full();
+    superseded.run('session-superseded','closed');
+    const unusedSession=fresh('unspent cannot be observed as consumed');
+    unusedSession.full();
+    unusedSession.run('session-unused');
     const a=fresh('durable compare and receipt races, independent restart and return');
     a.run('latest');
     a.run('provision','provisioned');

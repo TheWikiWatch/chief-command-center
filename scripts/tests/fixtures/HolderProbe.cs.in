@@ -10,7 +10,7 @@ using Window = ChiefUpdater.DurableWitness.Window;
 
 namespace ChiefUpdater;
 
-sealed class HolderProbe : DurableWitness.IHost
+sealed class HolderProbe : DurableWitness.IStartupHost
 {
     const string Install="synthetic installation";
     readonly bool back;
@@ -68,10 +68,10 @@ sealed class HolderProbe : DurableWitness.IHost
     }
     public Measurement Measure(string transaction,string phase,string nonce,string head) {
         RequireCurrent(transaction,false);
-        Need(mode!="no-measurement");
+        Need(mode!="no-measurement" && fault!="measurement");
         return new Measurement(mode=="digest-drift"?Hash("stale"):AuthorityStore.Pin(Frame(phase,nonce,head)),
             mode=="future"?start+300000:start,mode=="late"?start+2300000:mode=="old"?start+1:End,
-            mode=="scope-drift"?Hash("different scope"):Scope,Hash("observed "+nonce),"");
+            mode=="scope-drift" || fault=="scope"?Hash("different scope"):Scope,Hash("observed "+nonce),"");
     }
     Head Reserved() => new(Generation,"reserved",Seal,Hash("local reserved "+Key),"","");
     Head Claimed() => new(Generation,"claiming",Seal,Hash("local reserved "+Key),Hash("intent "+Key),Hash("spend "+Key));
@@ -110,6 +110,59 @@ sealed class HolderProbe : DurableWitness.IHost
         Console.WriteLine("ready");
         Need(Console.ReadLine()=="continue");
     }
+    string fault="",intent="";
+    public DurableWitness.Subject Inspect(string transaction) {
+        Need(transaction==tx);
+        string Pin(string field) => Hash(fault==field?"other":field);
+        return new DurableWitness.Subject(Pin("lease"),Pin("offer"),Pin("package"),Pin("desktop"),
+            fault=="foreign"?Hash("foreign"):fault=="cleared"?"":intent);
+    }
+    public void RecordPossibleDispatch(string transaction,string challenge,string value) {
+        Need(transaction==tx && challenge.Length==64 && intent=="" && value.Length==64);
+        intent=fault=="conflict"?Hash("other dispatch"):value;
+        Need(fault!="uncertain");
+    }
+    string Session(DurableWitness store) {
+        var change=mode.Substring("session-".Length);
+        using var session=new DurableWitness.StartupSession(this,tx,"prepared");
+        Need(session.Lease()==Hash("lease"));
+        var ticket=session.IssueChallenge();
+        var n=(string)ticket["challenge"];
+        var check=session.RecheckChallenge(tx,"prepared",n);
+        Need(check.Count==8 && ticket.Count==8 && (string)check["challenge"]==n &&
+            (string)check["observation"]==Hash("observed "+n));
+        if(change=="unused") session.Current(n);
+        var head=AuthorityStore.Pin(session.LatestHead(tx));
+        var decision=ReceiptProtocol.Compare(Frame("prepared",n,head),Packets(),tx,"prepared",n,
+            Scope,(string)ticket["observation"],DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),session);
+        Need(decision.Activation=="stop");
+        var current=session.Current(n);
+        Need(current.Count==15 && !(bool)current["dispatchRecorded"] && (string)current["transaction"]==tx && (string)current["lease"]==Hash("lease") &&
+            (string)current["desktopHash"]==Hash("desktop") && (string)current["challenge"]==n &&
+            (string)current["headDigest"]==head && (string)current["phase"]=="prepared" &&
+            (string)current["connectors"]=="" && (long)current["issuedMs"]==start);
+        if(change=="verified") {
+            session.MarkPossibleDispatch();
+            Need((bool)session.Current(n)["dispatchRecorded"] && intent!="" && session.Lease()==Hash("lease"));
+            return "observed";
+        }
+        try {
+            if(change=="superseded") store.IssueChallenge("healthy");
+            if(change=="revoked") store.Revoke();
+            if(change=="lost") session.Dispose();
+            if(change=="cleared" || change=="twice") session.MarkPossibleDispatch();
+            fault=change;
+            if(change=="conflict" || change=="uncertain" || change=="twice") session.MarkPossibleDispatch();
+            if(change=="replay") session.UseChallengeOnce(tx,"prepared",n,(string)current["digest"],head,Scope,(string)ticket["observation"],start,End,"");
+            if(change=="reuse") session.RecheckChallenge(tx,"prepared",n);
+            session.Current(change=="nonce"?Hash("replaced"):n);
+        } catch(InvalidOperationException) {
+            fault="";
+            try { session.Current(n); }
+            catch(InvalidOperationException) { return "closed"; }
+        }
+        return "unexpected";
+    }
     string Execute(string nonce) {
         if(mode=="provision" || mode=="nested") {
             Directory.CreateDirectory(Local);
@@ -118,6 +171,7 @@ sealed class HolderProbe : DurableWitness.IHost
         }
         var store=new DurableWitness(this,tx,back);
         if(mode.StartsWith("account-",StringComparison.Ordinal)) return Account(store);
+        if(mode.StartsWith("session-",StringComparison.Ordinal)) return Session(store);
         switch(mode) {
             case "prepare": case "wrong-prior": case "floor": case "expired":
                 store.Prepare(); return "prepared";

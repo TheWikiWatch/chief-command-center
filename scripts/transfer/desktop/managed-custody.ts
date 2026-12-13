@@ -14,6 +14,8 @@ export type Check = Readonly<{
   digest: string; headDigest: string; scope: string; observation: string;
   issuedMs: number; expiresMs: number; connectors: string; lease: string;
   offer: string; packageHash: string; desktopHash: string;
+  // Only the holder can confirm durable intent for this consumed challenge.
+  dispatchRecorded: boolean;
 }>;
 export type Custody = Readonly<{
   transfer: Transfer;

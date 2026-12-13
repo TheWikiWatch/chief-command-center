@@ -1,6 +1,7 @@
 import { app } from "electron";
 import { readFileSync } from "node:fs";
 import { win32 as path } from "node:path";
+import { types } from "node:util";
 import { resolvePaths, type DesktopPaths } from "./paths";
 import { Store } from "./store";
 import { authenticated } from "./offer";
@@ -11,7 +12,8 @@ import { canonical, hex, requireProof, sha, transferIssue } from "./managed-appr
 type Observed = ReturnType<Custody["custodian"]["inspect"]>;
 type Sealed = Readonly<{launch:Buffer; evidence:Buffer; owner:Buffer}>;
 export type Entry = Readonly<{paths: DesktopPaths; store: Store}>;
-type Confirm = (files: Sealed, interrupted: boolean) => void;
+export type EntryCheckpoint = "clear" | "grant" | "dispatch";
+type Confirm = (files: Sealed, interrupted: boolean, at: EntryCheckpoint) => void;
 const pending = new WeakMap<Entry,Confirm>();
 
 // No transferable token. Only the same in-process, single-use object can
@@ -25,6 +27,21 @@ export function take(entry: Entry, paths: DesktopPaths, store: Store): Confirm {
 
 function desktop(s: Pick<Store,"value"|"problem"|"startup53">) {
   return canonical({settings:s.value,problem:s.problem,mode:s.startup53});
+}
+
+// Compare the holder's readback with the consumed fields under this lease.
+// Never execute a getter or toJSON, coerce values or ignore hidden properties.
+function matchesCurrent(actual: unknown, expected: Check): boolean {
+  if (!actual || typeof actual !== "object" || types.isProxy(actual)) return false;
+  const prototype = Object.getPrototypeOf(actual);
+  if (prototype !== Object.prototype && prototype !== null) return false;
+  const keys = Object.keys(expected) as (keyof Check)[];
+  if (Reflect.ownKeys(actual).length !== keys.length) return false;
+  return keys.every(key => {
+    const field = Object.getOwnPropertyDescriptor(actual, key);
+    return field?.enumerable === true && Object.hasOwn(field, "value") &&
+      Object.is(field.value, expected[key]);
+  });
 }
 
 export function inspect(channel: Custody): Entry {
@@ -62,7 +79,8 @@ export function inspect(channel: Custody): Entry {
       const [transaction,phase,challenge,digest,headDigest,scope,observation,issuedMs,expiresMs,connectors]=args;
       requireProof(!consumed && holder.useChallengeOnce(...args)===true);
       consumed=Object.freeze({transaction,phase,challenge,digest,headDigest,scope,observation,issuedMs,
-        expiresMs,connectors,lease,offer:transfer.descriptorHash,packageHash:transfer.packageHash,desktopHash});
+        expiresMs,connectors,lease,offer:transfer.descriptorHash,packageHash:transfer.packageHash,desktopHash,
+        dispatchRecorded:false});
       return true;
     }
   },q=>channel.received(q),q=>channel.attestExact?.(q) ?? null);
@@ -72,17 +90,25 @@ export function inspect(channel: Custody): Entry {
   const split=result.route==="inspect-publication";
   requireProof(check.phase===(result.route==="inspect-prepared"?"prepared":"healthy"));
   function current(expected: Check) {
-    requireProof(holder.lease()===lease && canonical(channel.current(expected.challenge))===canonical(expected) &&
+    requireProof(holder.lease()===lease && matchesCurrent(channel.current(expected.challenge), expected) &&
       holder.lease()===lease && Date.now()>=expected.issuedMs && Date.now()<expected.expiresMs &&
       app.getVersion()===version && desktop(store)===settings &&
       sha(readFileSync(desktopFile))===desktopHash && desktop(new Store(paths.appDir,true,version))===settings);
   }
   current(check);
   const entry=Object.freeze({paths,store});
-  pending.set(entry,(actual,interrupted)=>{
+  const marked=Object.freeze({...check,dispatchRecorded:true});
+  let position: EntryCheckpoint="clear";
+  pending.set(entry,(actual,interrupted,at)=>{
     requireProof(interrupted===split && actual.launch.equals(packet.launch) &&
       actual.evidence.equals(packet.evidence) && actual.owner.equals(packet.owner));
-    current(check);
+    // A reconciliation must never see a launch intent. A gateway needs two
+    // affirmative reads, after the controller reply and just before dispatch.
+    requireProof((at==="clear" && position==="clear") ||
+      (!split && at==="grant" && position==="clear") ||
+      (!split && at==="dispatch" && position==="grant"));
+    current(at==="clear" ? check : marked);
+    position=at;
   });
   return entry;
 }
