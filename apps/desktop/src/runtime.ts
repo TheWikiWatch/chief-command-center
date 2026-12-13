@@ -155,7 +155,7 @@ export function engine() {
   return engineRunner(layout.python, ctx.paths.backupEngine, toolEnv("web"), layout.pythonPath);
 }
 
-export async function preUpdateBackup(onProgress?: (fraction: number) => void): Promise<{ ok: boolean; error?: string }> {
+export async function preUpdateBackup(onProgress?: (fraction: number) => void): Promise<{ ok: boolean; error?: string; path?: string }> {
   // The dashboard's settings-backup can belong to a much older manual backup
   // or an in-progress restore. Never reuse it or archive the whole app directory.
   let snapshot: string | undefined;
@@ -195,7 +195,7 @@ export async function preUpdateBackup(onProgress?: (fraction: number) => void): 
     // Keep the same immutable snapshot if the owner's folder cannot protect this private archive.
     const own = path.join(ctx.paths.data, "backups");
     if (!result.ok && result.code === "not-private" && path.resolve(backupsDir()) !== path.resolve(own)) result = await run(own);
-    return { ok: !!result.ok, error: result.error };
+    return { ok: !!result.ok, error: result.error, path: typeof result.path === "string" ? result.path : undefined };
   } finally {
     if (snapshot) {
       try {

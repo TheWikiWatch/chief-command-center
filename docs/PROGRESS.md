@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-13 · 0.1.57 (Hermes 1.0.3)
+
+Hermes moves from 0.23.1 to 1.0.3 through the ordinary release path. The patch queue was refreshed for 1.0.3. 0001 (breakaway `gateway start`) is dropped because the app supervises `gateway run` itself. The two patches written for the managed transfer controller are left out (`app-owned-startup` and `canonical-windows-owner`): they let the gateway start only inside that controller's private workspace, and the controller stays merged but off.
+
+Going back across the engine change now works from the app. The first start on a new Hermes already backs up the whole setup before Hermes migrates anything. It now also records that backup and the previous version's desktop settings (`engine-return.json`, the first attempt's backup only). Settings → Go back to 0.1.56 makes a safety backup of the current setup and stops Chief. It then puts the pre-update setup and the 0.1.56 settings back, and hands Windows the kept 0.1.56 package. 0.1.56 starts on exactly the data it left. If Windows refuses the package, the restore is undone and 0.1.57 starts again on its own data. Conversations newer than the update stay in the safety backup.
+
 ## 2026-12-12 · 0.1.54
 
 The dashboard now uses native approval cards with the existing exact-command sheet. An engine change backs up the prior installation before provisioning can open its session database. Recovery across engines requires the previous data copy. The renderer and Windows packaging tools use patched dependencies. See [the tool distribution notes](../packaging/payload/npm-tools.md) for the npm file selection check and reproducible build.

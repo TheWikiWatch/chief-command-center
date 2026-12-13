@@ -1,43 +1,37 @@
 {
   "upstream": "https://github.com/NousResearch/hermes-agent.git",
-  "commit": "3b421578588243f920886e6fe79a6faa87ea026e",
-  "baseVersion": "0.23.1",
-  "note": "upstream 0.23.1 (candidate from packaging/upstream, compatibility suite passed)",
+  "commit": "0d1146454c1f98757ec420f14ab480c29dc8367e",
+  "baseVersion": "1.0.3",
+  "note": "upstream 1.0.3 for the ordinary desktop launch (compatibility suite and Windows rehearsal required before release)",
   "patches": [
     {
-      "file": "0001-gateway-windows-start-breakaway.patch",
-      "why": "Windows: `gateway start` from a scheduled task or VBS spawns a breakaway, detached gateway so a job object cannot kill it.",
-      "upstream": "not upstream; drop when upstream gateway_windows handles breakaway"
+      "file": "0002-windows-dm-profile.patch",
+      "why": "Keep Windows DM files and delivery sidecars under the calling profile or local app data."
     },
     {
-      "file": "0002-bot-mode-dm-windows-temp-dir.patch",
-      "why": "Windows: Bot Chat DMs no longer write into a poisoned temp directory.",
-      "upstream": "not upstream"
+      "file": "0003-sealed-restart-and-faulthandler.patch",
+      "why": "Resolve the sealed manifest launcher and keep a live descriptor for crash logging."
     },
     {
-      "file": "0003-hermes-bin-and-faulthandler.patch",
-      "why": "Under the PM layout, restarts honor HERMES_BIN (the bare store Python cannot import Hermes once the child env drops its path); native-crash stacks go to logs/faulthandler.log.",
-      "upstream": "not upstream. Since v0.22.5 cron's Bot Chat delivery hands the turn to the running profile in-process, so the hunk that pointed its subprocess at HERMES_BIN went."
-    },
-    {
-      "file": "0004-payload-venv-launchers-on-another-pc.patch",
-      "why": "The payload's venv is built on the release PC and its pyvenv.cfg names that PC's folder, so its launchers (venv\\Scripts\\python.exe, which Hermes puts first on PATH) exit 103 on every other PC. When that folder is gone, children get the interpreter itself first on PATH instead.",
-      "upstream": "half upstream since v0.21.6: a sealed payload's venv Scripts no longer go on PATH on Windows. Still ours: the interpreter's own folder goes on PATH, so a child's bare `python` is the bundled one."
+      "file": "0004-payload-interpreter.patch",
+      "why": "Keep the payload command directory first and put the active Python ahead of system PATH."
     },
     {
       "file": "0006-local-models-folder.patch",
-      "why": "Local models: `local_runtime.models_dir` puts models, their companions and download partials in a folder the owner chooses (a model is 16 GB or more; Hermes keeps them under its own root, and its partials on that drive, so a finished file couldn't be renamed into a folder on another drive). `local_runtime.catalog_refresh: false` keeps the catalog the release shipped instead of upstream main's newest, unsigned list.",
-      "upstream": "not upstream"
+      "why": "Retain the distributor's installed model and partials location and catalog refresh controls."
     },
     {
-      "file": "0007-standalone-gateway-runs-sibling-cron.patch",
-      "why": "The app runs one gateway, the chief's (`gateway.standalone: true`), whose ticker also runs the bots' routines. Since 0.22.5 an agent job whose profile has no owner in the process starts the install root's host gateway to own it: a second, detached gateway on the root profile (and any chat platforms it has) that outlives the app. A standalone gateway runs those jobs itself again, as before 0.22.5.",
-      "upstream": "not upstream; upstream calls `gateway.standalone` a temporary shim and plans one host gateway per install. Drop this when the app runs the host multiplexer itself."
+      "file": "0007-standalone-sibling-cron.patch",
+      "why": "The app runs one gateway, the chief's (`gateway.standalone: true`), whose ticker also runs the bots' routines. A standalone gateway runs sibling profiles' jobs itself instead of starting the install root's host gateway (a second, detached gateway that outlives the app).",
+      "upstream": "not upstream; upstream calls `gateway.standalone` a temporary shim and plans one host gateway per install"
     },
     {
-      "file": "0008-versioned-npm-copies.patch",
-      "why": "PM keeps a writable copy of Node and npm for terminal commands. Give corrected sealed distributions their own cache keyed by the packaged digest, preserving user files and rollback.",
-      "upstream": "distribution specific"
+      "file": "0008-preserve-delegation-budget.patch",
+      "why": "Keep bounded delegation, concurrency and five-minute cache defaults during migration. Reject ambiguous or unbounded child budgets."
+    },
+    {
+      "file": "0010-versioned-npm-copies.patch",
+      "why": "Isolate corrected npm trees by the packaged digest across app versions."
     }
   ]
 }

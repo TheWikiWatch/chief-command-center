@@ -1,0 +1,59 @@
+diff --git a/bots/dm_delivery.py b/bots/dm_delivery.py
+--- a/bots/dm_delivery.py
++++ b/bots/dm_delivery.py
+@@ -265,8 +265,21 @@
+ def _dm_dir() -> Path:
+     uid_getter = getattr(os, "getuid", None)
+     uid = uid_getter() if callable(uid_getter) else None
+-    path = Path(tempfile.gettempdir()) / (f"{_DM_DIR_NAME}-{uid}" if uid is not None else _DM_DIR_NAME)
+-    path.mkdir(mode=0o700, exist_ok=True)
++    if uid is not None:
++        path = Path(tempfile.gettempdir()) / f"{_DM_DIR_NAME}-{uid}"
++    else:
++        # A different Windows sandbox can own %TEMP%/hermes-dm. Keep the
++        # payload and its live-delivery sidecar together under our profile.
++        home = os.environ.get("HERMES_HOME") or ""
++        local = os.environ.get("LOCALAPPDATA") or ""
++        if Path(home).is_absolute():
++            root = Path(home)
++        elif Path(local).is_absolute():
++            root = Path(local) / "hermes"
++        else:
++            raise PermissionError("No per-user location for a DM payload")
++        path = root / "tmp" / _DM_DIR_NAME
++    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+     # Shared POSIX temp roots need a per-user directory. Fail closed if an
+     # attacker pre-created the expected path or replaced it with a symlink.
+     info = path.lstat()
+@@ -274,7 +287,7 @@
+         raise PermissionError(f"DM temp path is not a directory: {path}")
+     if uid is not None and info.st_uid != uid:
+         raise PermissionError(f"DM temp directory is owned by another user: {path}")
+-    if stat.S_IMODE(info.st_mode) != 0o700:
++    if uid is not None and stat.S_IMODE(info.st_mode) != 0o700:
+         path.chmod(0o700)
+     return path
+
+diff --git a/tests/tools/test_bot_mode_dm.py b/tests/tools/test_bot_mode_dm.py
+--- a/tests/tools/test_bot_mode_dm.py
++++ b/tests/tools/test_bot_mode_dm.py
+@@ -1255,6 +1255,19 @@
+     assert dm_dir.stat().st_mode & 0o777 == 0o700
+
+
++@pytest.mark.platforms("windows")
++def test_windows_dm_files_stay_in_the_profile(tmp_path, monkeypatch):
++    poison = tmp_path / bot_mode_dm._DM_DIR_NAME
++    poison.write_text("unusable", encoding="utf-8")
++    home = tmp_path / "profile"
++    monkeypatch.setattr(bot_mode_dm.tempfile, "gettempdir", lambda: str(tmp_path))
++    monkeypatch.setenv("HERMES_HOME", str(home))
++    written = Path(bot_mode_dm._write_dm_file("fixture"))
++    assert written.parent == home / "tmp" / bot_mode_dm._DM_DIR_NAME
++    assert written.read_text(encoding="utf-8") == "fixture"
++    assert poison.read_text(encoding="utf-8") == "unusable"
++
++
+ @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership contract")
+ def test_dm_dir_rejects_precreated_symlink(tmp_path, monkeypatch):
+     target = tmp_path / "attacker-controlled"

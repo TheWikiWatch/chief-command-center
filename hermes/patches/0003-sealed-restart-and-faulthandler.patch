@@ -1,16 +1,16 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index 2de09616f0..3eddbef98a 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -2914,6 +2914,11 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
+@@ -2707,6 +2707,12 @@
      (exactly this install), else ``hermes`` on PATH, else None. The module argv must win: a
      PATH-first lookup lets an attacker-planted ``hermes`` shadow the running install when
      /update or /restart re-execs it (#111569)."""
-+    # Fleet patch 2026-09-26: an explicit HERMES_BIN wins. Under the PM layout sys.executable is the
-+    # bare store Python, and the restart watcher's scrubbed env drops the PYTHONPATH it needs.
-+    env_bin = os.environ.get("HERMES_BIN", "").strip()
-+    if env_bin and os.path.isfile(env_bin):
-+        return [env_bin]
++    # Chief's sealed launcher carries its own import path into a clean
++    # restart environment. Never let an unrelated HERMES_BIN redirect it.
++    from pm.environments import _payload_hermes_command
++    launcher = _payload_hermes_command(Path(__file__).resolve().parents[1])
++    if launcher is not None:
++        return [str(launcher)] if launcher.is_file() else None
      try:
          import importlib.util
          if importlib.util.find_spec("hermes_cli") is not None:
@@ -31,10 +31,9 @@ index b9f60477b8..b5e13ba1d6 100644
                  faulthandler.enable(file=self._open_faulthandler_log(), all_threads=True)
 diff --git a/hermes_cli/_fleet_faulthandler.py b/hermes_cli/_fleet_faulthandler.py
 new file mode 100644
-index 0000000000..c733efae06
 --- /dev/null
 +++ b/hermes_cli/_fleet_faulthandler.py
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,34 @@
 +"""Fleet patch 2026-09-26: native-crash stacks into ``$HERMES_HOME/logs/faulthandler.log``.
 +
 +Replaces the legacy ``venv\\Lib\\site-packages\\hermes_win_faulthandler.pth`` hook, which the PM layout
@@ -51,6 +50,7 @@ index 0000000000..c733efae06
 +
 +
 +def install() -> None:
++    global _log_handle
 +    home = os.environ.get("HERMES_HOME")
 +    pid = str(os.getpid())
 +    if not home or os.environ.get(MARKER) == pid:
@@ -60,6 +60,7 @@ index 0000000000..c733efae06
 +        os.makedirs(log_dir, exist_ok=True)
 +        fh = open(os.path.join(log_dir, "faulthandler.log"), "a", encoding="utf-8", buffering=1)
 +        faulthandler.enable(file=fh, all_threads=True)
++        _log_handle = fh  # Keep the descriptor open while faulthandler uses it.
 +        os.environ[MARKER] = pid
 +        fh.write(f"\n--- faulthandler enabled pid={pid} ---\n")
 +    except Exception:
@@ -74,7 +75,7 @@ index 5394bbde62..d9bafeac02 100644
 @@ -18,6 +18,12 @@ except ModuleNotFoundError as exc:
      if exc.name != "hermes_bootstrap" and not "hermes_bootstrap".startswith(f"{exc.name}."):
          raise  # the bootstrap exists but cannot load: skipping it would skip PM activation
- 
+
 +# Fleet patch 2026-09-26: native-crash stacks into $HERMES_HOME/logs/faulthandler.log.
 +try:
 +    from hermes_cli import _fleet_faulthandler  # noqa: F401
