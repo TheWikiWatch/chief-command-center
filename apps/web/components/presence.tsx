@@ -77,6 +77,8 @@ export function ChiefPresence({
       root.current?.style.setProperty("--level", level.current.toFixed(3));
     },
     effective === "speaking" || effective === "listening",
+    undefined,
+    () => true,
   );
 
   const color = chiefColor(chief);

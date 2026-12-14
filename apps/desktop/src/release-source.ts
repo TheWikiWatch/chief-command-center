@@ -80,6 +80,32 @@ export function effectiveFeed(saved: string, builtIn: string): string {
   return saved.trim() || builtIn.trim();
 }
 
+export type FeedStatus = { feed: string; custom: boolean; defaultFeed: string };
+
+/** Whether two update source strings point at the same source (normalising github: and https://github.com/ forms). */
+export function sameFeed(a: string, b: string): boolean {
+  const ta = a.trim();
+  const tb = b.trim();
+  if (ta === tb) return true;
+  const ga = parseGithub(ta);
+  const gb = parseGithub(tb);
+  return !!ga && !!gb && ga.owner.toLowerCase() === gb.owner.toLowerCase() && ga.repo.toLowerCase() === gb.repo.toLowerCase();
+}
+
+/**
+ * The effective update source and whether it differs from the build's default (a custom source is saved, or the build
+ * carries no built-in default so a source must be entered manually).
+ */
+export function feedStatus(saved: string, builtIn: string): FeedStatus {
+  const s = saved.trim();
+  const b = builtIn.trim();
+  return {
+    feed: effectiveFeed(s, b),
+    custom: !b || (!!s && !sameFeed(s, b)),
+    defaultFeed: b,
+  };
+}
+
 /** `github:owner/repo` or `https://github.com/owner/repo`, else null (a folder). */
 export function parseGithub(feed: string): { owner: string; repo: string } | null {
   const text = feed.trim();

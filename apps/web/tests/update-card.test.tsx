@@ -168,7 +168,166 @@ it("Settings offers the background prepare and early updates as switches", async
   expect(screen.getByRole("switch", { name: "Early updates" }).getAttribute("aria-checked")).toBe("true");
 });
 
-it("a private GitHub release source asks for its key once, and keeps it sealed in the shell", async () => {
+it("fresh install shows only the three normal rows (status, background prepare, early updates) with no Advanced fold, and updates without a key", async () => {
+  let state: UpdateState = { status: "up-to-date", checkedAt: 1 };
+  const calls: string[] = [];
+  (window as unknown as { chiefDesktop: unknown }).chiefDesktop = {
+    updates: {
+      state: async () => state,
+      check: async () => (calls.push("check"), (state = { status: "available", checkedAt: 2, release }), state),
+      prepare: async () => (calls.push("prepare"), (state = { status: "ready", release, file: "x.msix", staged: true }), state),
+      restart: async () => (calls.push("restart"), state),
+      skip: async () => state,
+      feed: async () => "github:example/chief-releases",
+      feedStatus: async () => ({ feed: "github:example/chief-releases", custom: false, defaultFeed: "github:example/chief-releases" }),
+      setFeed: async () => state,
+      options: async () => ({ prepare: true, early: false }),
+      setOptions: async () => state,
+      hasKey: async () => false,
+      keyStatus: async () => ({ saved: false, refused: false }),
+      setKey: async (k: string) => (calls.push(`setKey ${JSON.stringify(k)}`), state),
+      onState: () => () => undefined,
+    },
+  };
+  const { UpdatesPanel } = await import("@/components/updates/update-card");
+  render(<UpdatesPanel />);
+  expect(await screen.findByText(/Up to date/)).toBeTruthy();
+  expect(await screen.findByRole("switch", { name: "Get updates ready in the background" })).toBeTruthy();
+  expect(screen.getByRole("switch", { name: "Early updates" })).toBeTruthy();
+  await new Promise((r) => setTimeout(r, 10));
+  expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull();
+  expect(screen.queryByLabelText("Update source")).toBeNull();
+  expect(screen.queryByLabelText(/^Update key/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Remove key" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+  await waitFor(() => expect(calls).toEqual(["check"]));
+});
+
+it("a saved key shows a closed Advanced fold, never removes the key by itself, and updating still works with it saved", async () => {
+  const calls: string[] = [];
+  let hasKey = true;
+  const listeners = new Set<(s: UpdateState) => void>();
+  let state: UpdateState = { status: "available", checkedAt: 1, release };
+  const set = (next: UpdateState) => {
+    state = next;
+    listeners.forEach((fn) => fn(next));
+    return next;
+  };
+  (window as unknown as { chiefDesktop: unknown }).chiefDesktop = {
+    updates: {
+      state: async () => state,
+      check: async () => state,
+      prepare: async () => (calls.push("prepare"), set({ status: "ready", release, file: "x.msix", staged: true })),
+      restart: async () => (calls.push("restart"), set({ status: "restarting", release, step: "Closing Chief…" })),
+      skip: async () => state,
+      feed: async () => "github:example/chief-releases",
+      feedStatus: async () => ({ feed: "github:example/chief-releases", custom: false, defaultFeed: "github:example/chief-releases" }),
+      setFeed: async () => state,
+      options: async () => ({ prepare: true, early: false }),
+      setOptions: async () => state,
+      hasKey: async () => hasKey,
+      keyStatus: async () => ({ saved: hasKey, refused: false }),
+      setKey: async (k: string) => (calls.push(`setKey ${JSON.stringify(k)}`), (hasKey = k !== ""), state),
+      onState: (fn: (s: UpdateState) => void) => (listeners.add(fn), () => listeners.delete(fn)),
+    },
+  };
+  const { UpdatesPanel } = await import("@/components/updates/update-card");
+  render(<UpdatesPanel />);
+  const fold = await screen.findByRole("button", { name: "Advanced" });
+  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByLabelText("Update source")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Remove key" })).toBeNull();
+  // Updating still works with the key saved, and never deletes the saved key automatically.
+  fireEvent.click(screen.getByRole("button", { name: "Get update" }));
+  await waitFor(() => expect(calls).toEqual(["prepare"]));
+  expect(await screen.findByText("Version 1.1.0 is ready")).toBeTruthy();
+  expect(calls).not.toContain('setKey ""');
+  // Opening Advanced offers Remove key; clicking it removes the key and hides the fold on the default source.
+  fireEvent.click(fold);
+  expect(fold.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByLabelText("Update source")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
+  await waitFor(() => expect(calls).toEqual(["prepare", 'setKey ""']));
+  expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull();
+});
+
+it("a refused key shows a closed Advanced fold that opens to explain and offer Remove key", async () => {
+  const calls: string[] = [];
+  let hasKey = true;
+  (window as unknown as { chiefDesktop: unknown }).chiefDesktop = {
+    updates: {
+      state: async () => ({ status: "up-to-date", checkedAt: 1 }),
+      check: async () => ({ status: "up-to-date", checkedAt: 1 }),
+      prepare: async () => ({ status: "idle" }),
+      restart: async () => ({ status: "idle" }),
+      skip: async () => ({ status: "idle" }),
+      feed: async () => "github:example/chief-releases",
+      feedStatus: async () => ({ feed: "github:example/chief-releases", custom: false, defaultFeed: "github:example/chief-releases" }),
+      setFeed: async () => ({ status: "idle" }),
+      options: async () => ({ prepare: true, early: false }),
+      setOptions: async () => ({ status: "idle" }),
+      hasKey: async () => hasKey,
+      keyStatus: async () => ({ saved: hasKey, refused: hasKey }),
+      setKey: async (k: string) => (calls.push(`setKey ${JSON.stringify(k)}`), (hasKey = k !== ""), { status: "idle" }),
+      onState: () => () => undefined,
+    },
+  };
+  const { UpdatesPanel } = await import("@/components/updates/update-card");
+  render(<UpdatesPanel />);
+  const fold = await screen.findByRole("button", { name: "Advanced" });
+  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText(/GitHub no longer accepts the saved key/)).toBeNull();
+  fireEvent.click(fold);
+  expect(screen.getByText(/GitHub no longer accepts the saved key/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
+  await waitFor(() => expect(calls).toEqual(['setKey ""']));
+  expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull();
+});
+
+it("a custom update source shows a closed Advanced fold that lets the owner edit or clear back to default", async () => {
+  const savedFeeds: string[] = [];
+  const defaultFeed = "github:example/chief-releases";
+  let currentFeed = "E:\\Releases";
+  let custom = true;
+  (window as unknown as { chiefDesktop: unknown }).chiefDesktop = {
+    updates: {
+      state: async () => ({ status: "up-to-date", checkedAt: 1 }),
+      check: async () => ({ status: "up-to-date", checkedAt: 1 }),
+      prepare: async () => ({ status: "idle" }),
+      restart: async () => ({ status: "idle" }),
+      skip: async () => ({ status: "idle" }),
+      feed: async () => currentFeed,
+      feedStatus: async () => ({ feed: currentFeed, custom, defaultFeed }),
+      setFeed: async (next: string) => {
+        savedFeeds.push(next);
+        currentFeed = next || defaultFeed;
+        custom = !!next && next !== defaultFeed;
+        return { status: "up-to-date", checkedAt: 1 };
+      },
+      options: async () => ({ prepare: true, early: false }),
+      setOptions: async () => ({ status: "idle" }),
+      hasKey: async () => false,
+      keyStatus: async () => ({ saved: false, refused: false }),
+      setKey: async () => ({ status: "idle" }),
+      onState: () => () => undefined,
+    },
+  };
+  const { UpdatesPanel } = await import("@/components/updates/update-card");
+  render(<UpdatesPanel />);
+  const fold = await screen.findByRole("button", { name: "Advanced" });
+  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByLabelText("Update source")).toBeNull();
+  fireEvent.click(fold);
+  const input = screen.getByLabelText("Update source") as HTMLInputElement;
+  expect(input.value).toBe("E:\\Releases");
+  expect(screen.getByText(/Clear and save to return to the default update source/)).toBeTruthy();
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(savedFeeds).toEqual([""]));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull());
+});
+
+it("a custom private GitHub release source asks for its key inside Advanced, and keeps it sealed in the shell", async () => {
   const saved: string[] = [];
   let hasKey = false;
   (window as unknown as { chiefDesktop: unknown }).chiefDesktop = {
@@ -178,7 +337,8 @@ it("a private GitHub release source asks for its key once, and keeps it sealed i
       prepare: async () => ({ status: "idle" }),
       restart: async () => ({ status: "idle" }),
       skip: async () => ({ status: "idle" }),
-      feed: async () => "github:me/chief-releases",
+      feed: async () => "github:me/private-releases",
+      feedStatus: async () => ({ feed: "github:me/private-releases", custom: true, defaultFeed: "github:example/chief-releases" }),
       setFeed: async () => ({ status: "idle" }),
       hasKey: async () => hasKey,
       setKey: async (k: string) => (saved.push(k), (hasKey = true), { status: "idle" }),
@@ -187,8 +347,9 @@ it("a private GitHub release source asks for its key once, and keeps it sealed i
   };
   const { UpdatesPanel, isGithubFeed } = await import("@/components/updates/update-card");
   expect(isGithubFeed("https://github.com/me/r")).toBe(true);
-  expect(isGithubFeed("E:\Releases")).toBe(false);
+  expect(isGithubFeed("E:\\Releases")).toBe(false);
   render(<UpdatesPanel />);
+  fireEvent.click(await screen.findByRole("button", { name: "Advanced" }));
   const field = (await screen.findByLabelText(/^Update key/)) as HTMLInputElement;
   expect(field.type).toBe("password");
   fireEvent.change(field, { target: { value: " github_pat_abc " } });

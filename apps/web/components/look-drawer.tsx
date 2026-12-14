@@ -2,7 +2,7 @@
 
 import { friendlyError } from "@/lib/request";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
 
 import { BotFace, faceProps } from "@/components/bot-face";
@@ -21,7 +21,7 @@ import { StatusPill } from "@/components/workforce-pane";
 import { fetchPeek } from "@/lib/bridge";
 import { EASE, SPRING } from "@/lib/motion";
 import { splitTitle } from "@/lib/names";
-import type { FaceLook, HelperSetup, Peek, Person } from "@/lib/types";
+import { formatBornDate, formatProbation, formatRoleType, hasMintDetails, probationTone, type FaceLook, type HelperSetup, type Peek, type Person } from "@/lib/types";
 import { LAYER } from "@/lib/layers";
 import { btn } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/surface";
@@ -315,7 +315,7 @@ function DrawerBody({
           ))}
         </dl>
         {peek.description ? <p className="whitespace-pre-wrap text-body text-fg-2">{peek.description}</p> : null}
-        {peek.setup ? <BirthFacts setup={peek.setup} /> : null}
+        {peek.setup ? <BirthFacts setup={peek.setup} /> : hasMintDetails(person) ? <MintSummary person={person} /> : null}
         {!person.isChief && !retired ? <RetireRow person={person} onRetired={onRetired} /> : null}
       </div>
     );
@@ -349,16 +349,27 @@ function DrawerBody({
   );
 }
 
-const PROBATION: Record<string, string> = { passed: "Passed", "needs work": "Needs work", pending: "In progress", "": "—" };
 const VAULT: Record<string, string> = { none: "No access", read: "Read only", write: "Read and write" };
 
-/** A role-pack helper's birth: its role, first job (probation) and what it got. */
+function probationPillClass(tone: "ok" | "warn" | "danger" | ""): string {
+  if (tone === "ok") return "inline-flex items-center rounded-full bg-ok/15 px-2 py-0.5 text-caption font-medium text-ok";
+  if (tone === "warn") return "inline-flex items-center rounded-full bg-warn/15 px-2 py-0.5 text-caption font-medium text-warn";
+  if (tone === "danger") return "inline-flex items-center rounded-full bg-danger/15 px-2 py-0.5 text-caption font-medium text-danger";
+  return "";
+}
+
+/** A role-pack helper's birth: its role, born date, probation (first job) and what it got. */
 export function BirthFacts({ setup }: { setup: HelperSetup }) {
-  const born = setup.bornAt ? new Date(setup.bornAt * 1000).toLocaleDateString() : "—";
-  const rows: [string, string][] = [
-    ["Role type", setup.roleLabel || setup.roleType || "—"],
-    ["Born", born],
-    ["First job", `${PROBATION[setup.probation] ?? "—"}${setup.firstJob ? ` · ${setup.firstJob}` : ""}`],
+  const roleType = formatRoleType(setup.roleType, setup.roleLabel);
+  const born = formatBornDate(setup.bornAt);
+  const probation = formatProbation(setup.probation);
+  const tone = probationTone(setup.probation);
+  const firstJob = String(setup.firstJob || "").trim();
+  const rows: [string, ReactNode][] = [
+    ...(roleType ? [["Role type", roleType] as [string, ReactNode]] : []),
+    ...(born ? [["Born", born] as [string, ReactNode]] : []),
+    ...(probation ? [["Probation", <span key="probation" className={probationPillClass(tone)}>{probation}</span>] as [string, ReactNode]] : []),
+    ...(firstJob ? [["First job", firstJob] as [string, ReactNode]] : []),
     ["Second Brain", VAULT[setup.vault] ?? "—"],
     ["Routine results", setup.reportTo === "chief" ? "To the chief; failures to you" : "To you"],
     ["Kept skills", setup.pinned.join(", ") || "—"],
@@ -380,6 +391,32 @@ export function BirthFacts({ setup }: { setup: HelperSetup }) {
           ))}
         </ul>
       ) : null}
+    </section>
+  );
+}
+
+/** Fallback when a helper carries mint-record roster metadata without a full setup payload. */
+function MintSummary({ person }: { person: Person }) {
+  const roleType = formatRoleType(person.roleType, person.roleLabel);
+  const born = formatBornDate(person.bornAt);
+  const probation = formatProbation(person.probation);
+  const tone = probationTone(person.probation);
+  const rows: [string, ReactNode][] = [
+    ...(roleType ? [["Role type", roleType] as [string, ReactNode]] : []),
+    ...(born ? [["Born", born] as [string, ReactNode]] : []),
+    ...(probation ? [["Probation", <span key="probation" className={probationPillClass(tone)}>{probation}</span>] as [string, ReactNode]] : []),
+  ];
+  if (!rows.length) return null;
+  return (
+    <section aria-label="Role pack" className="space-y-2">
+      <dl className="divide-y divide-line overflow-hidden rounded-card border border-line bg-card">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex gap-3 px-4 py-3">
+            <dt className="w-32 shrink-0 text-callout text-fg-3">{k}</dt>
+            <dd className="min-w-0 flex-1 wrap-break-word text-callout text-fg">{v}</dd>
+          </div>
+        ))}
+      </dl>
     </section>
   );
 }

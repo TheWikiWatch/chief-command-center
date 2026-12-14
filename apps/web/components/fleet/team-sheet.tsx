@@ -4,14 +4,16 @@ import { friendlyError } from "@/lib/request";
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { BotFace, faceProps } from "@/components/bot-face";
 import { RoutinesTab } from "@/components/fleet/routines-tab";
 import { CircleAlertIcon, CircleCheckIcon, PlusIcon, UsersIcon } from "@/components/icons";
 import { Segmented } from "@/components/ui/controls";
 import { Sheet } from "@/components/ui/sheet";
-import { fleetApi, type Archive } from "@/lib/fleet-client";
+import { fleetApi, type Archive, type Worker } from "@/lib/fleet-client";
 import { useAssistantName } from "@/lib/identity";
+import { splitTitle } from "@/lib/names";
 import { OPEN_TEAM_EVENT, type TeamTab } from "@/lib/settings-nav";
-import type { Person } from "@/lib/types";
+import { formatBornDate, formatProbation, formatRoleType, probationTone, type Person, type Probation } from "@/lib/types";
 import { field } from "@/components/ui/field";
 import { btn } from "@/components/ui/button";
 import { SkeletonRows } from "@/components/ui/surface";
@@ -103,6 +105,7 @@ export function TeamSheet({ phone, people = [], onAskChief }: { phone: boolean; 
               </div>
               {tab === "team" ? (
                 <TeamBody
+                  people={people}
                   onAskChief={async (text) => {
                     await onAskChief(text);
                     setOpen(false);
@@ -118,11 +121,29 @@ export function TeamSheet({ phone, people = [], onAskChief }: { phone: boolean; 
   );
 }
 
-export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise<void> }) {
+type TeamMember = {
+  id: string;
+  name: string;
+  person?: Person;
+  roleType?: string;
+  roleLabel?: string;
+  bornAt?: number | null;
+  probation?: Probation;
+};
+
+function probationBadgeClass(tone: "ok" | "warn" | "danger" | ""): string {
+  if (tone === "ok") return "inline-flex items-center rounded-full bg-ok/15 px-2 py-0.5 text-caption font-medium text-ok";
+  if (tone === "warn") return "inline-flex items-center rounded-full bg-warn/15 px-2 py-0.5 text-caption font-medium text-warn";
+  if (tone === "danger") return "inline-flex items-center rounded-full bg-danger/15 px-2 py-0.5 text-caption font-medium text-danger";
+  return "";
+}
+
+export function TeamBody({ people = [], onAskChief }: { people?: Person[]; onAskChief: (text: string) => Promise<void> }) {
   const assistant = useAssistantName();
   const fieldId = useId();
   const [need, setNeed] = useState("");
   const [asking, setAsking] = useState(false);
+  const [workers, setWorkers] = useState<Worker[] | null>(null);
   const [archives, setArchives] = useState<Archive[] | null>(null);
   const [busyId, setBusyId] = useState("");
   const [confirmRemove, setConfirmRemove] = useState("");
@@ -132,10 +153,39 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
   const load = useCallback(() => {
     fleetApi
       .roster()
-      .then((r) => (r.ok ? setArchives(r.archives) : setNote({ tone: "error", text: r.error || "Couldn't read the team." })))
+      .then((r) => {
+        if (r.ok) {
+          setWorkers(Array.isArray(r.workers) ? r.workers : []);
+          setArchives(r.archives);
+        } else {
+          setNote({ tone: "error", text: r.error || "Couldn't read the team." });
+        }
+      })
       .catch((e: unknown) => setNote({ tone: "error", text: friendlyError(e, "Couldn't read the team.") }));
   }, []);
   useEffect(load, [load]);
+
+  const activePeople = people.filter((p) => !p.isChief);
+  const workersById = new Map((workers ?? []).map((w) => [w.id, w]));
+  const roster: TeamMember[] = activePeople.length
+    ? activePeople.map((p) => {
+        const w = workersById.get(p.id);
+        return {
+          id: p.id,
+          name: p.name,
+          person: p,
+          roleType: p.roleType || w?.roleType,
+          roleLabel: p.roleLabel,
+          bornAt: p.bornAt,
+          probation: p.probation || w?.probation,
+        };
+      })
+    : (workers ?? []).map((w) => ({
+        id: w.id,
+        name: w.title || w.id,
+        roleType: w.roleType,
+        probation: w.probation,
+      }));
 
   async function act(id: string, fn: () => Promise<{ ok: boolean; error?: string }>, done: string) {
     setBusyId(id);
@@ -194,6 +244,42 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
           {asking ? "Sending…" : `Ask ${assistant}`}
         </button>
       </section>
+
+      {roster.length ? (
+        <section className="space-y-2">
+          <h3 className="flex items-center gap-2 text-body font-medium text-fg">
+            On the team <span className="text-callout font-normal text-fg-3">{roster.length}</span>
+          </h3>
+          <ul aria-label="On the team" className="divide-y divide-line overflow-hidden rounded-card border border-line bg-card">
+            {roster.map((member) => {
+              const { name, role } = splitTitle(member.name);
+              const roleType = formatRoleType(member.roleType, member.roleLabel);
+              const born = formatBornDate(member.bornAt);
+              const probation = formatProbation(member.probation);
+              const tone = probationTone(member.probation);
+              const subtitle = role && role.toLowerCase() !== roleType.toLowerCase() ? role : "";
+              return (
+                <li key={member.id} className="flex items-start gap-3 px-3 py-3">
+                  {member.person ? <BotFace {...faceProps(member.person)} size={32} still /> : null}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <p className="truncate text-body font-medium text-fg">{name || member.name}</p>
+                      {roleType ? (
+                        <span className="rounded-chip border border-line-2 bg-pane px-2 py-0.5 text-caption text-fg-2">
+                          {roleType}
+                        </span>
+                      ) : null}
+                      {probation ? <span className={probationBadgeClass(tone)}>{probation}</span> : null}
+                    </div>
+                    {subtitle ? <p className="truncate text-caption text-fg-3">{subtitle}</p> : null}
+                    {born ? <p className="text-caption text-fg-3">Born {born}</p> : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
 
       <section className="space-y-2">
         <h3 className="text-body font-medium text-fg">Retired</h3>

@@ -801,11 +801,46 @@ body {
 }
 
 /* The decorative animations hold still while motion is reduced or the window is in the background (fx-root.tsx sets
-   data-decor): Chief keeps drawing while its window is covered, and this keeps that cheap. */
+   data-decor): Chief keeps drawing while its window is covered, and this keeps that cheap. Busy faces keep moving. */
 :root[data-decor="paused"] .shimmer-text,
 :root[data-decor="paused"] .skeleton,
-:root[data-decor="paused"] .chat-aurora span {
+:root[data-decor="paused"] .chat-aurora span,
+:root[data-decor="paused"] .voice-aurora span,
+:root[data-decor="paused"] .pet-sprite,
+:root[data-decor="paused"] .speak-bar,
+:root[data-decor="paused"] .presence .pr-ring,
+:root[data-decor="paused"] .presence .pr-orbit,
+:root[data-decor="paused"] .presence .pr-bloom,
+:root[data-decor="paused"] .await-pulse,
+:root[data-decor="paused"] .think-dot,
+:root[data-decor="paused"] .mic-rec::after,
+:root[data-decor="paused"] .mic-spin,
+:root[data-decor="paused"] .animate-ping,
+:root[data-decor="paused"] .animate-pulse,
+:root[data-decor="paused"] .animate-spin,
+:root[data-decor="paused"] .animate-bounce,
+:root[data-decor="paused"] .mo-root,
+:root[data-decor="paused"] .mo-breathe,
+:root[data-decor="paused"] .mo-bob,
+:root[data-decor="paused"] .mo-eyes,
+:root[data-decor="paused"] .mo-eye,
+:root[data-decor="paused"] .mo-eye > * {
   animation-play-state: paused;
+}
+
+:root[data-decor="paused"] .draft-md {
+  --draft-blink: none;
+}
+
+/* Busy Blobatar faces (thinking, working, speaking, listening, celebrating) keep moving in the background,
+   matching the face clock (lib/face-clock.ts); reduced motion still stops them via the rules below. */
+:root[data-decor="paused"]:not([data-motion="reduced"]) [data-face-busy="true"] .mo-root,
+:root[data-decor="paused"]:not([data-motion="reduced"]) [data-face-busy="true"] .mo-breathe,
+:root[data-decor="paused"]:not([data-motion="reduced"]) [data-face-busy="true"] .mo-bob,
+:root[data-decor="paused"]:not([data-motion="reduced"]) [data-face-busy="true"] .mo-eyes,
+:root[data-decor="paused"]:not([data-motion="reduced"]) [data-face-busy="true"] .mo-eye,
+:root[data-decor="paused"]:not([data-motion="reduced"]) [data-face-busy="true"] .mo-eye > * {
+  animation-play-state: running;
 }
 
 /* Chat markdown (Streamdown tags every node with data-streamdown). */

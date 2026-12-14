@@ -189,3 +189,27 @@ it("transcribes a short phrase without touching the conversation, and handles no
   expect(await screen.findByText("Voice typing needs its speech model.")).toBeTruthy();
   await act(async () => undefined);
 });
+
+it("pauses the microphone meter rAF loop while the window is in the background, and resumes on focus", async () => {
+  let nextId = 1;
+  const pending = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    const id = nextId++;
+    pending.set(id, cb);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+    pending.delete(id);
+  });
+  route({ "voice/model": () => READY });
+  stubMedia(async () => fakeStream());
+  render(<CheckMySystem />);
+  fireEvent.click(await screen.findByRole("button", { name: "Test my microphone" }));
+  await waitFor(() => expect(pending.size).toBe(1));
+
+  act(() => void window.dispatchEvent(new Event("blur")));
+  expect(pending.size).toBe(0);
+
+  act(() => void window.dispatchEvent(new Event("focus")));
+  expect(pending.size).toBe(1);
+});

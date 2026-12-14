@@ -85,7 +85,9 @@ export function Starfield({ count = 140, className = "" }: { count?: number; cla
 
   useFaceClock(canvas, draw, live);
   useEffect(() => {
-    if (!live) requestAnimationFrame(() => draw(0));
+    if (live) return;
+    const id = requestAnimationFrame(() => draw(0));
+    return () => cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live]);
 

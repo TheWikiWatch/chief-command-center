@@ -1,5 +1,23 @@
 # Progress
 
+## 2026-12-14 · Unreleased (Batch 2)
+
+Extended the read-only Second Brain write guard (`vault_guard.py`) to block MCP tools (`mcp_*`), other plugins' tools, computer control, and unknown tools for read-only helpers, including inside deferred `tool_call` batches, while keeping built-in read/working tools working and leaving write-enabled, no-vault, chief, and older helpers untouched. Documented the threat model and remaining limits in `docs/PLAN-2026-12-14-read-only-plugin-guard.md`.
+
+Closed the remaining background animation leaks so an unfocused or hidden Chief window stays truly idle: idle Blobatar faces, companion pet sprites, presence halos/rings (including while waiting on an approval), chat and fleet Tailwind pulse/ping/spin indicators, the streaming cursor blink, beam core pulses, and voice/mic meters now all hold still in the background and resume on focus, while busy faces (thinking, working, speaking, listening, celebrating) keep moving and idle faces no longer piggyback on a busy neighbour's frames. Added static and runtime tests guarding every infinite CSS animation, imported face animation, Tailwind `animate-*` class, SVG `<animate>`, and `requestAnimationFrame` site in the web app.
+
+Tightened Fleet Health proposal scoping and hash checks: `fleet-lessons-distill` now explicitly specifies `skills[].scope` (`shared`, `chief`, or helper id) and full relative `skills[].skill` paths in its output schema, `learning_ledger.py` extracts `proposal_hash()` matching `apps/web/lib/server/fleet.ts` strictly on non-string `scope`/`why` values, and unit tests lock down multi-copy skill isolation, field-mutation ID invalidation, duplicate-ID conflicts, and coexistence with existing and retired legacy decisions.
+
+## 2026-12-14 · Unreleased (Batch 1)
+
+Tidied Settings → Backup & updates → Updates: on a normal install it now shows only the update status row, Get updates ready in the background, and Early updates. Update source and Update key sit behind a closed Advanced fold that appears only when a key is still saved or a custom update source is set, so existing installs keep working and can still remove an old key or return to the default source.
+
+The Team & Routines sheet now lists active specialists, showing each role-pack helper's role type, born date, and probation status ("First job pending" or "Passed") alongside the same details in the helper drawer. Older helpers without a mint record stay clean with no empty labels or badges.
+
+Cleaned up the bundled Second Brain vault template so every folder in the Organized Folder Map is created on setup (`40 Knowledge/decisions`, `30 Resources/Research`, `30 Resources/Boards`, `Journal/Logs`), with automated checks keeping bundled templates and skills free of dead paths, retired model names, and placeholder desks while preserving owner-edited copies on update.
+
+Refreshed the roadmap and updated the architecture and self-improvement docs to cover helper minting, role packs, probation, learning, helper results, and the read-only Second Brain write guard as shipped.
+
 ## 2026-12-14 · 0.1.61
 
 Chief costs next to nothing while its window is in the background, and tools that look at the window from the background see it. Chief kept drawing about 60 frames a second behind other windows: the team's light rays (a full-pane shader), the faces' blinking and the team's slow orbit, and the chief's orbiting dots, which spin even when they're hidden. Measured on a throwaway copy on the Fleet view, the window in the background took about a third of a CPU core in the GPU process and a quarter in the page; now both are near zero (0.001 and 0.003 of a core), and the page uses about 45 MB less memory. All of it holds still while another window is in front, and starts again when Chief comes back to the front; a face that is busy (thinking, working, speaking) keeps moving. A window that opened behind another one (as after an update) counts as in the background from the start.
