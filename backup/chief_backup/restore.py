@@ -436,12 +436,12 @@ def apply(
             journal["steps"].append(step)
             _write_journal(state_dir, journal)
             if step["had_old"]:
-                os.replace(target, previous)
+                _replace_patiently(target, previous)
                 step["moved_old"] = True
             if hooks and hooks.get(f"after_old:{key}"):
                 hooks[f"after_old:{key}"]()
             target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged, target)
+            _replace_patiently(staged, target)
             step["moved_new"] = True
         _write_journal(state_dir, journal)
     except BaseException:
@@ -512,6 +512,26 @@ def _settle(journal: dict) -> None:
         target, previous = Path(step["target"]), Path(step["previous"])
         step.setdefault("had_old", bool(step.get("moved_old")) or previous.exists() or (target.exists() and not step.get("moved_new")))
         step.setdefault("aside", str(previous.with_name(previous.name.replace(".before-restore-", ".rolled-back-", 1))))
+
+
+# Windows refuses to rename a folder while another program (a virus scanner indexing a freshly unpacked backup, say)
+# has a file in it open. That passes: going back to the pre-update backup once failed with PermissionError on
+# its first try and succeeded three minutes later. The swap waits for it, about three minutes in all, before giving up.
+_RENAME_WAITS = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 30.0, 30.0, 30.0, 30.0)
+_sleep = time.sleep
+
+
+def _replace_patiently(src: Path, dst: Path) -> None:
+    """os.replace, retried while Windows says a file in the folder is in use; anything else, or still in use after
+    every wait, raises as before (and the swap rolls back)."""
+    for wait in (*_RENAME_WAITS, None):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if wait is None or not Path(src).exists() or Path(dst).exists():
+                raise
+            _sleep(wait)
 
 
 def _is_back(step: dict) -> bool:

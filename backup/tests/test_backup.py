@@ -939,6 +939,37 @@ class Restore(Case):
         self.assertEqual((self.root / "profiles" / "chief" / "SOUL.md").read_text(encoding="utf-8"), "Changed since the backup.\n")
         self.assertEqual(self.leftovers(), [])
 
+    def test_a_swap_waits_while_a_scanner_holds_the_unpacked_folder(self):
+        state = self.staged_same_pc()
+        real, waits, refused = os.replace, [], []
+
+        def busy_twice(src, dst):
+            if os.fspath(dst) == str(self.root) and len(refused) < 2:
+                refused.append(dst)
+                raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+            return real(src, dst)
+
+        with mock.patch.object(restore.os, "replace", busy_twice), mock.patch.object(restore, "_sleep", waits.append):
+            restore.apply(state, safety_dir=self.tmp / "safety", app_version="1.0.0")
+        self.assertEqual(waits, list(restore._RENAME_WAITS[:2]))
+        self.assertEqual((self.root / "profiles" / "chief" / "SOUL.md").read_text(encoding="utf-8"), "You are Chief.\n")
+
+    def test_a_swap_still_refused_after_every_wait_rolls_back(self):
+        state = self.staged_same_pc()
+        real, waits = os.replace, []
+
+        def always_busy(src, dst):  # the unpacked folder only: putting the old data back still works
+            if os.fspath(dst) == str(self.root) and ".before-restore-" not in os.fspath(src):
+                raise PermissionError(13, "in use")
+            return real(src, dst)
+
+        with mock.patch.object(restore.os, "replace", always_busy), mock.patch.object(restore, "_sleep", waits.append):
+            with self.assertRaises(PermissionError):
+                restore.apply(state, safety_dir=self.tmp / "safety", app_version="1.0.0")
+        self.assertEqual(waits, list(restore._RENAME_WAITS))
+        self.assertEqual(json.loads((state / restore.JOURNAL).read_text(encoding="utf-8"))["state"], "rolled-back")
+        self.assertEqual((self.root / "profiles" / "chief" / "SOUL.md").read_text(encoding="utf-8"), "Changed since the backup.\n")
+
     def test_a_journal_from_an_earlier_version_is_still_rolled_back(self):
         state = self.staged_same_pc()
         restore.apply(state, safety_dir=self.tmp / "safety", app_version="1.0.0")
