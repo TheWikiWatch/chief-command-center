@@ -34,9 +34,10 @@ afterEach(() => {
   delete (window as unknown as { chiefDesktop?: unknown }).chiefDesktop;
 });
 
-it("a key GitHub refused is explained, and Remove key deletes it", async () => {
+it("a key GitHub refused is explained inside Advanced, and Remove key deletes it", async () => {
   const calls = shell();
   render(<UpdatesPanel />);
+  fireEvent.click(await screen.findByRole("button", { name: "Advanced" }));
   expect(await screen.findByText(/GitHub no longer accepts the saved key/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
   await waitFor(() => expect(calls).toEqual(['setKey ""']));

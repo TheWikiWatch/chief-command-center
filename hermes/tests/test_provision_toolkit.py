@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,9 @@ spec = importlib.util.spec_from_file_location("provision", ROOT / "apps/desktop/
 provision = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(provision)
 VENDOR = ROOT / "hermes/vendor/obsidian-second-brain"
+BRIDGE = ROOT / "hermes/plugins/chief-dashboard-bridge"
+SECOND_BRAIN = BRIDGE / "second_brain"
+BUNDLED_SKILLS = BRIDGE / "skills"
 
 
 class ToolkitInstallTests(unittest.TestCase):
@@ -127,10 +131,6 @@ class HelperTendingTests(unittest.TestCase):
         self.assertNotIn("helper nova: guards updated", provision.tend_helpers(self.chief, self.src), "a current copy is left as it is")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AdoptedInstallTests(unittest.TestCase):
     """An existing install the app takes over keeps its own skills and its own toolkit."""
 
@@ -189,3 +189,189 @@ class PluginCopyTests(unittest.TestCase):
         (self.dst / ".token").write_text("synthetic-not-a-credential", encoding="utf-8")
         self.assertFalse(provision.sync_plugin(self.src, self.dst))  # the copy is current
         self.assertFalse((self.dst / ".token").exists())
+
+
+class BundledSkillsInstallTests(unittest.TestCase):
+    """install_bundled_skills updates unedited app copies when bundled text changes, and never overwrites owner edits."""
+
+    def setUp(self):
+        scratch = ROOT / "hermes/tests/.runtime"
+        scratch.mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.src = root / "bundled"
+        self.dest = root / "profile" / "skills"
+        self.dest.mkdir(parents=True)
+        for name in ("fleet-ops", "fleet-builder"):
+            folder = self.src / "autonomous-ai-agents" / name
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text(f"---\nname: {name}\nauthor: Chief Command Center\n---\nv1\n", encoding="utf-8")
+
+    def test_unedited_copy_updates_and_owner_edited_copy_is_kept(self):
+        self.assertEqual(provision.install_bundled_skills(self.src, self.dest), ["skill fleet-builder", "skill fleet-ops"])
+        self.assertEqual(provision.install_bundled_skills(self.src, self.dest), [])
+
+        # Owner customises fleet-ops; fleet-builder stays unedited.
+        ops_target = self.dest / "autonomous-ai-agents" / "fleet-ops" / "SKILL.md"
+        builder_target = self.dest / "autonomous-ai-agents" / "fleet-builder" / "SKILL.md"
+        ops_target.write_text("---\nname: fleet-ops\nauthor: Chief Command Center\n---\nowner custom rules\n", encoding="utf-8")
+
+        # Both bundled sources update to v2.
+        for name in ("fleet-ops", "fleet-builder"):
+            (self.src / "autonomous-ai-agents" / name / "SKILL.md").write_text(f"---\nname: {name}\nauthor: Chief Command Center\n---\nv2\n", encoding="utf-8")
+
+        changed = provision.install_bundled_skills(self.src, self.dest)
+        self.assertEqual(changed, ["skill fleet-builder"])
+        self.assertIn("v2\n", builder_target.read_text(encoding="utf-8"), "unedited copy follows bundled update")
+        self.assertIn("owner custom rules\n", ops_target.read_text(encoding="utf-8"), "owner-edited copy is never overwritten")
+        self.assertEqual(provision.install_bundled_skills(self.src, self.dest), [])
+
+    def test_preexisting_owner_skill_at_same_path_is_never_overwritten(self):
+        ops_target = self.dest / "autonomous-ai-agents" / "fleet-ops" / "SKILL.md"
+        ops_target.parent.mkdir(parents=True)
+        ops_target.write_text("---\nname: fleet-ops\n---\nowner original\n", encoding="utf-8")
+
+        changed = provision.install_bundled_skills(self.src, self.dest)
+        self.assertEqual(changed, ["skill fleet-builder"])
+        self.assertEqual(ops_target.read_text(encoding="utf-8"), "---\nname: fleet-ops\n---\nowner original\n")
+
+
+def _expand_dirs(folders: list[str]) -> set[str]:
+    dirs = set(folders)
+    for folder in folders:
+        p = Path(folder)
+        while str(p.parent) != ".":
+            p = p.parent
+            dirs.add(p.as_posix())
+    return dirs
+
+
+class BundledVaultTemplateTests(unittest.TestCase):
+    """The bundled Second Brain templates, folder maps and skills stay free of dead paths, retired models and phantom desks."""
+
+    def test_template_manifests_match_files_on_disk(self):
+        for folder_name in ("template", "template-wiki"):
+            base = SECOND_BRAIN / folder_name
+            manifest = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+            files = set(manifest["files"])
+            disk = {p.relative_to(base / "files").as_posix() for p in (base / "files").rglob("*") if p.is_file()}
+            self.assertEqual(disk, files, f"{folder_name}/manifest.json files must match files on disk")
+            self.assertLessEqual(set(manifest["keepExisting"]["files"]), files)
+            self.assertLessEqual(set(manifest["keepExisting"]["folders"]), set(manifest["folders"]))
+
+    def test_folder_maps_reference_only_template_folders(self):
+        para_manifest = json.loads((SECOND_BRAIN / "template/manifest.json").read_text(encoding="utf-8"))
+        para_dirs = _expand_dirs(para_manifest["folders"])
+        para_keep_dirs = _expand_dirs(para_manifest["keepExisting"]["folders"])
+        sb_py = (BRIDGE / "second_brain.py").read_text(encoding="utf-8")
+
+        fm_new = re.search(r'_FOLDERMAP_NEW = """(.*?)"""', sb_py, re.S)
+        self.assertIsNotNone(fm_new)
+        self.assertIn("## Folder Map", fm_new.group(1))
+        for folder in re.findall(r"`([^/`\n]+(?:/[^/`\n]+)*)/`", fm_new.group(1)):
+            self.assertIn(folder, para_dirs, f"PARA _FOLDERMAP_NEW references missing folder `{folder}/`")
+
+        fm_keep = re.search(r'_FOLDERMAP_KEEP = """(.*?)"""', sb_py, re.S)
+        self.assertIsNotNone(fm_keep)
+        self.assertIn("## Folder Map", fm_keep.group(1))
+        for folder in re.findall(r"`([^/`\n]+(?:/[^/`\n]+)*)/`", fm_keep.group(1)):
+            self.assertIn(folder, para_keep_dirs, f"PARA _FOLDERMAP_KEEP references missing folder `{folder}/`")
+
+        wiki_manifest = json.loads((SECOND_BRAIN / "template-wiki/manifest.json").read_text(encoding="utf-8"))
+        wiki_dirs = _expand_dirs(wiki_manifest["folders"])
+        claude_md = (SECOND_BRAIN / "template-wiki/files/_CLAUDE.md").read_text(encoding="utf-8")
+        sec1 = re.search(r"## Section 1 - Folder Map(.*?)## Section 2", claude_md, re.S)
+        self.assertIsNotNone(sec1)
+        for folder in re.findall(r"`([^/`\n]+(?:/[^/`\n]+)*)/`", sec1.group(1)):
+            self.assertIn(folder, wiki_dirs, f"Wiki Folder Map references missing folder `{folder}/`")
+
+    def test_pointer_files_and_bundled_skill_frontmatter_invariants_hold(self):
+        para_ptr = (SECOND_BRAIN / "template/files/_CLAUDE.md").read_text(encoding="utf-8")
+        self.assertTrue(para_ptr.lstrip().startswith("# Rules for agents"))
+        self.assertLess(len(para_ptr), 800)
+        self.assertIn("[[AGENTS]]", para_ptr)
+
+        wiki_ptr = (SECOND_BRAIN / "template-wiki/files/AGENTS.md").read_text(encoding="utf-8")
+        self.assertTrue(wiki_ptr.lstrip().startswith("# Rules for agents"))
+        self.assertLess(len(wiki_ptr), 800)
+        self.assertIn("[[_CLAUDE]]", wiki_ptr)
+
+        for skill_md in sorted(list(SECOND_BRAIN.glob("skill*/SKILL.md")) + list(BUNDLED_SKILLS.glob("*/*/SKILL.md"))):
+            head = skill_md.read_text(encoding="utf-8")[:600]
+            self.assertIn("author: Chief Command Center", head, f"{skill_md.relative_to(ROOT)} must declare Chief Command Center as author")
+
+    def test_bundled_skills_and_templates_have_no_dead_skill_or_reference_paths(self):
+        known_skills = {
+            "second-brain",
+            "second-brain-writes",
+            "second-brain-drop",
+            "second-brain-brief",
+            "second-brain-analysis",
+            "llm-wiki",
+            "hermes-agent",
+        }
+        for folder in (BUNDLED_SKILLS, BRIDGE / "role_skills", VENDOR / "skills", VENDOR / "optional-skills"):
+            if folder.is_dir():
+                for skill_md in folder.rglob("SKILL.md"):
+                    known_skills.add(skill_md.parent.name)
+
+        skill_files = sorted(list(SECOND_BRAIN.glob("skill*/SKILL.md")) + [SECOND_BRAIN / "SOUL.md"] + list(BUNDLED_SKILLS.glob("*/*/SKILL.md")))
+        for path in skill_files:
+            text = path.read_text(encoding="utf-8")
+            for name in set(re.findall(r"`((?:obsidian|second-brain|fleet)-[a-z0-9-]+)`", text)):
+                self.assertIn(name, known_skills, f"{path.relative_to(ROOT)} references unknown skill `{name}`")
+
+        # Toolkit reference files cited in the always-loaded second-brain skills must exist in the vendored toolkit.
+        for skill_md in (SECOND_BRAIN / "skill/SKILL.md", SECOND_BRAIN / "skill-wiki/SKILL.md"):
+            text = skill_md.read_text(encoding="utf-8")
+            m = re.search(r"`\{\{toolkit\}\}/references/`\s*\(([^)]+)\)", text)
+            self.assertIsNotNone(m, skill_md)
+            for ref in re.findall(r"`([^`]+\.md)`", m.group(1)):
+                self.assertTrue((VENDOR / "references" / ref).is_file(), f"{skill_md.relative_to(ROOT)} cites missing reference `{ref}`")
+
+        # Concrete template file paths named in skills must exist in the matching template manifest.
+        para_files = set(json.loads((SECOND_BRAIN / "template/manifest.json").read_text(encoding="utf-8"))["files"])
+        wiki_files = set(json.loads((SECOND_BRAIN / "template-wiki/manifest.json").read_text(encoding="utf-8"))["files"])
+        self.assertIn("Templates/Weekly review.md", para_files)
+        self.assertIn("40 Knowledge/SCHEMA.md", para_files)
+        for rel in ("templates/Source.md", "templates/Task.md", "wiki/reviews/Current Analysis.md", "drop/README.md"):
+            self.assertIn(rel, wiki_files)
+
+    def test_bundled_templates_and_skills_contain_no_retired_models_or_placeholder_desks(self):
+        retired_models = re.compile(
+            r"\b(?:"
+            r"claude-(?:2|3(?:\.[057])?|instant|sonnet|opus|haiku)[\w.-]*"
+            r"|gpt-(?:3(?:\.5)?|4(?:o|[\w.-]*)?|5[\w.-]*)"
+            r"|o[134]-(?:mini|preview|pro)"
+            r"|gemini-(?:1(?:\.5)?|2(?:\.[05])?|pro|flash)[\w.-]*"
+            r"|deepseek-(?:r1|v[23]|chat|reasoner)[\w.-]*"
+            r"|llama-[23][\w.-]*"
+            r"|mistral-[\w.-]+"
+            r"|qwen-?\d[\w.-]*"
+            r")\b",
+            re.IGNORECASE,
+        )
+        placeholder_desks = re.compile(
+            r"(?:"
+            r"\b(?:desk|bot|helper)\b[^\n]{0,40}\bdoesn't exist yet\b"
+            r"|\bdoesn't exist yet\b[^\n]{0,40}\b(?:desk|bot|helper)\b"
+            r"|\b(?:placeholder|phantom)\s+(?:desk|bot|helper)\b"
+            r"|\bdesk\b[^\n]{0,30}\bnot (?:built|minted|created) yet\b"
+            r")",
+            re.IGNORECASE,
+        )
+        local_paths = re.compile(r"(?:[A-Za-z]:\\(?:Users|Program Files|Windows)\\|/(?:Users|home)/[A-Za-z0-9._-]+/)")
+
+        files = sorted(p for root in (SECOND_BRAIN, BUNDLED_SKILLS) for p in root.rglob("*") if p.is_file() and p.suffix in (".md", ".json", ".base", ".py"))
+        self.assertTrue(files)
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            rel = path.relative_to(ROOT).as_posix()
+            self.assertIsNone(retired_models.search(text), f"{rel} mentions a hard-coded/retired model name")
+            self.assertIsNone(placeholder_desks.search(text), f"{rel} mentions a placeholder or non-existent desk")
+            self.assertIsNone(local_paths.search(text), f"{rel} contains a local machine path")
+
+
+if __name__ == "__main__":
+    unittest.main()

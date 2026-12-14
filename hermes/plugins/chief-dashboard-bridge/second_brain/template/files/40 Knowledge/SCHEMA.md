@@ -1,6 +1,6 @@
 # Wiki Schema
 
-This folder is the chief's knowledge wiki (the "LLM wiki" pattern): the owner curates sources, the chief summarizes, cross-references and keeps it consistent. Structure: `raw/` holds immutable sources; `entities/`, `concepts/`, `comparisons/` and `queries/` hold the chief's pages; `index.md` lists every page; `log.md` records every change.
+This folder is the chief's knowledge wiki (the "LLM wiki" pattern): the owner curates sources, the chief summarizes, cross-references and keeps it consistent. Structure: `raw/` holds immutable sources; `entities/`, `concepts/`, `decisions/`, `comparisons/` and `queries/` hold the chief's pages; `index.md` lists every page; `log.md` records every change.
 
 ## Domain
 
@@ -23,7 +23,7 @@ Everything the owner wants to understand and remember: their work, interests and
 title: Page Title
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
-type: entity | concept | comparison | query | summary
+type: entity | concept | decision | comparison | query | summary
 tags: [from the taxonomy below]
 sources: [raw/articles/source-name.md]
 confidence: high | medium | low

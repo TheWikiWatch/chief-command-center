@@ -10,7 +10,7 @@ import { type Confirm, confirmFeed, confirmForcedRestart, confirmInstall, confir
 import { disablePhone, enablePhone, OPENABLE, phoneState, setPhoneAccess } from "./phone";
 import { RELEASE_KEYS } from "./release-key";
 import { syncGithubHistory } from "./release-history";
-import { effectiveFeed, parseGithub } from "./release-source";
+import { effectiveFeed, feedStatus, parseGithub } from "./release-source";
 import { applyRestore } from "./restore";
 import { dashboardHeaders, engine, hermesVersion } from "./runtime";
 import { readUpdateKey, saveUpdateKey } from "./secrets";
@@ -190,6 +190,7 @@ export function registerIpc(boot: { run: () => Promise<unknown> }) {
     return updater.check();
   });
   handle("updates:feed", () => effectiveFeed(ctx.store.value.updateFeed, ctx.shippedFeed));
+  handle("updates:feedStatus", () => feedStatus(ctx.store.value.updateFeed, ctx.shippedFeed));
   handle("updates:hasKey", () => readUpdateKey(ctx.paths.secrets, safeStorage) !== "");
   // A saved key GitHub refused while the repository answered without it: Settings offers to remove it.
   handle("updates:keyStatus", () => ({ saved: readUpdateKey(ctx.paths.secrets, safeStorage) !== "", refused: !!ctx.updateSource?.keyRefused?.() }));

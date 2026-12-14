@@ -48,12 +48,67 @@ export type Person = {
   startedAt?: string | number;
   /** A helper minted with a role pack: its role type, birth (epoch seconds) and how its first job went. */
   roleType?: string;
-  bornAt?: number;
+  roleLabel?: string;
+  bornAt?: number | null;
   probation?: Probation;
 };
 
 /** A new helper's first card: done and checked, sent back or stopped, or still open. */
 export type Probation = "passed" | "needs work" | "pending" | "";
+
+const ROLE_LABELS: Record<string, string> = {
+  researcher: "Researcher",
+  writer: "Writer",
+  builder: "Builder",
+  operator: "Operator",
+  reviewer: "Reviewer",
+};
+
+const PROBATION_LABELS: Record<string, string> = {
+  pending: "First job pending",
+  passed: "Passed",
+  "needs work": "Needs work",
+};
+
+/** Display label for a role-pack helper's role type; empty when absent (helpers without a mint record). */
+export function formatRoleType(roleType?: string | null, roleLabel?: string | null): string {
+  const label = String(roleLabel ?? "").trim();
+  if (label) return label;
+  const key = String(roleType ?? "").trim().toLowerCase();
+  if (!key) return "";
+  return ROLE_LABELS[key] ?? `${key[0].toUpperCase()}${key.slice(1)}`;
+}
+
+/** Local date for a mint record's epoch-seconds `bornAt`; empty when absent or invalid. */
+export function formatBornDate(bornAt?: number | null): string {
+  if (typeof bornAt !== "number" || !Number.isFinite(bornAt) || bornAt <= 0) return "";
+  const date = new Date(bornAt * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString();
+}
+
+/** Display label for a role-pack helper's probation status; empty when absent. */
+export function formatProbation(probation?: Probation | string | null): string {
+  const key = String(probation ?? "").trim().toLowerCase();
+  return PROBATION_LABELS[key] ?? "";
+}
+
+/** Visual tone for a probation badge ("ok" | "warn" | "danger"), or "" when absent. */
+export function probationTone(probation?: Probation | string | null): "ok" | "warn" | "danger" | "" {
+  const key = String(probation ?? "").trim().toLowerCase();
+  if (key === "passed") return "ok";
+  if (key === "pending") return "warn";
+  if (key === "needs work") return "danger";
+  return "";
+}
+
+/** True when a helper carries any valid mint-record roster detail (role type, born date or probation). */
+export function hasMintDetails(
+  item: { roleType?: string | null; roleLabel?: string | null; bornAt?: number | null; probation?: Probation | string | null } | null | undefined,
+): boolean {
+  if (!item) return false;
+  return Boolean(formatRoleType(item.roleType, item.roleLabel) || formatBornDate(item.bornAt) || formatProbation(item.probation));
+}
 
 /** What a role-pack helper got at birth (bridge `role_packs.setup_view`), for its drawer. */
 export type HelperSetup = {

@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { builtInFeed, builtInReportEmail, effectiveFeed, githubSource, MAX_REDIRECTS, newestRelease, parseGithub } from "../src/release-source";
+import { builtInFeed, builtInReportEmail, effectiveFeed, feedStatus, githubSource, MAX_REDIRECTS, newestRelease, parseGithub, sameFeed } from "../src/release-source";
 import { Updater } from "../src/updater";
 
 describe("the update source a build carries", () => {
@@ -24,6 +24,17 @@ describe("the update source a build carries", () => {
     expect(effectiveFeed("E:\\ChiefReleases", "github:me/chief-releases")).toBe("E:\\ChiefReleases");
     expect(effectiveFeed("  ", "github:me/chief-releases")).toBe("github:me/chief-releases");
     expect(effectiveFeed("", "")).toBe("");
+  });
+
+  it("reports whether the effective source differs from the built-in default", () => {
+    expect(feedStatus("", "github:me/chief-releases")).toEqual({ feed: "github:me/chief-releases", custom: false, defaultFeed: "github:me/chief-releases" });
+    expect(feedStatus("github:me/chief-releases", "github:me/chief-releases").custom).toBe(false);
+    expect(feedStatus("https://github.com/ME/chief-releases/", "github:me/chief-releases").custom).toBe(false);
+    expect(feedStatus("github:other/releases", "github:me/chief-releases")).toEqual({ feed: "github:other/releases", custom: true, defaultFeed: "github:me/chief-releases" });
+    expect(feedStatus("E:\\ChiefReleases", "github:me/chief-releases")).toEqual({ feed: "E:\\ChiefReleases", custom: true, defaultFeed: "github:me/chief-releases" });
+    expect(feedStatus("", "")).toEqual({ feed: "", custom: true, defaultFeed: "" });
+    expect(sameFeed("github:me/r", "https://github.com/me/r.git")).toBe(true);
+    expect(sameFeed("github:me/r", "github:other/r")).toBe(false);
   });
 });
 
@@ -146,6 +157,36 @@ describe("Updater with a GitHub source", () => {
     const ready = await updater.prepare();
     expect(ready.status === "error" ? ready.error : ready.status).toBe("ready");
     if (ready.status === "ready") expect(readFileSync(ready.file).equals(pkg)).toBe(true);
+  });
+
+  it("offers, downloads and verifies a release from a public repository without a key", async () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pkg = Buffer.alloc(64 * 1024 + 5, 7);
+    const manifest = Buffer.from(
+      JSON.stringify({
+        format: "chief-release", format_version: 1, version: "2.1.0", published: "2026-10-02T00:00:00Z", notes: "Public.",
+        package: { file: "Chief-2.1.0.appx", bytes: pkg.length, sha256: createHash("sha256").update(pkg).digest("hex") },
+        hermes: { base_version: "2026.9.24", commit: "abc" }, data: { schema: 1, min_reader: "2.1.0" },
+      }),
+    );
+    const gh = fakeGithub({ "release.json": manifest, "release.json.sig": Buffer.from(sign(null, manifest, privateKey).toString("base64")), "Chief-2.1.0.appx": pkg });
+    const updater = new Updater({
+      source: () => githubSource("me", "chief-releases", "", gh.impl),
+      currentVersion: "1.0.0",
+      publicKey: publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+      updatesDir: path.join(root, "updates-public"),
+      skipped: () => [],
+      freeBytes: async () => 10e9,
+      activeWork: async () => ({ busy: false, reasons: [] }),
+      backup: async () => ({ ok: true }),
+      stopChief: async () => undefined,
+      handOff: async () => ({ ok: true, via: "helper" }),
+    });
+    expect((await updater.check()).status).toBe("available");
+    const ready = await updater.prepare();
+    expect(ready.status === "error" ? ready.error : ready.status).toBe("ready");
+    if (ready.status === "ready") expect(readFileSync(ready.file).equals(pkg)).toBe(true);
+    expect(gh.calls.every((c) => c.auth === null)).toBe(true);
   });
 });
 
