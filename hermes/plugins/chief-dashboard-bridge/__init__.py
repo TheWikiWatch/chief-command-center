@@ -228,8 +228,10 @@ def _register_worker(ctx) -> None:
     try:
         from . import vault_guard
 
-        # A helper with read access to the Second Brain doesn't write into it (vault_guard.py).
+        # A helper with read access to the Second Brain doesn't write into it (vault_guard.py): its file tools and
+        # terminal are blocked there, its code runs read-only, and the owner is asked where code can't be made so.
         ctx.register_hook("pre_tool_call", vault_guard.pre_tool_call)
+        ctx.register_hook("pre_tool_call", vault_guard.ask_pre_tool_call)
     except Exception:
         logger.warning("chief-dashboard-bridge: the Second Brain read-only guard couldn't be registered", exc_info=True)
     _register_skill_events(ctx)

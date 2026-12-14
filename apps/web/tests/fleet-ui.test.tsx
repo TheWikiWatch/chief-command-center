@@ -433,12 +433,20 @@ it("a role-pack helper's drawer shows its birth and adds a left-out tool back", 
   expect(permittedOperation("bridge", "POST", ["fleet", "guards"])).toBe(true);
 });
 
-it("adding the terminal back to a read-only helper says plainly what it allows", () => {
-  const warning = "With the terminal, this helper can change files in your Second Brain.";
-  const setup: HelperSetup = { ...SETUP, toolsOff: [...SETUP.toolsOff, { toolset: "terminal", label: "the terminal", off: true, warning }] };
+it("a read-only helper's terminal stays out, and the drawer says why", () => {
+  const warning = "This helper can only read your Second Brain, so it can't have the terminal: a command there could change your notes.";
+  const setup: HelperSetup = {
+    ...SETUP,
+    toolsOff: [...SETUP.toolsOff, { toolset: "terminal", label: "the terminal", off: true, warning, locked: true }],
+  };
   render(<LeftOutTools profile="ada" setup={setup} onChanged={vi.fn()} />);
   expect(screen.getAllByText(warning)).toHaveLength(1);
-  expect(screen.getAllByRole("button", { name: "Add back" })).toHaveLength(2);
+  expect(screen.getAllByRole("button", { name: "Add back" })).toHaveLength(1);
+  cleanup();
+  // Added back before 0.1.60: it can still be left out again.
+  const addedBack: HelperSetup = { ...SETUP, toolsOff: [{ toolset: "terminal", label: "the terminal", off: false, warning, locked: true }] };
+  render(<LeftOutTools profile="ada" setup={addedBack} onChanged={vi.fn()} />);
+  expect(screen.getAllByRole("button", { name: "Leave out" })).toHaveLength(1);
 });
 
 it("an existing helper's guards are the owner's choice", async () => {

@@ -67,7 +67,7 @@ export type HelperSetup = {
   pinned: string[];
   /** The toolsets its role left out; `off` is whether it is still left out (the owner can add each back). `warning`:
    * what adding it back allows (the terminal for a helper with read-only Second Brain access). */
-  toolsOff: { toolset: string; label: string; off: boolean; warning?: string }[];
+  toolsOff: { toolset: string; label: string; off: boolean; warning?: string; locked?: boolean }[];
   reportTo: string;
   /** The app's mail and routine guards run in its own processes. */
   guards: boolean;

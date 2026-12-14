@@ -598,6 +598,13 @@ VAULT_SHEET = {
 }
 
 
+def _add_back(level: str) -> str:
+    """What the owner can add back later; a read-only helper's terminal stays out (vault_guard.py)."""
+    if level == "read" and role_packs.packs().get("readOnlyToolsOff"):
+        return "you can add any back in its drawer except the terminal, which could change your notes"
+    return "you can add any back in its drawer"
+
+
 def _mint_sheet(args: dict[str, Any]) -> list[str]:
     """The role pack and first job on the approval sheet: one approval covers everything the owner sees here."""
     try:
@@ -613,7 +620,7 @@ def _mint_sheet(args: dict[str, Any]) -> list[str]:
         f"Use for: {_one_line(args.get('use_for'), 200) or '?'}",
         f"Not for: {_one_line(args.get('not_for'), 200) or '?'}",
         VAULT_SHEET[level],
-        f"Tools left out: {', '.join(off) or 'none'} (you can add any back in its drawer)",
+        f"Tools left out: {', '.join(off) or 'none'} ({_add_back(level)})",
         "Its scheduled results: to the chief, who checks them; failures straight to you",
         f"First job: {_one_line(args.get('first_task'), 300) or '?'}",
         *[f"Done when {i}: {_one_line(c, 200)}" for i, c in enumerate(checks[:5], 1)],

@@ -227,6 +227,25 @@ class SetupTests(SetupTestCase):
         with self.assertRaises(role_packs.RolePackError):
             role_packs.set_tool("ada", "terminal", True)
 
+    def test_a_read_only_helper_cant_have_the_terminal_back(self):
+        role_packs.write_record({"id": "ada", "vault": "read", "toolsOff": ["computer_use", "terminal"], "firstCard": {"id": ""}})
+        self.config["agent"] = {"disabled_toolsets": ["computer_use", "terminal"]}
+        self.write_config()
+        with self.assertRaises(role_packs.RolePackError) as refused:
+            role_packs.set_tool("ada", "terminal", True)
+        self.assertEqual(str(refused.exception), role_packs.TERMINAL_WARNING)
+        self.assertEqual(self.config["agent"]["disabled_toolsets"], ["computer_use", "terminal"])
+        role_packs.set_tool("ada", "computer_use", True)
+        # One added back before 0.1.60 can still be left out again.
+        self.config["agent"] = {"disabled_toolsets": []}
+        self.write_config()
+        role_packs.set_tool("ada", "terminal", False)
+        self.assertEqual(self.config["agent"]["disabled_toolsets"], ["terminal"])
+        # Write access: the owner's choice, as before.
+        role_packs.write_record({**(role_packs.read_record("ada") or {}), "vault": "write"})
+        role_packs.set_tool("ada", "terminal", True)
+        self.assertEqual(self.config["agent"]["disabled_toolsets"], [])
+
     def test_an_existing_helper_gets_the_guards_only_when_the_owner_turns_them_on(self):
         self.assertFalse(role_packs.worker_guards_on(self.home))
         self.assertEqual(role_packs.turn_on_guards("ada"), {"ok": True, "guards": True})
@@ -272,11 +291,18 @@ class ProbationTests(SetupTestCase):
         view = role_packs.setup_view("ada", self.home)
         self.assertEqual(view["roleType"], "researcher")
         self.assertEqual(view["toolsOff"], [{"toolset": "tts", "label": "speech", "off": False}])
-        role_packs.write_record({**role_packs.read_record("ada"), "toolsOff": ["tts", "terminal"]})
-        terminal = role_packs.setup_view("ada", self.home)["toolsOff"][1]
-        self.assertEqual(terminal["warning"], "With the terminal, this helper can change files in your Second Brain.")
+        role_packs.write_record({**role_packs.read_record("ada"), "toolsOff": ["tts", "terminal", "code_execution"]})
+        _, terminal, code = role_packs.setup_view("ada", self.home)["toolsOff"]
+        self.assertEqual(
+            terminal["warning"], "This helper can only read your Second Brain, so it can't have the terminal: a command there could change your notes."
+        )
+        self.assertIs(terminal["locked"], True)
+        self.assertEqual(code["warning"], "Code this helper runs can read files but not change them, because it can only read your Second Brain.")
+        self.assertNotIn("locked", code)
         role_packs.write_record({**role_packs.read_record("ada"), "vault": "write"})
-        self.assertNotIn("warning", role_packs.setup_view("ada", self.home)["toolsOff"][1], "write access already says so")
+        for entry in role_packs.setup_view("ada", self.home)["toolsOff"]:
+            self.assertNotIn("warning", entry, "write access already says so")
+            self.assertNotIn("locked", entry)
         self.assertEqual(view["acceptance"], ["a", "b"])
         self.assertIsNone(role_packs.setup_view("vega"))
         self.assertIsNone(role_packs.read_record("../ada"))
@@ -354,7 +380,13 @@ class WorkerModeTests(unittest.TestCase):
         got = self.run_register("worker")
         self.assertEqual(
             got["hooks"],
-            [["pre_tool_call", "mail_guard"], ["pre_tool_call", "routines"], ["pre_tool_call", "vault_guard"], ["on_skill_lifecycle", "skill_events"]],
+            [
+                ["pre_tool_call", "mail_guard"],
+                ["pre_tool_call", "routines"],
+                ["pre_tool_call", "vault_guard"],
+                ["pre_tool_call", "vault_guard"],
+                ["on_skill_lifecycle", "skill_events"],
+            ],
         )
         self.assertEqual(got["sections"], [], "no chief prompt sections in a helper")
         self.assertFalse(got["fleet_guard"], "the fleet tools stay the chief's")
@@ -374,8 +406,8 @@ class VaultGuardTests(SetupTestCase):
         self.vault = self.root / "Second Brain"
         (self.vault / "Work").mkdir(parents=True)
         (self.home / ".env").write_text(f"OBSIDIAN_VAULT_PATH={self.vault}\n", encoding="utf-8")
-        vault_guard._state.update(home=None, vault=None)
-        self.addCleanup(vault_guard._state.update, home=None, vault=None)
+        vault_guard._state.update(key=None, read_only=False, vault=None)
+        self.addCleanup(vault_guard._state.update, key=None, read_only=False, vault=None)
         for target, name, value in ((vault_guard, "_home", lambda: self.home),):
             p = patch.object(target, name, value)
             p.start()
@@ -388,21 +420,114 @@ class VaultGuardTests(SetupTestCase):
     def ask(self, tool, **args):
         return vault_guard.pre_tool_call(tool, args)
 
+    def level(self, vault):
+        role_packs.write_record({"id": "ada", "vault": vault, "firstCard": {"id": ""}})
+
     def test_a_read_only_helper_cant_write_notes(self):
-        role_packs.write_record({"id": "ada", "vault": "read", "firstCard": {"id": ""}})
+        self.level("read")
         note = str(self.vault / "Work" / "x.md")
         self.assertEqual(self.ask("write_file", path=note, content="x")["action"], "block")
+        self.assertEqual(self.ask("write_file", path=note.upper(), content="x")["action"], "block", "one file whatever the case")
         self.assertEqual(self.ask("patch", path="", patch=f"*** Update File: {note}\n@@\n-a\n+b")["action"], "block")
+        moved = f"*** Update File: {self.root / 'a.md'}\n*** Move to: {note}\n@@\n-a\n+b"
+        self.assertEqual(self.ask("patch", path="", patch=moved)["action"], "block", "a move into the Second Brain")
         self.assertIsNone(self.ask("write_file", path=str(self.root / "workspaces" / "ada" / "x.md"), content="x"))
         self.assertIsNone(self.ask("read_file", path=note))
         self.assertIsNone(self.ask("write_file", path=str(self.root / "Second Brain2" / "x.md"), content="x"))
 
+    def test_a_read_only_helper_cant_switch_its_guard_off(self):
+        self.level("read")
+        for target in (
+            self.home / "plugins" / "chief-dashboard-bridge" / "vault_guard.py",
+            self.home / "config.yaml",
+            self.root / "fleet" / "records" / "ada.json",
+        ):
+            with self.subTest(target=target.name):
+                got = self.ask("write_file", path=str(target), content="x")
+                self.assertEqual(got["action"], "block")
+                self.assertEqual(got["message"], vault_guard.GUARD_MESSAGE)
+        self.assertIsNone(self.ask("write_file", path=str(self.home / "plugins" / "other" / "x.py"), content="x"))
+        self.level("write")
+        self.assertIsNone(self.ask("write_file", path=str(self.home / "config.yaml"), content="x"), "write access: as before")
+
+    def test_a_read_only_helpers_terminal_is_off_even_added_back(self):
+        self.level("read")
+        for tool, args in (
+            ("terminal", {"command": "ls"}),
+            ("terminal", {"command": "echo x > note.md", "background": True}),
+            ("process_manage", {"action": "write"}),
+        ):
+            with self.subTest(tool=tool, args=args):
+                got = self.ask(tool, **args)
+                self.assertEqual(got["action"], "block")
+                self.assertEqual(got["message"], vault_guard.TERMINAL_MESSAGE)
+        # Even with no Second Brain folder known: the level decides.
+        (self.home / ".env").write_text("", encoding="utf-8")
+        self.assertEqual(self.ask("terminal", command="ls")["action"], "block")
+
+    def test_a_read_only_helpers_code_runs_behind_the_code_guard(self):
+        self.level("read")
+        got = self.ask("execute_code", code="print(1)")
+        self.assertEqual(got["action"], "modify")
+        code = got["args"]["code"]
+        self.assertTrue(code.startswith("import runpy as _chief_guard; _chief_guard.run_path("), code)
+        self.assertIn(repr(str(PLUGIN / "code_guard.py")), code)
+        self.assertTrue(code.endswith("\nprint(1)"))
+        self.assertIsNone(self.ask("execute_code", code="  "))
+        self.assertIsNone(self.ask("execute_code"))
+
+    def test_the_guard_line_keeps_future_imports_first(self):
+        for code, first in (
+            ("from __future__ import annotations\nx: int = 1\nprint(x)", "from __future__ import annotations"),
+            ('"""Doc."""\nfrom __future__ import annotations\nprint(2)', '"""Doc."""'),
+            ("from __future__ import (\n    annotations,\n)\nprint(3)", "from __future__ import ("),
+            ("print(4)", "import runpy"),
+            ("def f(:\n", "import runpy"),
+        ):
+            with self.subTest(code=code):
+                guarded = vault_guard.guarded_code(code)
+                self.assertTrue(guarded.startswith(first), guarded)
+                self.assertEqual(guarded.count("_chief_guard.run_path("), 1)
+                guard_line = next(line for line in guarded.splitlines(keepends=True) if "_chief_guard" in line)
+                self.assertEqual(guarded.replace(guard_line, "", 1), code, "the cell itself is unchanged")
+                if not code.startswith("def"):
+                    compile(guarded, "<cell>", "exec")
+
     def test_write_access_and_bots_made_before_levels_are_untouched(self):
         note = str(self.vault / "x.md")
-        self.assertIsNone(self.ask("write_file", path=note, content="x"), "no record: as before")
-        vault_guard._state.update(home=None)
-        role_packs.write_record({"id": "ada", "vault": "write", "firstCard": {"id": ""}})
-        self.assertIsNone(self.ask("write_file", path=note, content="x"))
+        for tool, args in (("write_file", {"path": note, "content": "x"}), ("terminal", {"command": "ls"}), ("execute_code", {"code": "print(1)"})):
+            self.assertIsNone(self.ask(tool, **args), f"no record: as before ({tool})")
+        self.level("write")
+        for tool, args in (("write_file", {"path": note, "content": "x"}), ("terminal", {"command": "ls"}), ("execute_code", {"code": "print(1)"})):
+            self.assertIsNone(self.ask(tool, **args), f"write access ({tool})")
+            self.assertIsNone(vault_guard.ask_pre_tool_call(tool, args))
+
+    def test_a_level_change_is_read_without_a_restart(self):
+        self.level("write")
+        self.assertIsNone(self.ask("terminal", command="ls"))
+        self.level("read")
+        self.assertEqual(self.ask("terminal", command="ls")["action"], "block")
+
+    def test_the_owner_decides_code_that_cant_be_made_read_only(self):
+        self.level("read")
+        with patch.object(vault_guard, "_kernel_can_be_read_only", lambda: True):
+            self.assertIsNone(vault_guard.ask_pre_tool_call("execute_code", {"code": "print(1)"}))
+        with patch.object(vault_guard, "_kernel_can_be_read_only", lambda: False):
+            got = vault_guard.ask_pre_tool_call("execute_code", {"code": "print(1)"})
+            self.assertEqual(got["action"], "approve")
+            self.assertEqual(got["message"], vault_guard.ASK_MESSAGE)
+            self.assertTrue(got["rule_key"].startswith("chief-read-only-code:"), "[a]lways covers only this code")
+            self.assertNotEqual(got["rule_key"], vault_guard.ask_pre_tool_call("execute_code", {"code": "print(2)"})["rule_key"])
+            self.assertIsNone(vault_guard.ask_pre_tool_call("write_file", {"path": "x"}))
+        if os.name != "nt":
+            self.assertFalse(vault_guard._kernel_can_be_read_only())
+
+    def test_the_hook_never_raises(self):
+        self.level("read")
+        with patch.object(vault_guard, "guarded_code", side_effect=RuntimeError("boom")):
+            self.assertIsNone(self.ask("execute_code", code="print(1)"))
+        with patch.object(vault_guard, "read_only", side_effect=RuntimeError("boom")):
+            self.assertIsNone(vault_guard.ask_pre_tool_call("execute_code", {"code": "x"}))
 
 
 class HelperResultsTests(unittest.TestCase):
