@@ -26,6 +26,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 
 import { lineEndingProblem } from "./line-endings.mjs";
@@ -163,7 +164,15 @@ step("Installing the locked dependencies (npm ci)…");
 for (const dir of ["apps/web", "apps/desktop"]) run("npm", ["--prefix", dir, "ci", "--no-audit", "--no-fund"], { shell: true, what: `npm ci in ${dir}` });
 step("Running every check (web, desktop, Python, privacy)…");
 if (flag("skip-checks")) console.log("⚠ CHECKS SKIPPED (--skip-checks): this build must not be published.");
-else run("npm", ["run", "check"], { shell: true, what: "npm run check" });
+else {
+  run("npm", ["run", "check"], { shell: true, what: "npm run check" });
+  // A fresh install against this release's payload: provision, mint one helper per role type, finish a first card
+  // (no model, no network; hermes/tests/contract/run_mint_e2e_contract.py).
+  step("Fresh install: minting a helper of each role type on the release's payload…");
+  run("python", ["packaging/upstream/compat.py", "--payload", local.payloadDir, "--only", "mint end-to-end", "--work", path.join(os.tmpdir(), `chief-mint-e2e-${process.pid}`)], {
+    what: "the mint end-to-end check",
+  });
+}
 
 // From here on, a failure leaves nothing half-done: the version files go back to what's committed, and a draft
 // this run uploaded is deleted. Once the version is pushed and the release is live, there is nothing to undo.

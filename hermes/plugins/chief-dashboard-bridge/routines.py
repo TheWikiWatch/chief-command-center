@@ -626,7 +626,7 @@ def helper_inbox() -> Path:
 def _reports_to_chief(homes: dict[str, Path]) -> dict[str, str]:
     """{key: thread} for every in-app job of a helper whose mint record says its results go to the chief (Q4):
     those runs are relayed even when the owner never picked a thread for them. A job that sends outside the app
-    (the owner approved that) is left alone."""
+    (the owner approved that) is left alone, and so is one the owner gave a thread (see `_relay`)."""
     from . import role_packs
 
     out: dict[str, str] = {}
@@ -670,9 +670,10 @@ def _to_chief(key: str, profile: str, home: Path, job: dict[str, Any], run: Path
 def _relay(limit: int) -> int:
     homes = dict(_homes())
     mapping = _read(_THREADS_FILE)
-    to_chief = _reports_to_chief(homes)
-    for key, thread in to_chief.items():
-        mapping.setdefault(key, thread)
+    # A thread the owner picked for a routine (the Routines tab) is the owner's choice and wins; the rest of a
+    # role-pack helper's in-app jobs report to the chief.
+    to_chief = {key: thread for key, thread in _reports_to_chief(homes).items() if key not in mapping}
+    mapping.update(to_chief)
     if not mapping:
         return 0
     from .outbox import append_outbox

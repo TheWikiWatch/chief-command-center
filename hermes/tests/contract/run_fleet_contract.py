@@ -70,7 +70,18 @@ key = "synthetic-openrouter-value"
 check("chief has a key on file", providers.save_key("openrouter", key).get("ok") is True)
 check("roster starts empty", fleet.roster()["workers"] == [])
 
-soul = "You are Sam, a researcher.\n\n## Job\nFind and summarize sources.\n"
+soul = (
+    "You are Sam, a researcher.\n\n## Job\nFind and summarize sources. Load skill `researcher-runbook` for every card.\n\n"
+    "## Hard constraints\nAsk before sending anything.\n\n## Reporting and hand-off\nStatus, paths, checks, open questions.\n\n"
+    "## What you are not\nNot a writer.\n\n## When you disagree\nSay so once.\n"
+)
+PACK = {
+    "role_type": "researcher",
+    "use_for": "questions that need sources",
+    "not_for": "drafting posts",
+    "acceptance": ["every claim has a source", "fits one screen"],
+    "first_task": "Find three sources on one question.",
+}
 check(
     "mint refuses without the owner's sign-off",
     "sign-off" in raises(lambda: fleet.mint("research-desk", "Sam", "Researcher", "Finds sources.", soul, owner_signed=False)),
@@ -82,7 +93,7 @@ from hermes_cli.profiles import _get_wrapper_dir
 
 wrapper = _get_wrapper_dir() / "research-desk"
 wrapper_before = wrapper.exists()
-made = fleet.mint("research-desk", "Sam", "Researcher", "Finds and summarizes sources.", soul, owner_signed=True)
+made = fleet.mint("research-desk", "Sam", "Researcher", "Finds and summarizes sources.", soul, owner_signed=True, **PACK)
 worker = home.parent / "research-desk"
 check("mint creates the profile", made.get("ok") and worker.is_dir(), made)
 check("it is titled for the roster", made["worker"]["title"] == "Sam - Researcher", made["worker"])
@@ -94,7 +105,7 @@ check("its SOUL is the signed one", (worker / "SOUL.md").read_text(encoding="utf
 check("no command wrapper was written", wrapper.exists() == wrapper_before)
 sections = json.loads((root / "bot-sections.json").read_text(encoding="utf-8"))
 check("it is placed on the team", sections["assign"].get("research-desk") == fleet.TEAM_SECTION, sections)
-check("a duplicate id is refused", "already exists" in raises(lambda: fleet.mint("research-desk", "Sam", "R", "x", soul, owner_signed=True)))
+check("a duplicate id is refused", "already exists" in raises(lambda: fleet.mint("research-desk", "Sam", "R", "x", soul, owner_signed=True, **PACK)))
 
 granted = providers.grant_provider("openrouter", worker)
 env_text = (worker / ".env").read_text(encoding="utf-8") if (worker / ".env").exists() else ""

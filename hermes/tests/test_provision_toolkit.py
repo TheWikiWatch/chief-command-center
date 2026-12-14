@@ -79,7 +79,6 @@ class ToolkitInstallTests(unittest.TestCase):
         self.assertEqual(edited.read_text(encoding="utf-8"), "my own daily routine\n")
 
 
-
 class HelperTendingTests(unittest.TestCase):
     """What an update does to existing helpers (tend_helpers): the 90-day curator window where none is set, and a
     current copy of the worker-mode bridge where a helper has one. Nothing else."""
@@ -126,6 +125,7 @@ class HelperTendingTests(unittest.TestCase):
         self.assertFalse((ada / "plugins").exists(), "a helper without the guards doesn't get them by an update")
         self.assertIn("helper nova: guards updated", changed)
         self.assertNotIn("helper nova: guards updated", provision.tend_helpers(self.chief, self.src), "a current copy is left as it is")
+
 
 if __name__ == "__main__":
     unittest.main()

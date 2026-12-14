@@ -613,7 +613,9 @@ def new_helpers(kconn: sqlite3.Connection | None, events: list[dict], now: float
                     f"SELECT COUNT(*) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.assignee = ? AND e.kind IN ({marks}) AND e.created_at >= ?",
                     (desk, *REWORK_KINDS, born),
                 ).fetchone()[0]
-                done = kconn.execute("SELECT MIN(completed_at) FROM tasks WHERE assignee = ? AND status = 'done' AND completed_at >= ?", (desk, born)).fetchone()[0]
+                done = kconn.execute(
+                    "SELECT MIN(completed_at) FROM tasks WHERE assignee = ? AND status = 'done' AND completed_at >= ?", (desk, born)
+                ).fetchone()[0]
                 first_done = round((float(done) - born) / DAY, 1) if done else None
             except sqlite3.Error:
                 pass
@@ -1470,7 +1472,12 @@ def markdown(data: dict) -> str:
         lines.append(f"| {s['key']} | {s['edits48h']} | {s['edits7d']} | {s['edits30d']} | {rework} | {round(s['size'] / 1000, 1)} KB | {verdict} |")
     helpers = data.get("newHelpers") or []
     if helpers:
-        lines += ["", "## New helpers", "| Helper | Role | Days | First job | Days to first done | Rework | Role skills loaded |", "|---|---|---|---|---|---|---|"]
+        lines += [
+            "",
+            "## New helpers",
+            "| Helper | Role | Days | First job | Days to first done | Rework | Role skills loaded |",
+            "|---|---|---|---|---|---|---|",
+        ]
         for h in helpers:
             loaded = sum(1 for r in h["roleSkills"] if r["loaded"])
             lines.append(

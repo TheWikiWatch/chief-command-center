@@ -158,9 +158,7 @@ def _one_line(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def _brief(
-    role_type: str, use_for: str, not_for: str, acceptance: Any, first_task: str, vault: str | None, routine: Any
-) -> dict[str, Any]:
+def _brief(role_type: str, use_for: str, not_for: str, acceptance: Any, first_task: str, vault: str | None, routine: Any) -> dict[str, Any]:
     """The new bot's role pack and its first job, checked: what the owner sees on the approval sheet."""
     try:
         role = role_packs.pack(role_type)
@@ -302,8 +300,27 @@ def mint(
         _remove_tree(home)
         _undo_outside(name, card)
         raise
+    _arm_helper_results()
     logger.info("fleet: minted %s (%s) on %s/%s", name, record["roleType"], chief_model["provider"], chief_model["model"])
-    return {"ok": True, "worker": _describe(home), "keys_granted": granted.get("keys", 0), "firstCard": record["firstCard"], "setup": role_packs.setup_view(name, home)}
+    return {
+        "ok": True,
+        "worker": _describe(home),
+        "keys_granted": granted.get("keys", 0),
+        "firstCard": record["firstCard"],
+        "setup": role_packs.setup_view(name, home),
+    }
+
+
+def _arm_helper_results() -> None:
+    """The chief's `Fleet: helper results` job, where this helper's scheduled results go (Q4). A fresh install armed it
+    at start-up; an adopted one gets it with its first role-pack helper. It stays when helpers go: with nothing
+    waiting it never wakes the model."""
+    try:
+        from . import learning
+
+        learning.ensure_helper_results(data.chief_home())
+    except Exception:
+        logger.warning("fleet: couldn't arm the chief's helper-results job; results wait in fleet/inbox", exc_info=True)
 
 
 def _undo_outside(name: str, card: str = "") -> None:
@@ -588,7 +605,8 @@ def _mint_sheet(args: dict[str, Any]) -> list[str]:
         level = role_packs.vault_for(role, args.get("vault"))
     except role_packs.RolePackError:
         return ["Role type: ? (the mint will refuse it)"]
-    checks = [c for c in (args.get("acceptance") if isinstance(args.get("acceptance"), list) else []) if str(c).strip()]
+    given = args.get("acceptance")
+    checks = [c for c in (given if isinstance(given, list) else []) if str(c).strip()]
     off = [role_packs.toolset_label(t) for t in role.get("toolsOff") or []]
     lines = [
         f"Role type: {role['label']} (skills: {', '.join(role.get('skills') or [])}, kept for good)",

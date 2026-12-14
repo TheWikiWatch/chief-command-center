@@ -48,7 +48,7 @@ ROLE_SKILLS = _HERE / "role_skills"
 PLUGIN_NAME = "chief-dashboard-bridge"
 ROLE_CATEGORY = "helper-role"
 VAULT_LEVELS = ("none", "read", "write")
-ESSENTIAL_SKILLS = ("hermes-agent",)  # Hermes seeds these into every profile, even one made with no skills
+ESSENTIAL_SKILLS = ("hermes-agent",)  # Hermes seeds these into a profile when it first runs, even one made with no skills
 RECORD_SCHEMA = 1
 WORKER_MODE = "worker"
 _SKIP_COPY = ("__pycache__", ".token", "*.tmp", "*.pyc")
@@ -304,9 +304,10 @@ def card_body(record: dict[str, Any]) -> str:
 def create_first_card(record: dict[str, Any], workdir: Path, skills: list[str]) -> str:
     """The helper's first job on the app's board (`<root>/kanban.db`): goal mode, with the acceptance checks."""
     from hermes_cli import kanban_db
+    from hermes_cli.kanban_db_connect import connect
 
     with data.chief_config_scope():
-        conn = kanban_db.connect(data.install_root() / "kanban.db")
+        conn = connect(data.install_root() / "kanban.db")
         try:
             return str(
                 kanban_db.create_task(
@@ -333,9 +334,10 @@ def archive_card(task_id: str) -> None:
         return
     try:
         from hermes_cli import kanban_db
+        from hermes_cli.kanban_db_connect import connect
 
         with data.chief_config_scope():
-            conn = kanban_db.connect(data.install_root() / "kanban.db")
+            conn = connect(data.install_root() / "kanban.db")
             try:
                 kanban_db.archive_task(conn, task_id)
             finally:

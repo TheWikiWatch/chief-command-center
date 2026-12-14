@@ -262,7 +262,8 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         # A new helper's role skills pinned against the curator, and the Second Brain's shared skills locked in its
         # scope (role_packs.py, second_brain.py); its first card on the board.
         "tools.skill_usage": ("set_pinned", "set_locked", "get_record", "read_skill_name"),
-        "hermes_cli.kanban_db": ("connect", "create_task", "archive_task"),
+        "hermes_cli.kanban_db": ("create_task", "archive_task"),
+        "hermes_cli.kanban_db_connect": ("connect",),
     },
     "skill-use events": {
         # The plugin hook `on_skill_lifecycle` and the folders a profile resolves skills from (skill_events.py).

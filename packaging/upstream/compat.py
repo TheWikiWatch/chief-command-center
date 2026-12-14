@@ -1,11 +1,12 @@
 """Compatibility suite for a built Hermes payload (PLAN §8 "Upstream tracking").
 
-    python packaging/upstream/compat.py --payload <dir> [--work <dir>] [--network] [--report <file.md>]
+    python packaging/upstream/compat.py --payload <dir> [--work <dir>] [--network] [--report <file.md>] [--only <name>]
 
 Runs, against that payload's own Python and launcher, on throwaway homes only:
 
 1. Plugin import: every bridge module imports; imports of Hermes's private (underscore) names are listed.
-2. The contract runners: providers, persona, looks, Second Brain, tools, speech model (offline unless --network).
+2. The contract runners: providers, persona, looks, fleet, the mint end-to-end check (a fresh install minting one
+   helper per role type), Fleet Health, routines, Second Brain, tools, speech model (offline unless --network).
 3. The bridge's unit tests under the payload interpreter.
 4. Gateway smoke: provision a fresh profile the way the app does, start `hermes -p chief gateway run` on a
    free port with its own lock folder, check /health, /snapshot, /transcript, /setup/status, /voice/model and
@@ -235,6 +236,7 @@ def main() -> int:
     parser.add_argument("--work", default="")
     parser.add_argument("--network", action="store_true")
     parser.add_argument("--report", default="")
+    parser.add_argument("--only", default="", help="run only the checks whose name contains this text (the release runs the mint end-to-end check)")
     args = parser.parse_args()
     p = Payload(Path(args.payload).resolve())
     work = Path(args.work).resolve() if args.work else Path(tempfile.mkdtemp(prefix="chief-compat-"))
@@ -242,6 +244,8 @@ def main() -> int:
     results: list[tuple[str, bool, float, str]] = []
 
     def check(name: str, fn, retries: int = 0) -> None:
+        if args.only and args.only not in name:
+            return
         started = time.time()
         attempts: list[str] = []
         ok, detail = False, ""
@@ -297,6 +301,8 @@ def main() -> int:
     check("persona contract", lambda: contract("run_persona_contract.py"))
     check("looks contract (faces, photos, pets)", lambda: contract("run_looks_contract.py"))
     check("fleet contract", lambda: contract("run_fleet_contract.py"))
+    # A fresh install minting one helper per role type and finishing a first card, no model and no network.
+    check("mint end-to-end contract", lambda: contract("run_mint_e2e_contract.py"))
     check("Fleet Health contract", lambda: contract("run_learning_contract.py"))
     check("routines contract", lambda: contract("run_routines_contract.py"))
     check("usage contract", lambda: contract("run_usage_contract.py"))

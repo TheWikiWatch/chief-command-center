@@ -613,9 +613,7 @@ def _owner_skill(home: Path, name: str, ours: Path) -> bool:
     return False
 
 
-def install_skill(
-    home: Path, vault: Path, fmt: str | None = None, rules: str | None = None, extras: bool | None = None, writes: bool = True
-) -> Path:
+def install_skill(home: Path, vault: Path, fmt: str | None = None, rules: str | None = None, extras: bool | None = None, writes: bool = True) -> Path:
     """The `second-brain` skill (the folder, its rules file, its critical facts, which skill does what) and the
     `second-brain-writes` write gate, in the variant for the folder's format, rendered for this folder. The wiki
     format also gets its routines' skills (drop folder, morning brief, Current Analysis), unless the folder has its

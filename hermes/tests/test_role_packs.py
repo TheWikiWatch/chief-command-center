@@ -186,7 +186,9 @@ class SetupTests(SetupTestCase):
     def test_a_routine_only_for_roles_that_have_one(self):
         second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
         with patch.object(second_brain, "share_with", lambda home, level=None: False), self.assertRaises(role_packs.RolePackError):
-            role_packs.setup(self.home, {"role": role_packs.pack("writer"), "vault": "none", "routine": {"schedule": "x", "prompt": "y"}, "display_name": "Ada"})
+            role_packs.setup(
+                self.home, {"role": role_packs.pack("writer"), "vault": "none", "routine": {"schedule": "x", "prompt": "y"}, "display_name": "Ada"}
+            )
 
     def test_undo_takes_the_pack_back_out(self):
         second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
@@ -245,7 +247,16 @@ class ProbationTests(SetupTestCase):
 
     def test_the_drawer_view_of_a_helper(self):
         role_packs.write_record(
-            {"id": "ada", "roleType": "researcher", "roleLabel": "Researcher", "mintedAt": 5.0, "toolsOff": ["tts"], "vault": "read", "firstCard": {"id": "", "title": "First"}, "acceptance": ["a", "b"]}
+            {
+                "id": "ada",
+                "roleType": "researcher",
+                "roleLabel": "Researcher",
+                "mintedAt": 5.0,
+                "toolsOff": ["tts"],
+                "vault": "read",
+                "firstCard": {"id": "", "title": "First"},
+                "acceptance": ["a", "b"],
+            }
         )
         view = role_packs.setup_view("ada", self.home)
         self.assertEqual(view["roleType"], "researcher")
@@ -270,7 +281,10 @@ class SkillEventTests(unittest.TestCase):
             skill_events.on_skill_lifecycle(action="archived", skill_name="old")
             skill_events.on_skill_lifecycle(action="loaded", skill_name="")
         rows = skill_events.read()
-        self.assertEqual([(r["profile"], r["skill"], r["action"], r["sha"], r["task"]) for r in rows], [("ada", "researcher-runbook", "loaded", "abc", "t1"), ("ada", "old", "archived", "", "")])
+        self.assertEqual(
+            [(r["profile"], r["skill"], r["action"], r["sha"], r["task"]) for r in rows],
+            [("ada", "researcher-runbook", "loaded", "abc", "t1"), ("ada", "old", "archived", "", "")],
+        )
 
     def test_an_observer_never_raises(self):
         with patch.object(skill_events, "record", lambda e: 1 / 0):

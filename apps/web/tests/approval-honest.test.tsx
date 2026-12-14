@@ -165,7 +165,7 @@ it("a fleet or routine approval shows its own description and can't be always-al
 
 it("a new bot with write access to the Second Brain is called out on the sheet", () => {
   const reason = (vault: string) => `Create a new bot: Nova (Writer)\nId: nova\nRole type: Writer\n${vault}\n\nIts SOUL:\nYou write.`;
-  const approval = { requestId: "r5", command: "<fleet_mint>", patternKey: "plugin_rule:chief:fleet-mint:0123456789abcdef", allowSession: true };
+  const approval = { requestId: "r5", command: "<fleet_mint>", patternKey: "plugin_rule:chief:fleet-mint:0123456789abcdef", allowPermanent: true, allowSession: true };
   sheet({ ...approval, reason: reason("Second Brain: [x] read and write (it can change your notes)") });
   expect(screen.getByText(/can change notes in your Second Brain/)).toBeTruthy();
   cleanup();

@@ -696,6 +696,15 @@ class RelayTests(RoutineTestCase):
         self.assertEqual(routines.relay(), 0, "nothing twice")
         self.assertEqual(len(list(routines.helper_inbox().glob("*.json"))), 1)
 
+    def test_a_thread_the_owner_picked_wins_over_the_chief(self):
+        self.record_reports_to_chief()
+        thread = self.thread()
+        routines._set_bot_thread("ada", self.job["id"], thread)
+        self.run_file("2026-10-01_08-00-00.md", "## Response\nThree new papers.")
+        self.assertEqual(routines.relay(), 1)
+        self.assertEqual(outbox.read_outbox()[0]["message"], "Three new papers.")
+        self.assertFalse(routines.helper_inbox().exists())
+
     def test_a_helper_without_a_record_keeps_relaying_as_before(self):
         self.run_file("2026-10-01_08-00-00.md", "## Response\nThree new papers.")
         self.assertEqual(routines.relay(), 0, "no mapping, no record: nothing relayed, like before")

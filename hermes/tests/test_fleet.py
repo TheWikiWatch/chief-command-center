@@ -191,6 +191,7 @@ class MintTests(FleetTestCase):
             (role_packs, "create_first_card", card),
             (role_packs, "archive_card", lambda task: self.hermes_calls.append(("archive card", task))),
             (role_packs, "first_card_state", lambda task: "pending"),
+            (fleet, "_arm_helper_results", lambda: self.hermes_calls.append(("arm helper results",))),
         ):
             patcher = patch.object(target, name, value)
             patcher.start()
@@ -265,6 +266,7 @@ class MintTests(FleetTestCase):
                 ("grant", "nova", "nova"),
                 ("setup", "nova", "researcher", "read", None),
                 ("card", "nova", ("researcher-runbook",), tuple(BRIEF["acceptance"])),
+                ("arm helper results",),  # where its scheduled results go (an adopted install's first helper arms it)
             ],
         )
         self.assertEqual(result["keys_granted"], 1)

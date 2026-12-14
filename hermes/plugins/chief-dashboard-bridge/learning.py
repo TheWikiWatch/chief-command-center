@@ -147,8 +147,9 @@ def install_script(home: Path) -> bool:
 
 
 def ensure_helper_results(home: Path) -> bool:
-    """The chief's `Fleet: helper results` job (an adopted install gets it too: role-pack helpers report through it).
-    Wake-gated: with no results waiting it never calls the model. True when it was armed now."""
+    """The chief's `Fleet: helper results` job, which role-pack helpers report through. A fresh install arms it with
+    Fleet Health's jobs; an adopted one only once it has a role-pack helper (minting one arms it). Wake-gated: with
+    no results waiting it never calls the model. True when it was armed now."""
     from cron import jobs
 
     _copy_script(HELPER_RESULTS_SOURCE, home / "scripts" / HELPER_RESULTS_SCRIPT)
@@ -219,7 +220,11 @@ def ensure(home: Path | None = None) -> dict[str, Any]:
     home = Path(home or data.chief_home())
     if os.environ.get("CHIEF_ADOPTED") == "1":
         result = adopt_ledger(home)
-        made = [HELPER_RESULTS_JOB] if ensure_helper_results(home) else []
+        # The owner's own setup gains nothing unless it has role-pack helpers whose results need the chief.
+        from . import role_packs
+
+        has_helpers = role_packs.records_dir().is_dir() and any(role_packs.records_dir().glob("*.json"))
+        made = [HELPER_RESULTS_JOB] if has_helpers and ensure_helper_results(home) else []
         return {"ok": True, "contract": CONTRACT, "folder": str(folder()), "script": result["ledger"] == "app", "jobs": made, "adopted": True, **result}
     learning = folder()
     learning.mkdir(parents=True, exist_ok=True)

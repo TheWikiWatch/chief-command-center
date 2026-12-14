@@ -33,6 +33,99 @@ class LedgerTests(unittest.TestCase):
         spec.loader.exec_module(self.ledger)
         self.ledger.crashes = lambda days=7: []  # no event log in tests
 
+    def board(self, rows: list[tuple], events: list[tuple]) -> None:
+        conn = sqlite3.connect(self.hermes / "kanban.db")
+        conn.executescript(
+            "CREATE TABLE tasks (id TEXT, status TEXT, assignee TEXT, started_at REAL, completed_at REAL);"
+            "CREATE TABLE task_events (task_id TEXT, kind TEXT, created_at REAL, run_id INTEGER);"
+            "CREATE TABLE task_runs (id INTEGER, task_id TEXT, profile TEXT);"
+        )
+        conn.executemany("INSERT INTO tasks VALUES (?, ?, ?, ?, ?)", rows)
+        conn.executemany("INSERT INTO task_events VALUES (?, ?, ?, NULL)", events)
+        conn.commit()
+        conn.close()
+
+    def helper(self, name: str, born: float, card: str, skills=("researcher-runbook",)) -> None:
+        home = self.hermes / "profiles" / name
+        for skill in skills:
+            (home / "skills" / "helper-role" / skill).mkdir(parents=True, exist_ok=True)
+            (home / "skills" / "helper-role" / skill / "SKILL.md").write_text(f"# {skill}\n", encoding="utf-8")
+        (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+        records = self.hermes / "fleet" / "records"
+        records.mkdir(parents=True, exist_ok=True)
+        record = {
+            "id": name,
+            "displayName": name.title(),
+            "roleType": "researcher",
+            "mintedAt": born,
+            "firstCard": {"id": card},
+            "skills": list(skills),
+            "pinned": list(skills),
+            "vault": "read",
+        }
+        (records / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def test_new_helpers_their_probation_and_skill_use(self):
+        L = self.ledger
+        now = time.time()
+        self.helper("nova", now - 2 * 86400, "t1")
+        self.helper("vega", now - 9 * 86400, "t2")
+        self.helper("old", now - 90 * 86400, "t3")
+        self.board(
+            [("t1", "done", "nova", now - 86400, now - 3600), ("t2", "ready", "vega", None, None), ("t3", "done", "old", None, now)],
+            [("t1", "completed", now - 3600), ("t2", "blocked", now - 5 * 86400)],
+        )
+        L.snapshot()
+        sha = hashlib.sha256((self.hermes / "profiles" / "nova" / "skills" / "helper-role" / "researcher-runbook" / "SKILL.md").read_bytes()).hexdigest()
+        L.OUT.mkdir(parents=True, exist_ok=True)
+        (L.OUT / L.SKILL_EVENTS).write_text(
+            json.dumps({"at": now - 60, "profile": "nova", "skill": "researcher-runbook", "action": "loaded", "sha": sha}) + "\n" + "not json\n",
+            encoding="utf-8",
+        )
+        report = L.report()
+        helpers = {h["desk"]: h for h in report["newHelpers"]}
+        self.assertEqual(set(helpers), {"nova", "vega"}, "a helper older than 60 days isn't new")
+        self.assertEqual((helpers["nova"]["probation"], helpers["nova"]["rework"]), ("passed", 0))
+        self.assertAlmostEqual(helpers["nova"]["daysToFirstDone"], 2.0, delta=0.1)
+        self.assertEqual((helpers["vega"]["probation"], helpers["vega"]["rework"]), ("needs work", 1))
+        self.assertEqual(helpers["nova"]["roleSkills"], [{"skill": "researcher-runbook", "loaded": True, "pinned": True, "present": True}])
+        [use] = report["skillUse"]
+        self.assertEqual((use["profile"], use["skill"], use["loads7d"]), ("nova", "researcher-runbook", 1))
+        self.assertIsNotNone(use["version"], "the load is joined to the recorded version")
+        flags = {f["id"].split(":")[0] for f in report["flags"] if f["kind"] == "helper"}
+        self.assertEqual(flags, {"helper-idle"}, "vega is a week in without its first job done")
+        self.assertIn("## New helpers", (L.OUT / "report.md").read_text(encoding="utf-8"))
+
+    def test_a_role_skill_gone_or_never_loaded_is_flagged(self):
+        L = self.ledger
+        now = time.time()
+        self.helper("nova", now - 20 * 86400, "t1", skills=("researcher-runbook", "extra-runbook"))
+        (self.hermes / "profiles" / "nova" / "skills" / "helper-role" / "extra-runbook" / "SKILL.md").unlink()
+        self.board([("t1", "done", "nova", None, now - 19 * 86400)], [])
+        flags = {f["id"].split(":")[0]: f for f in L.report()["flags"] if f["kind"] == "helper"}
+        self.assertEqual(set(flags), {"role-skill-archived", "role-skill-unused"})
+        self.assertEqual(flags["role-skill-archived"]["skill"], "extra-runbook")
+
+    def test_a_template_proposal_watches_the_chiefs_fleet_builder(self):
+        L = self.ledger
+        builder = self.hermes / "profiles" / "chief" / "skills" / "autonomous-ai-agents" / "fleet-builder" / "SKILL.md"
+        builder.parent.mkdir(parents=True)
+        builder.write_text("v1\n", encoding="utf-8")
+        L.snapshot()
+        item = {"id": "20300101-1", "kind": "template", "target": "fleet-builder", "change": "Ask for the first job first.", "why": "rework"}
+        L.OUT.mkdir(parents=True, exist_ok=True)
+        (L.OUT / "proposals.json").write_text(json.dumps({"items": [item]}), encoding="utf-8")
+        fields = [item["id"], item["kind"], item["target"], item["change"], "", item["why"]]
+        digest = hashlib.sha256(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        (L.OUT / "decisions.json").write_text(
+            json.dumps({"items": {item["id"]: {"decision": "approve", "at": time.time() - 5, "proposalHash": digest}}}), encoding="utf-8"
+        )
+        builder.write_text("v1\nAsk for the first job first.\n", encoding="utf-8")
+        L.snapshot()
+        [proposal] = L.report()["proposals"]
+        self.assertEqual(proposal["status"], "sent to the chief")
+        self.assertIsNotNone(proposal.get("editVersion"))
+
     def test_baseline_change_diff_revert(self):
         L = self.ledger
         self.assertEqual(L.snapshot(), 0)  # first run is the baseline, not a change
