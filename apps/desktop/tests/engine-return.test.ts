@@ -155,8 +155,9 @@ describe("putting the data from before the update back", () => {
     const calls: string[] = [];
     const result = await applyEngineReturn(readEngineReturn(appDir)!, deps(fakeEngine(["apply"], calls)));
     expect(result).toMatchObject({ ok: false, error: "apply failed" });
-    expect(calls).toEqual(["recover", "stage", "apply", "rollback"]);
+    expect(calls).toEqual(["recover", "stage", "apply", "recover"]); // finishes apply's own rollback, drops the staged copy
     expect(readFileSync(path.join(appDir, "desktop.json"), "utf8")).toBe("{\"lastVersion\":\"0.1.57\"}");
+    expect(readdirSync(appDir).sort()).toEqual(["desktop.json", "engine-return.json"]); // no settings copies left
   });
 
   it("an earlier attempt that couldn't be undone stops it", async () => {

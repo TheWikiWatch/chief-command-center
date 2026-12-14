@@ -32,16 +32,22 @@ export function stateDirFor(appDir: string): string {
   return path.join(appDir, "engine-return");
 }
 
+/** Whole or not at all: a write cut short (a full disk) leaves the file as it was and no temporary file beside it. */
 function writeDurably(file: string, text: string) {
   const tmp = `${file}.tmp`;
-  const fd = openSync(tmp, "w");
   try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    const fd = openSync(tmp, "w");
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
   }
-  renameSync(tmp, file);
 }
 
 export function readEngineReturn(appDir: string): EngineReturn | null {
@@ -111,14 +117,31 @@ function readIfThere(file: string): string | null {
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 
-/** Each settings file back as it was before the return: its old text, or gone when the return created it. */
+/**
+ * The settings files a return swaps, and the copies it writes for them before any data moves: `.return` holds the
+ * older version's text, `.newer` this version's. Once the data is swapped, putting either set in place is a rename,
+ * which a full disk can't stop: no settings file is written after the restore has begun to move folders.
+ */
+function settingsFiles(desktopFile: string) {
+  return [desktopFile, `${desktopFile}.bak`].map((file) => ({ file, older: `${file}.return`, newer: `${file}.newer` }));
+}
+
+function removeCopies(desktopFile: string, keptFile: string) {
+  for (const f of settingsFiles(desktopFile)) for (const copy of [f.older, f.newer, `${f.older}.tmp`, `${f.newer}.tmp`]) rmSync(copy, { force: true });
+  rmSync(keptFile, { force: true });
+  rmSync(`${keptFile}.tmp`, { force: true });
+}
+
+/** Each settings file back as it was before the return: its `.newer` copy renamed back, or gone when the return created it. */
 function putSettingsBack(desktopFile: string, kept: KeptSettings) {
-  for (const [file, text] of [
-    [desktopFile, kept.desktop],
-    [`${desktopFile}.bak`, kept.bak],
+  const [desktop, bak] = settingsFiles(desktopFile);
+  for (const [f, text] of [
+    [desktop, kept.desktop],
+    [bak, kept.bak],
   ] as const) {
-    if (text === null) rmSync(file, { force: true });
-    else writeDurably(file, text);
+    if (text === null) rmSync(f.file, { force: true });
+    else if (existsSync(f.newer)) renameSync(f.newer, f.file);
+    else writeDurably(f.file, text); // a copy someone removed: only then is a byte written
   }
 }
 
@@ -132,6 +155,7 @@ export async function applyEngineReturn(r: EngineReturn, deps: ReturnDeps): Prom
   if (!recovered.ok) return { ok: false, error: recovered.error || "An earlier attempt to go back couldn't be undone." };
   // Applied but never finished (the app closed before Windows took the package): that data is the live data now.
   if (recovered.action === "awaiting-finish") await deps.engine(["finish", "--state-dir", stateDir]);
+  removeCopies(desktopFile, keptFile); // an earlier attempt's, if it stopped before cleaning up
   deps.progress?.(UNPACKING);
   const staged = await deps.engine(
     ["stage", "--file", r.archive, "--parts", "setup", "--state-dir", stateDir, "--hermes-root", deps.hermesRoot, "--app-version", deps.appVersion],
@@ -141,27 +165,39 @@ export async function applyEngineReturn(r: EngineReturn, deps: ReturnDeps): Prom
     await deps.engine(["recover", "--state-dir", stateDir]).catch(() => undefined);
     return { ok: false, error: staged.error || "The backup from before the update couldn't be unpacked." };
   }
+  // Every settings byte is written now, while nothing live has changed: a full disk here only discards the staged copy.
+  let kept: KeptSettings;
+  try {
+    kept = { desktop: readIfThere(desktopFile), bak: readIfThere(`${desktopFile}.bak`) };
+    writeDurably(keptFile, JSON.stringify(kept));
+    const older = desktopFor(r);
+    for (const [f, text] of settingsFiles(desktopFile).map((f, i) => [f, i === 0 ? kept.desktop : kept.bak] as const)) {
+      writeDurably(f.older, older);
+      if (text !== null) writeDurably(f.newer, text);
+    }
+  } catch (e) {
+    removeCopies(desktopFile, keptFile);
+    await deps.engine(["recover", "--state-dir", stateDir]).catch(() => undefined);
+    return { ok: false, error: `The settings of ${r.from} couldn't be prepared (${e instanceof Error ? e.message : String(e)}); nothing was changed.` };
+  }
   deps.progress?.(PUTTING_BACK);
   const applied = await deps.engine(["apply", "--state-dir", stateDir, "--safety-dir", deps.safetyDir, "--app-version", deps.appVersion, "--keep-local"], (fraction) =>
     deps.progress?.(PUTTING_BACK, fraction),
   );
   if (!applied.ok) {
-    await deps.engine(["rollback", "--state-dir", stateDir]).catch(() => undefined);
+    // `recover` finishes whatever apply's own rollback left: a swap it couldn't undo, the staged copy, the journal.
+    await deps.engine(["recover", "--state-dir", stateDir]).catch(() => undefined);
+    removeCopies(desktopFile, keptFile);
     return { ok: false, error: applied.error || "Your data from before the update couldn't be put back; nothing was changed." };
   }
   const safetyBackup = typeof applied.safety_backup === "string" ? applied.safety_backup : "";
-  let kept: KeptSettings | null = null;
   try {
-    kept = { desktop: readIfThere(desktopFile), bak: readIfThere(`${desktopFile}.bak`) };
-    writeDurably(keptFile, JSON.stringify(kept));
-    const older = desktopFor(r);
-    writeDurably(desktopFile, older);
-    writeDurably(`${desktopFile}.bak`, older);
+    for (const f of settingsFiles(desktopFile)) renameSync(f.older, f.file);
   } catch (e) {
     const undone = await deps.engine(["rollback", "--state-dir", stateDir]);
     try {
-      if (kept) putSettingsBack(desktopFile, kept);
-      rmSync(keptFile, { force: true });
+      putSettingsBack(desktopFile, kept);
+      removeCopies(desktopFile, keptFile);
     } catch {
       /* the store falls back to defaults or its backup; the data itself is back */
     }
@@ -173,13 +209,13 @@ export async function applyEngineReturn(r: EngineReturn, deps: ReturnDeps): Prom
     // Windows has the older package: the swapped-out (newer) folders go; the safety backup still holds them.
     commit: async () => {
       await deps.engine(["finish", "--state-dir", stateDir]).catch(() => undefined);
-      rmSync(keptFile, { force: true });
+      removeCopies(desktopFile, keptFile);
     },
     undo: async () => {
       const undone = await deps.engine(["rollback", "--state-dir", stateDir]);
       try {
         putSettingsBack(desktopFile, JSON.parse(readFileSync(keptFile, "utf8")) as KeptSettings);
-        rmSync(keptFile, { force: true });
+        removeCopies(desktopFile, keptFile);
       } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : String(e) };
       }

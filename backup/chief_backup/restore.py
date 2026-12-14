@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import ntpath
@@ -34,8 +35,16 @@ from collections.abc import Callable, Iterator
 from . import archive, crypto
 
 JOURNAL = "restore-journal.json"
+# The journal as a rollback will need it, written beside it when a restore is applied while the disk still has room:
+# rolling back then flips the state with a rename, which a full disk can't stop (the swap's own undo is renames only).
+ROLLBACK_READY = "restore-journal.rollback.json"
 _TEXT_REVIEW = ("config.yaml", "jobs.json", "cron.json")
 _NOT_BACK = "The data from before the restore couldn't all be put back yet (a file in it may be open). Nothing was deleted; the next start tries again."
+_NO_SPACE = "There isn't enough free space to put this backup in place, so nothing was changed. Free some space and try again."
+
+
+def _disk_full(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or getattr(exc, "winerror", 0) in (39, 112))
 
 
 class RestoreError(RuntimeError):
@@ -185,7 +194,7 @@ def stage(
                     except RestoreError:
                         raise
                     except Exception as exc:  # BadZipFile, zlib.error, CRC errors, OSError
-                        if isinstance(exc, OSError) and (exc.errno == 28 or getattr(exc, "winerror", 0) in (39, 112)):
+                        if _disk_full(exc):
                             raise RestoreError("There isn't enough free space to restore this backup.") from None
                         raise RestoreError("The backup is damaged; nothing was changed.") from None
                     if digest.hexdigest() != expected[arc]["sha256"]:
@@ -204,9 +213,11 @@ def stage(
         }
         _write_journal(state_dir, journal)
         return {"ok": True, "parts": parts, "targets": journal["targets"], "files": len(expected)}
-    except BaseException:
+    except BaseException as exc:
         for folder in staged.values():
             shutil.rmtree(folder, ignore_errors=True)
+        if _disk_full(exc):  # a folder or the journal, past the per-file check
+            raise RestoreError("There isn't enough free space to restore this backup.") from None
         raise
 
 
@@ -215,27 +226,52 @@ def discard_staging(state_dir: Path) -> None:
     if journal and journal.get("state") == "staged":
         for folder in journal.get("staged", {}).values():
             shutil.rmtree(folder, ignore_errors=True)
-        (state_dir / JOURNAL).unlink(missing_ok=True)
+        _forget(state_dir)
 
 
 # ---------------------------------------------------------------- apply
 
 
-def _write_journal(state_dir: Path, journal: dict) -> None:
+def _write_journal(state_dir: Path, journal: dict, name: str = JOURNAL) -> None:
     """On the drive before it returns: every rename a restore makes is written here first, so whatever moment a crash
-    or a power cut comes, the journal on disk names every folder that may have moved."""
-    tmp = state_dir / (JOURNAL + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(journal, indent=1))
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, state_dir / JOURNAL)
+    or a power cut comes, the journal on disk names every folder that may have moved. Whole or not at all: a write cut
+    short (a full disk) leaves the journal as it was and no temporary file beside it."""
+    tmp = state_dir / (name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(journal, indent=1))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, state_dir / name)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     if os.name != "nt":  # elsewhere a rename lasts only once its folder is synced; NTFS logs it before the ones after it
         folder = os.open(state_dir, os.O_RDONLY)
         try:
             os.fsync(folder)
         finally:
             os.close(folder)
+
+
+def _forget(state_dir: Path) -> None:
+    """The journal and the copy a rollback would have used: the restore is over (finished, rolled back or discarded)."""
+    for name in (JOURNAL, ROLLBACK_READY, JOURNAL + ".tmp", ROLLBACK_READY + ".tmp"):
+        (state_dir / name).unlink(missing_ok=True)
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """A config file rewritten whole or not at all: a full disk part-way leaves the old file, never half a new one."""
+    tmp = path.with_name(path.name + ".chief-restore-tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _read_journal(state_dir: Path) -> dict | None:
@@ -418,8 +454,8 @@ def apply(
     stamp = time.strftime("%Y%m%d-%H%M%S")
     journal["state"] = "swapping"
     journal["steps"] = []
-    _write_journal(state_dir, journal)
     try:
+        _write_journal(state_dir, journal)
         for key, target in targets.items():
             staged = Path(journal["staged"][key])
             previous = target.parent / f"{target.name}.before-restore-{stamp}"
@@ -444,20 +480,27 @@ def apply(
             _replace_patiently(staged, target)
             step["moved_new"] = True
         _write_journal(state_dir, journal)
-    except BaseException:
+
+        # 3. Carry this PC's own pieces across, remap known paths, carry secrets over, list the rest for review. Still
+        # "swapping" on disk until the end: a failure here (a full disk) rolls the whole swap back like one above.
+        _carry_machine_local(journal, lambda: _write_journal(state_dir, journal))
+        _write_journal(state_dir, journal)
+        report = _remap(journal, manifest)
+        journal["report"] = report
+        _write_journal(state_dir, {**journal, "state": "rolling-back"}, ROLLBACK_READY)
+        journal["state"] = "applied"
+        _write_journal(state_dir, journal)
+    except BaseException as exc:
+        journal["state"] = "swapping"
+        (state_dir / ROLLBACK_READY).unlink(missing_ok=True)
         if not _roll_back_steps(journal):
             raise RestoreError(_NOT_BACK) from None  # the journal on disk still says "swapping": the next start goes on
         journal["state"] = "rolled-back"
-        _write_journal(state_dir, journal)
+        with contextlib.suppress(OSError):  # a full disk: the journal still says "swapping", and recover finds it all back
+            _write_journal(state_dir, journal)
+        if _disk_full(exc):
+            raise RestoreError(_NO_SPACE) from None
         raise
-
-    # 3. Carry this PC's own pieces across, remap known paths, carry secrets over, list the rest for review.
-    _carry_machine_local(journal, lambda: _write_journal(state_dir, journal))
-    _write_journal(state_dir, journal)
-    report = _remap(journal, manifest)
-    journal["state"] = "applied"
-    journal["report"] = report
-    _write_journal(state_dir, journal)
     return {"ok": True, "parts": journal["parts"], "safety_backup": journal["safety_backup"], **report}
 
 
@@ -610,7 +653,7 @@ def _remap(journal: dict, manifest: dict) -> dict:
                         text = _env_set(text, name, value)
                         changed = True
             if changed:
-                env_file.write_text(text, encoding="utf-8")
+                _write_text_atomic(env_file, text)
             final_values = _env_read(text)
             for name in manifest.get("dropped_secrets", []) if setup_restored else []:
                 if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and name not in final_values and name not in missing:
@@ -623,12 +666,12 @@ def _remap(journal: dict, manifest: dict) -> dict:
                 continue
             if old_brain and new_brain and _same(data.get("path", ""), old_brain) and not _same(old_brain, new_brain):
                 data["path"] = new_brain
-                record.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                _write_text_atomic(record, json.dumps(data, indent=2))
                 remapped.append(f"{record.relative_to(base).as_posix()}: path")
         for skill in base.glob("profiles/*/skills/note-taking/second-brain/SKILL.md"):
             text = skill.read_text(encoding="utf-8")
             if old_brain and new_brain and old_brain in text and not _same(old_brain, new_brain):
-                skill.write_text(text.replace(old_brain, new_brain), encoding="utf-8")
+                _write_text_atomic(skill, text.replace(old_brain, new_brain))
                 remapped.append(f"{skill.relative_to(base).as_posix()}: Second Brain path")
         # Anything else that still names the old locations is listed, never rewritten.
         if not setup_restored:
@@ -666,7 +709,7 @@ def finish(state_dir: Path) -> dict:
         return {"ok": True, "finished": False}
     for step in journal.get("steps", []):
         shutil.rmtree(step["previous"], ignore_errors=True)
-    (state_dir / JOURNAL).unlink(missing_ok=True)
+    _forget(state_dir)
     return {"ok": True, "finished": True}
 
 
@@ -675,13 +718,27 @@ def rollback(state_dir: Path) -> dict:
     if not journal or journal.get("state") not in ("applied", "swapping", "rolling-back"):
         return {"ok": True, "rolled_back": False}
     # Recorded first: a rollback cut short is finished by `recover` at the next start, never taken for a done restore.
-    _settle(journal)
-    journal["state"] = "rolling-back"
-    _write_journal(state_dir, journal)
+    _mark_rolling_back(state_dir, journal)
     if not _roll_back_steps(journal):
         return {"ok": False, "rolled_back": False, "error": _NOT_BACK}
-    (state_dir / JOURNAL).unlink(missing_ok=True)
+    _forget(state_dir)
     return {"ok": True, "rolled_back": True}
+
+
+def _mark_rolling_back(state_dir: Path, journal: dict) -> None:
+    """The journal on disk says "rolling-back" (or "swapping": the same to `recover`) before anything moves back, without
+    writing a byte when it can: an applied restore's copy made for this is renamed into place, and a journal that
+    already says so is left as it is. Only a journal an earlier version wrote (`_settle` adds to it) is written."""
+    was = journal.get("state")
+    settled = json.dumps(journal, sort_keys=True)
+    _settle(journal)
+    added = json.dumps(journal, sort_keys=True) != settled
+    journal["state"] = "rolling-back"
+    ready = state_dir / ROLLBACK_READY
+    if was == "applied" and not added and ready.is_file():
+        os.replace(ready, state_dir / JOURNAL)
+    elif was == "applied" or added:
+        _write_journal(state_dir, journal)
 
 
 def recover(state_dir: Path) -> dict:
@@ -691,16 +748,15 @@ def recover(state_dir: Path) -> dict:
         return {"ok": True, "action": "none"}
     state = journal.get("state")
     if state in ("swapping", "rolling-back"):
-        _settle(journal)
-        _write_journal(state_dir, journal)
+        _mark_rolling_back(state_dir, journal)
         if not _roll_back_steps(journal):
             return {"ok": False, "action": "rollback-failed", "error": _NOT_BACK}
-        (state_dir / JOURNAL).unlink(missing_ok=True)
+        _forget(state_dir)
         return {"ok": True, "action": "rolled-back"}
     if state == "staged":
         discard_staging(state_dir)
         return {"ok": True, "action": "discarded-staging"}
     if state == "applied":
         return {"ok": True, "action": "awaiting-finish"}
-    (state_dir / JOURNAL).unlink(missing_ok=True)
+    _forget(state_dir)
     return {"ok": True, "action": "cleared"}

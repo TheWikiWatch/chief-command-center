@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, promises as fs, type WriteStream } from "node:fs";
 import path from "node:path";
+import type { Readable } from "node:stream";
 
 import type { ActiveWork } from "./active-work";
 import { SourceError, type ReleaseSource } from "./release-source";
@@ -200,6 +201,21 @@ export type RollbackOption = { version: string; published: string; file: string;
  * going back needs (by tag when the source can, otherwise from the source as it is). */
 type Fetch = "latest" | "chosen" | "earlier";
 type Fetched = { ok: true; file: string } | { ok: false; error: string };
+
+/** What the owner reads when the disk fills up during a download (the partial file is deleted). */
+export const DISK_FULL = "The disk filled up during the download, so the partial download was deleted. Free some space and try again.";
+
+/** What the owner reads when the disk is full at the restart: Windows was never handed the package. */
+export const HANDOFF_DISK_FULL = "The disk is full, so the update couldn't be handed to Windows. Free some space and try again; this version is still installed.";
+
+/** Resolves once the file stream has let go of its file (at once when it never opened one, or already has). */
+function closed(stream: WriteStream | null): Promise<void> {
+  if (!stream || stream.closed) return Promise.resolve();
+  return new Promise((resolve) => {
+    stream.once("close", () => resolve());
+    stream.destroy();
+  });
+}
 
 async function sha256(file: string): Promise<string> {
   const hash = createHash("sha256");
@@ -484,6 +500,8 @@ export class Updater {
       return { ok: false, error: `Not enough free space to download the update: it needs about ${Math.ceil(need / 1e6)} MB.` };
     }
     this.set({ status: "downloading", release, done: have, total: release.package.bytes });
+    let input: Readable | null = null;
+    let output: WriteStream | null = null;
     try {
       // A GitHub source learns the release's files here: the latest, the version the owner chose, or the earlier one
       // going back needs (a folder source has no tags: its package is read from the folder as it is).
@@ -492,14 +510,16 @@ export class Updater {
         await source.select(release.version);
       } else if (from === "earlier" && source.select) await source.select(release.version);
       else await source.refresh();
-      const input = await source.open(release.package.file, have);
+      const body = await source.open(release.package.file, have);
+      input = body;
       await new Promise<void>((resolve, reject) => {
-        const output = createWriteStream(part, { flags: "a" });
+        const to = createWriteStream(part, { flags: "a" });
+        output = to;
         let done = have;
         let reported = 0;
-        input.on("data", (chunk) => {
+        body.on("data", (chunk) => {
           done += (chunk as Buffer).length;
-          if (done > release.package.bytes) input.destroy(new UpdateError("The update is larger than its description says."));
+          if (done > release.package.bytes) body.destroy(new UpdateError("The update is larger than its description says."));
           // A few progress messages a second is plenty for the card (an 850 MB download is thousands of chunks).
           const now = this.now();
           if (now - reported >= PROGRESS_EVERY_MS || done >= release.package.bytes) {
@@ -507,16 +527,21 @@ export class Updater {
             this.set({ status: "downloading", release, done, total: release.package.bytes });
           }
         });
-        input.on("error", reject);
-        output.on("error", reject);
-        output.on("finish", resolve);
-        input.pipe(output);
+        body.on("error", reject);
+        to.on("error", reject);
+        to.on("finish", resolve);
+        body.pipe(to);
       });
     } catch (e) {
-      if (e instanceof UpdateError) await fs.rm(part, { force: true });
-      if (e instanceof SourceError) return { ok: false, error: `Couldn't download the update: ${e.message}` };
+      // Both ends closed before the partial file is touched: the source stops reading, the file is let go.
+      (input as Readable | null)?.destroy();
+      await closed(output);
+      // A full disk: the partial download is deleted, not kept to resume; it holds the very space the owner has to free.
       const full = (e as NodeJS.ErrnoException).code === "ENOSPC";
-      return { ok: false, error: full ? "The disk filled up during the download. Free some space and try again; it resumes." : e instanceof UpdateError ? e.message : "The download stopped. Try again; it resumes where it stopped." };
+      if (e instanceof UpdateError || full) await fs.rm(part, { force: true });
+      if (full) return { ok: false, error: DISK_FULL };
+      if (e instanceof SourceError) return { ok: false, error: `Couldn't download the update: ${e.message}` };
+      return { ok: false, error: e instanceof UpdateError ? e.message : "The download stopped. Try again; it resumes where it stopped." };
     }
     if ((await fs.stat(part)).size !== release.package.bytes) {
       return { ok: false, error: "The download is incomplete. Try again; it resumes where it stopped." };
@@ -625,7 +650,8 @@ export class Updater {
       const reason = returned ? "" : this.rollbackBlock(release);
       result = reason ? { ok: false, error: reason } : await this.deps.handOff(file, release, staged);
     } catch (e) {
-      result = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      // A full disk (the helper's job file, its copy out of the package): a plain sentence, not the system's message.
+      result = { ok: false, error: (e as NodeJS.ErrnoException)?.code === "ENOSPC" ? HANDOFF_DISK_FULL : e instanceof Error ? e.message : String(e) };
     }
     if (!result.ok) {
       let note = "";
