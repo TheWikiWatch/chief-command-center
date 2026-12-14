@@ -46,6 +46,31 @@ export type Person = {
   ring: Ring;
   jobTitle: string;
   startedAt?: string | number;
+  /** A helper minted with a role pack: its role type, birth (epoch seconds) and how its first job went. */
+  roleType?: string;
+  bornAt?: number;
+  probation?: Probation;
+};
+
+/** A new helper's first card: done and checked, sent back or stopped, or still open. */
+export type Probation = "passed" | "needs work" | "pending" | "";
+
+/** What a role-pack helper got at birth (bridge `role_packs.setup_view`), for its drawer. */
+export type HelperSetup = {
+  roleType: string;
+  roleLabel: string;
+  bornAt: number | null;
+  probation: Probation;
+  firstJob: string;
+  acceptance: string[];
+  vault: "none" | "read" | "write";
+  pinned: string[];
+  /** The toolsets its role left out; `off` is whether it is still left out (the owner can add each back). `warning`:
+   * what adding it back allows (the terminal for a helper with read-only Second Brain access). */
+  toolsOff: { toolset: string; label: string; off: boolean; warning?: string }[];
+  reportTo: string;
+  /** The app's mail and routine guards run in its own processes. */
+  guards: boolean;
 };
 
 export type Bind = {
@@ -247,4 +272,5 @@ export type Peek = {
   description?: string;
   job?: { title?: string; status?: string; kanbanStatus?: string };
   flavor?: { flavor?: string; pin?: string; status_note?: string };
+  setup?: HelperSetup | null;
 };

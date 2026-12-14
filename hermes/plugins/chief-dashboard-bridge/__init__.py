@@ -199,10 +199,57 @@ def _register_connections(ctx) -> None:
         logger.warning("chief-dashboard-bridge: connections section unavailable", exc_info=True)
 
 
+def _register_skill_events(ctx) -> None:
+    """Which skill each run loaded, and which version (skill_events.py): Fleet Health's skill-use events."""
+    try:
+        from . import skill_events
+
+        ctx.register_hook("on_skill_lifecycle", skill_events.on_skill_lifecycle)
+    except Exception:
+        logger.warning("chief-dashboard-bridge: skill-use events unavailable", exc_info=True)
+
+
+def _register_worker(ctx) -> None:
+    """Worker mode, in a helper's own runs (its kanban jobs, its routines, its terminal): the app's mail and routine
+    guards, the Second Brain's read-only guard and the skill-use observer. Nothing else: no prompt sections, no fleet
+    tools, no bridge server."""
+    try:
+        from . import mail_guard
+
+        ctx.register_hook("pre_tool_call", mail_guard.pre_tool_call)
+    except Exception:
+        logger.warning("chief-dashboard-bridge: the mail guard couldn't be registered in this helper", exc_info=True)
+    try:
+        from . import routines
+
+        ctx.register_hook("pre_tool_call", routines.pre_tool_call)
+    except Exception:
+        logger.warning("chief-dashboard-bridge: the routine approval couldn't be registered in this helper", exc_info=True)
+    try:
+        from . import vault_guard
+
+        # A helper with read access to the Second Brain doesn't write into it (vault_guard.py).
+        ctx.register_hook("pre_tool_call", vault_guard.pre_tool_call)
+    except Exception:
+        logger.warning("chief-dashboard-bridge: the Second Brain read-only guard couldn't be registered", exc_info=True)
+    _register_skill_events(ctx)
+
+
+def _mode(ctx) -> str:
+    try:
+        return str(ctx.get_config("mode", "") or "").strip().lower()
+    except Exception:
+        return ""
+
+
 def register(ctx):
     global _server
+    if _mode(ctx) == "worker":
+        _register_worker(ctx)
+        return
     _register_facts(ctx)
     _register_connections(ctx)
+    _register_skill_events(ctx)
     if not _running_in_gateway():
         logger.info("chief-dashboard-bridge: skip bind outside gateway (pid=%s)", os.getpid())
         return

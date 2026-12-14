@@ -329,6 +329,7 @@ def list_roster() -> dict[str, Any]:
                     "provider": model.get("provider") if isinstance(model.get("provider"), str) else "",
                     "flavor": flav.get("flavor") or "",
                     "isChief": entry.name == "chief",
+                    **_birth(entry.name),
                 }
             )
 
@@ -338,6 +339,26 @@ def list_roster() -> dict[str, Any]:
         "sections": section_order,
         "root": str(root),
     }
+
+
+def _birth(name: str) -> dict[str, Any]:
+    """A helper minted with a role pack: its role type, birth and probation (role_packs.py); {} for any other bot."""
+    if name == "chief":
+        return {}
+    try:
+        from . import role_packs
+
+        record = role_packs.read_record(name)
+        if not record:
+            return {}
+        return {
+            "roleType": str(record.get("roleType") or ""),
+            "bornAt": record.get("mintedAt"),
+            "probation": role_packs.first_card_state(str(subdict(record, "firstCard").get("id") or "")),
+        }
+    except Exception:
+        logger.debug("roster: couldn't read %s's mint record", name, exc_info=True)
+        return {}
 
 
 def _profile_key(raw: Any) -> str:
@@ -1787,7 +1808,19 @@ def profile_peek(name: str) -> dict[str, Any]:
         "description": desc,
         "job": job or None,
         "flavor": flavor,
+        "setup": _setup_view(name, home),
     }
+
+
+def _setup_view(name: str, home: Path) -> dict[str, Any] | None:
+    """The drawer's birth facts (role_packs.setup_view); None for a bot without a mint record."""
+    try:
+        from . import role_packs
+
+        return role_packs.setup_view(name, home)
+    except Exception:
+        logger.debug("peek: couldn't read %s's setup", name, exc_info=True)
+        return None
 
 
 def _approval_api():

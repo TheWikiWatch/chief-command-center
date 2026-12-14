@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import data, identity, looks, persona, providers
+from . import data, identity, looks, persona, providers, role_packs
 from .util import subdict
 
 logger = logging.getLogger("chief-dashboard-bridge")
@@ -101,7 +101,7 @@ def _describe(entry: Path, jobs: dict[str, Any] | None = None) -> dict[str, Any]
     cfg = _load_yaml(entry / "config.yaml")
     model = subdict(cfg, "model")
     terminal = subdict(cfg, "terminal")
-    return {
+    out = {
         "id": entry.name,
         "title": str(ui.get("title") or entry.name),
         "description": str(meta.get("description") or ""),
@@ -109,6 +109,12 @@ def _describe(entry: Path, jobs: dict[str, Any] | None = None) -> dict[str, Any]
         "cwd": str(terminal.get("cwd") or ""),
         "working": _busy(entry.name, jobs),
     }
+    record = role_packs.read_record(entry.name)
+    if record:
+        # A helper minted with a role pack: its role type and how its first job went (probation).
+        out["roleType"] = str(record.get("roleType") or "")
+        out["probation"] = role_packs.first_card_state(str(subdict(record, "firstCard").get("id") or ""))
+    return out
 
 
 def roster() -> dict[str, Any]:
@@ -148,7 +154,51 @@ def _chief_model() -> dict[str, str]:
     return {"provider": str(model.get("provider") or ""), "model": str(model.get("default") or "")}
 
 
-def mint(name: str, display_name: str, role: str, description: str, soul: str, *, owner_signed: bool, cwd: str = "", look: Any = None) -> dict[str, Any]:
+def _one_line(value: Any, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _brief(role_type: str, use_for: str, not_for: str, acceptance: Any, first_task: str, vault: str | None, routine: Any) -> dict[str, Any]:
+    """The new bot's role pack and its first job, checked: what the owner sees on the approval sheet."""
+    try:
+        role = role_packs.pack(role_type)
+        level = role_packs.vault_for(role, vault)
+    except role_packs.RolePackError as exc:
+        raise FleetError(str(exc)) from None
+    use_for, not_for, first_task = _one_line(use_for, 200), _one_line(not_for, 200), _one_line(first_task, 300)
+    if not use_for or not not_for:
+        raise FleetError("Say what the bot is for and what it is not for (the chief routes work on both).")
+    checks = [_one_line(c, 200) for c in (acceptance if isinstance(acceptance, (list, tuple)) else [])]
+    checks = [c for c in checks if c]
+    if not 2 <= len(checks) <= 5:
+        raise FleetError("Give 2 to 5 acceptance checks: how you'll know its work is done.")
+    if not first_task:
+        raise FleetError("Give it a first real task, small enough to check.")
+    if routine is not None and not isinstance(routine, dict):
+        raise FleetError("A routine is {name, schedule, prompt}.")
+    if routine and not role.get("routine"):
+        raise FleetError(f"A {role['label'].lower()} doesn't get a routine at birth; add one later in Routines.")
+    return {"role": role, "vault": level, "useFor": use_for, "notFor": not_for, "acceptance": checks, "firstTask": first_task, "routine": routine or None}
+
+
+def mint(
+    name: str,
+    display_name: str,
+    role: str,
+    description: str,
+    soul: str,
+    *,
+    owner_signed: bool,
+    cwd: str = "",
+    look: Any = None,
+    role_type: str = "",
+    use_for: str = "",
+    not_for: str = "",
+    acceptance: Any = None,
+    first_task: str = "",
+    vault: str | None = None,
+    routine: Any = None,
+) -> dict[str, Any]:
     if not owner_signed:
         raise FleetError("A new bot needs the owner's sign-off on its SOUL draft first. Show the draft and ask.")
     name = (name or "").strip().lower()
@@ -162,6 +212,11 @@ def mint(name: str, display_name: str, role: str, description: str, soul: str, *
         raise FleetError("The SOUL is empty or too long (one screen is the goal).")
     if (data.profiles_dir(_root()) / name).exists():
         raise FleetError(f"A bot with the id '{name}' already exists.")
+    brief = _brief(role_type, use_for, not_for, acceptance, first_task, vault, routine)
+    problems = role_packs.soul_problems(soul, role_packs.planned_skills(brief["role"], brief["vault"]))
+    if problems:
+        raise FleetError("The SOUL isn't ready: " + " ".join(problems))
+    routing = f"{description} Use for: {brief['useFor'].rstrip('.')}. Not for: {brief['notFor'].rstrip('.')}.".strip()
     face = None
     if look:
         if not isinstance(look, dict):
@@ -177,6 +232,7 @@ def mint(name: str, display_name: str, role: str, description: str, soul: str, *
         from hermes_cli.profiles import create_profile
 
         home = Path(create_profile(name, no_alias=True, no_skills=True, description=description[:300] or None))
+    card = ""
     try:
         cfg = _load_yaml(home / "config.yaml")
         if not cfg.get("model"):
@@ -202,24 +258,81 @@ def mint(name: str, display_name: str, role: str, description: str, soul: str, *
         bots = subdict(ui, "hermes-bots")
         bots["title"] = f"{display_name} - {role}"
         ui["hermes-bots"] = bots
-        if description:
-            meta["description"] = description[:300]
+        # The routing text: what it's good at, what to send it and what not (fleet_roster, Hermes's orchestrator).
+        meta["description"] = routing[:600]
+        chief_meta = subdict(ui, "chief")
+        chief_meta["routing"] = {"useFor": brief["useFor"], "notFor": brief["notFor"]}
+        ui["chief"] = chief_meta
         _write_yaml(home / "profile.yaml", meta)
         (home / "SOUL.md").write_text(soul + "\n", encoding="utf-8")
         granted = providers.grant_provider(chief_model["provider"], home) if chief_model["provider"] else {"keys": 0}
-        # The owner's Second Brain, the same way the chief has it (when one is set up).
-        from . import second_brain
-
-        second_brain.share_with(home)
+        # The role pack: its skills (pinned), the Second Brain at its level, the tool preset, the worker-mode guards.
+        record: dict[str, Any] = {
+            "schema": role_packs.RECORD_SCHEMA,
+            "id": name,
+            "displayName": display_name,
+            "role": role,
+            "roleType": brief["role"]["type"],
+            "roleLabel": brief["role"]["label"],
+            "mintedAt": role_packs.stamp(),
+            "ownerApproved": True,
+            "soulSha256": role_packs.soul_sha(soul + "\n"),
+            "templateVersion": role_packs.packs()["templateVersion"],
+            "packVersion": role_packs.packs()["version"],
+            "appVersion": role_packs.app_version(),
+            "useFor": brief["useFor"],
+            "notFor": brief["notFor"],
+            "acceptance": brief["acceptance"],
+            "firstCard": {"id": "", "title": brief["firstTask"]},
+        }
+        record.update(role_packs.setup(home, {"role": brief["role"], "vault": brief["vault"], "routine": brief["routine"], "display_name": display_name}))
+        record["written"]["files"] = ["SOUL.md", "profile.yaml", "config.yaml", *record["written"]["files"]]
+        record["written"]["outside"] = [f"workspaces/{name}" if not cwd else "", "bot-sections.json", f"fleet/records/{name}.json", "kanban.db"]
+        record["written"]["outside"] = [w for w in record["written"]["outside"] if w]
         _sections_assign(name, TEAM_SECTION)
         if face is not None:
             looks.write_face(name, face)
+        card = role_packs.create_first_card(record, workdir, record["skills"])
+        record["firstCard"]["id"] = card
+        role_packs.write_record(record)
     except Exception:
         logger.warning("mint of %s failed part-way; removing the half-made profile", name)
         _remove_tree(home)
+        _undo_outside(name, card)
         raise
-    logger.info("fleet: minted %s on %s/%s", name, chief_model["provider"], chief_model["model"])
-    return {"ok": True, "worker": _describe(home), "keys_granted": granted.get("keys", 0)}
+    _arm_helper_results()
+    logger.info("fleet: minted %s (%s) on %s/%s", name, record["roleType"], chief_model["provider"], chief_model["model"])
+    return {
+        "ok": True,
+        "worker": _describe(home),
+        "keys_granted": granted.get("keys", 0),
+        "firstCard": record["firstCard"],
+        "setup": role_packs.setup_view(name, home),
+    }
+
+
+def _arm_helper_results() -> None:
+    """The chief's `Fleet: helper results` job, where this helper's scheduled results go (Q4). A fresh install armed it
+    at start-up; an adopted one gets it with its first role-pack helper. It stays when helpers go: with nothing
+    waiting it never wakes the model."""
+    try:
+        from . import learning
+
+        learning.ensure_helper_results(data.chief_home())
+    except Exception:
+        logger.warning("fleet: couldn't arm the chief's helper-results job; results wait in fleet/inbox", exc_info=True)
+
+
+def _undo_outside(name: str, card: str = "") -> None:
+    """A failed mint leaves nothing outside the profile: its place on the team, its record, its first card."""
+    try:
+        record = role_packs.drop_record(name)
+        role_packs.archive_card(card or str(subdict(record, "firstCard").get("id") or ""))
+        path = _root() / "bot-sections.json"
+        if path.is_file() and name in subdict(json.loads(path.read_text(encoding="utf-8")), "assign"):
+            _sections_assign(name, None)
+    except Exception:
+        logger.warning("fleet: clean-up after a failed mint of %s was incomplete", name, exc_info=True)
 
 
 # ---------------------------------------------------------------- model
@@ -427,8 +540,13 @@ def retire(profile: str, *, owner_confirmed: bool) -> dict[str, Any]:
 
         archive = Path(export_profile(name, str(folder / f"{name}-{stamp}")))
     sidecar = folder / f"{name}-{stamp}.json"
-    sidecar.write_text(json.dumps({**summary, "retired_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "file": str(archive)}, indent=2), encoding="utf-8")
+    record = role_packs.read_record(name)
+    info = {**summary, "retired_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "file": str(archive)}
+    if record:
+        info["mintRecord"] = record  # back in fleet/records/ if the bot is restored, gone with the archive
+    sidecar.write_text(json.dumps(info, indent=2), encoding="utf-8")
     _remove_tree(home)
+    role_packs.drop_record(name)
     _sections_assign(name, None)
     logger.info("fleet: retired %s to %s", name, archive.name)
     return {"ok": True, "archive": f"{name}-{stamp}", "title": summary["title"]}
@@ -445,6 +563,9 @@ def restore(archive_id: str) -> dict[str, Any]:
         home = Path(import_profile(str(info["file"]), name))
     provider = _describe(home)["model"]["provider"]
     granted = providers.grant_provider(provider, home) if provider else {"keys": 0}
+    record = info.get("mintRecord")
+    if isinstance(record, dict) and record.get("id") == name:
+        role_packs.write_record(record)
     _sections_assign(name, TEAM_SECTION)
     Path(info["file"]).unlink(missing_ok=True)
     sidecar.unlink(missing_ok=True)
@@ -469,6 +590,40 @@ guard = {"active": False}
 _GUARDED = ("fleet_mint", "fleet_retire", "fleet_restore")
 
 
+VAULT_SHEET = {
+    "none": "Second Brain: no access",
+    "read": "Second Brain: read only",
+    # The owner's tick: approving a sheet with this line is what gives a helper write access (never the default).
+    "write": "Second Brain: [x] read and write (it can change your notes)",
+}
+
+
+def _mint_sheet(args: dict[str, Any]) -> list[str]:
+    """The role pack and first job on the approval sheet: one approval covers everything the owner sees here."""
+    try:
+        role = role_packs.pack(str(args.get("role_type") or ""))
+        level = role_packs.vault_for(role, args.get("vault"))
+    except role_packs.RolePackError:
+        return ["Role type: ? (the mint will refuse it)"]
+    given = args.get("acceptance")
+    checks = [c for c in (given if isinstance(given, list) else []) if str(c).strip()]
+    off = [role_packs.toolset_label(t) for t in role_packs.tools_off(role, level)]
+    lines = [
+        f"Role type: {role['label']} (skills: {', '.join(role.get('skills') or [])}, kept for good)",
+        f"Use for: {_one_line(args.get('use_for'), 200) or '?'}",
+        f"Not for: {_one_line(args.get('not_for'), 200) or '?'}",
+        VAULT_SHEET[level],
+        f"Tools left out: {', '.join(off) or 'none'} (you can add any back in its drawer)",
+        "Its scheduled results: to the chief, who checks them; failures straight to you",
+        f"First job: {_one_line(args.get('first_task'), 300) or '?'}",
+        *[f"Done when {i}: {_one_line(c, 200)}" for i, c in enumerate(checks[:5], 1)],
+    ]
+    routine = args.get("routine") if isinstance(args.get("routine"), dict) else None
+    if routine:
+        lines.append(f"Routine: {_one_line(routine.get('schedule'), 60)}: {_one_line(routine.get('prompt'), 160)}")
+    return lines
+
+
 def approval_for(tool_name: str, args: Any) -> dict[str, Any] | None:
     """The approval this fleet call needs, as Hermes's pre_tool_call answer, or None."""
     import hashlib
@@ -482,6 +637,7 @@ def approval_for(tool_name: str, args: Any) -> dict[str, Any] | None:
         ]
         if args.get("cwd"):
             lines.append(f"Working folder: {args.get('cwd')}")
+        lines += _mint_sheet(args)
         lines += ["", "Its SOUL:", soul[:1200] + ("…" if len(soul) > 1200 else "")]
         reason = "\n".join(lines)
     elif tool_name == "fleet_retire":
@@ -519,7 +675,7 @@ def _tool(fn):
     def handle(args: dict, **_kw) -> str:
         try:
             result = fn(args or {})
-        except (FleetError, persona.PersonaError, looks.LookError, providers.ProvidersError) as exc:
+        except (FleetError, persona.PersonaError, looks.LookError, providers.ProvidersError, role_packs.RolePackError) as exc:
             result = {"ok": False, "error": str(exc)}
         except Exception as exc:  # never a traceback (or a value) into the conversation
             logger.warning("fleet tool failed: %s", type(exc).__name__)
@@ -558,12 +714,27 @@ TOOLS = (
         _schema(
             "fleet_mint",
             "Create a new specialist bot. ONLY after the owner has signed off on the SOUL draft in this chat "
-            "(the app then asks them on its approval sheet, with the SOUL). It starts on the chief's model, with its own working folder.",
+            "(the app then asks them on its approval sheet, with the SOUL, its role pack, its Second Brain access and its first job). "
+            "It starts on the chief's model, with its own working folder, its role's skills (pinned), the role's tool preset, the app's "
+            "guards in its own runs, and a first card in goal mode with the acceptance checks. The SOUL needs the sections Job, "
+            "Hard constraints, Reporting and hand-off, What you are not, When you disagree, and may name only skills the bot will have.",
             {
                 "id": {**_S, "description": "short lowercase id, e.g. research-desk"},
                 "display_name": {**_S, "description": "the bot's human first name"},
                 "role": {**_S, "description": "short role, e.g. Researcher"},
                 "description": {**_S, "description": "one or two sentences on what it is good at (used for routing)"},
+                "role_type": {**_S, "enum": ["researcher", "writer", "builder", "operator", "reviewer"], "description": "its role pack"},
+                "use_for": {**_S, "description": "what to send it (routing)"},
+                "not_for": {**_S, "description": "what not to send it (routing)"},
+                "acceptance": {"type": "array", "items": _S, "minItems": 2, "maxItems": 5, "description": "2-5 checks: how its work is judged done"},
+                "first_task": {**_S, "description": "its first real task, small enough to check against the acceptance checks"},
+                "vault": {
+                    **_S,
+                    "enum": ["none", "read", "write"],
+                    "description": "Second Brain access; leave it out for the role's default (read; none for a builder). "
+                    "write only when the owner asked for a note-writing helper: the approval sheet shows it ticked",
+                },
+                "routine": {"type": "object", "description": "operators only, optional: {name, schedule, prompt}, its own scheduled check"},
                 "soul": {**_S, "description": "the signed one-screen SOUL.md text"},
                 "cwd": {**_S, "description": "optional working folder (absolute path)"},
                 "look": {
@@ -572,7 +743,7 @@ TOOLS = (
                     "cheeks, shape, seed, blobKind}",
                 },
             },
-            ("id", "display_name", "role", "description", "soul"),
+            ("id", "display_name", "role", "description", "role_type", "use_for", "not_for", "acceptance", "first_task", "soul"),
         ),
         _tool(
             lambda a: mint(
@@ -584,6 +755,13 @@ TOOLS = (
                 owner_signed=_consented(),
                 cwd=str(a.get("cwd") or ""),
                 look=a.get("look") if isinstance(a.get("look"), dict) else None,
+                role_type=str(a.get("role_type") or ""),
+                use_for=str(a.get("use_for") or ""),
+                not_for=str(a.get("not_for") or ""),
+                acceptance=a.get("acceptance"),
+                first_task=str(a.get("first_task") or ""),
+                vault=str(a.get("vault") or "") or None,
+                routine=a.get("routine"),
             )
         ),
         "🛠️",

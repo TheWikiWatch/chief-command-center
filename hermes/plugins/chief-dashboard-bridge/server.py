@@ -933,6 +933,7 @@ _KNOWN_ERRORS: tuple[type[BaseException], ...] = (
     second_brain.SecondBrainError,
     speech_model.SpeechModelError,
     fleet.FleetError,
+    fleet.role_packs.RolePackError,
     threads.ThreadError,
     routines.RoutineError,
     providers.ProvidersError,

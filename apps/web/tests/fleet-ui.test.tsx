@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ModelPicker } from "@/components/fleet/model-picker";
 import { ModelsKeys } from "@/components/fleet/models-keys";
 import { TeamBody } from "@/components/fleet/team-sheet";
+import { BirthFacts, GuardsRow, LeftOutTools } from "@/components/look-drawer";
+import type { HelperSetup } from "@/lib/types";
 import { permittedOperation } from "@/lib/proxy-policy";
 
 type Handler = (body: Record<string, unknown>) => unknown;
@@ -333,7 +335,8 @@ it("Team: proposing a specialist asks the chief to interview and wait for sign-o
   const text = ask.mock.calls[0][0];
   expect(text).toContain("watch supplier invoices");
   expect(text).toContain("fleet-builder");
-  expect(text).toContain("possible costs and shared Second Brain access");
+  expect(text).toContain("possible costs and its Second Brain access");
+  expect(text).toContain("how we'll know its work is done");
   expect(text).toMatch(/before you mint/);
 });
 
@@ -390,4 +393,59 @@ it("the proxy forwards the fleet and key-removal routes, and nothing else under 
   expect(permittedOperation("bridge", "GET", ["fleet", "retire"])).toBe(false);
   expect(permittedOperation("bridge", "POST", ["fleet", "mint"])).toBe(false);
   expect(permittedOperation("bridge", "POST", ["fleet", "delete"])).toBe(false);
+});
+
+const SETUP: HelperSetup = {
+  roleType: "researcher",
+  roleLabel: "Researcher",
+  bornAt: 1_790_000_000,
+  probation: "pending",
+  firstJob: "Find three sources",
+  acceptance: ["every claim has a source", "fits one screen"],
+  vault: "read",
+  pinned: ["researcher-runbook"],
+  toolsOff: [
+    { toolset: "computer_use", label: "computer control", off: true },
+    { toolset: "tts", label: "speech", off: false },
+  ],
+  reportTo: "chief",
+  guards: true,
+};
+
+it("a role-pack helper's drawer shows its birth and adds a left-out tool back", async () => {
+  render(<BirthFacts setup={SETUP} />);
+  expect(screen.getByText("Researcher")).toBeTruthy();
+  expect(screen.getByText("In progress · Find three sources")).toBeTruthy();
+  expect(screen.getByText("Read only")).toBeTruthy();
+  expect(screen.getByText("To the chief; failures to you")).toBeTruthy();
+  expect(screen.getByText("every claim has a source")).toBeTruthy();
+  cleanup();
+  const changed = vi.fn();
+  const calls = route({ "fleet/tools": () => ({ ok: true, setup: SETUP }) });
+  render(<LeftOutTools profile="ada" setup={SETUP} onChanged={changed} />);
+  fireEvent.click(screen.getByRole("button", { name: "Add back" }));
+  await waitFor(() => expect(changed).toHaveBeenCalled());
+  expect(calls.find((c) => c.path === "fleet/tools")?.body).toEqual({ profile: "ada", toolset: "computer_use", on: true });
+  fireEvent.click(screen.getByRole("button", { name: "Leave out" }));
+  await waitFor(() => expect(calls.filter((c) => c.path === "fleet/tools")).toHaveLength(2));
+  expect(calls.filter((c) => c.path === "fleet/tools")[1].body).toEqual({ profile: "ada", toolset: "tts", on: false });
+  expect(permittedOperation("bridge", "POST", ["fleet", "tools"])).toBe(true);
+  expect(permittedOperation("bridge", "POST", ["fleet", "guards"])).toBe(true);
+});
+
+it("adding the terminal back to a read-only helper says plainly what it allows", () => {
+  const warning = "With the terminal, this helper can change files in your Second Brain.";
+  const setup: HelperSetup = { ...SETUP, toolsOff: [...SETUP.toolsOff, { toolset: "terminal", label: "the terminal", off: true, warning }] };
+  render(<LeftOutTools profile="ada" setup={setup} onChanged={vi.fn()} />);
+  expect(screen.getAllByText(warning)).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Add back" })).toHaveLength(2);
+});
+
+it("an existing helper's guards are the owner's choice", async () => {
+  const changed = vi.fn();
+  const calls = route({ "fleet/guards": () => ({ ok: true, guards: true }) });
+  render(<GuardsRow profile="ada" onChanged={changed} />);
+  fireEvent.click(screen.getByRole("button", { name: "Turn on the app's guards" }));
+  await waitFor(() => expect(changed).toHaveBeenCalled());
+  expect(calls.find((c) => c.path === "fleet/guards")?.body).toEqual({ profile: "ada" });
 });

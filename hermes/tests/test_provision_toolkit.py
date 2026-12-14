@@ -79,6 +79,54 @@ class ToolkitInstallTests(unittest.TestCase):
         self.assertEqual(edited.read_text(encoding="utf-8"), "my own daily routine\n")
 
 
+class HelperTendingTests(unittest.TestCase):
+    """What an update does to existing helpers (tend_helpers): the 90-day curator window where none is set, and a
+    current copy of the worker-mode bridge where a helper has one. Nothing else."""
+
+    def setUp(self):
+        import yaml
+
+        self.yaml = yaml
+        scratch = ROOT / "hermes/tests/.runtime"
+        scratch.mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.src = root / "src"
+        (self.src / "chief-dashboard-bridge").mkdir(parents=True)
+        (self.src / "chief-dashboard-bridge" / "plugin.yaml").write_text("version: new\n", encoding="utf-8")
+        self.chief = root / "profiles" / "chief"
+        self.chief.mkdir(parents=True)
+        self.writes = []
+        backend = type(sys)("hermes_cli.config_backend")
+        backend.write_config_key = lambda path, key, value: self.writes.append((Path(path).parent.name, key, value))
+        sys.modules.setdefault("hermes_cli", type(sys)("hermes_cli"))
+        self.addCleanup(sys.modules.pop, "hermes_cli.config_backend", None)
+        sys.modules["hermes_cli.config_backend"] = backend
+
+    def helper(self, name, config, plugin=False):
+        home = self.chief.parent / name
+        home.mkdir()
+        (home / "config.yaml").write_text(self.yaml.safe_dump(config), encoding="utf-8")
+        if plugin:
+            (home / "plugins" / "chief-dashboard-bridge").mkdir(parents=True)
+            (home / "plugins" / "chief-dashboard-bridge" / "plugin.yaml").write_text("version: old\n", encoding="utf-8")
+        return home
+
+    def test_existing_helpers_get_only_the_safe_changes(self):
+        worker = {"plugins": {"enabled": ["chief-dashboard-bridge"], "entries": {"chief-dashboard-bridge": {"settings": {"mode": "worker"}}}}}
+        ada = self.helper("ada", {"model": {"provider": "x"}})
+        nova = self.helper("nova", {**worker, "curator": {"archive_after_days": 45}}, plugin=True)
+        vega = self.helper("vega", {"model": {}}, plugin=True)  # a copy the owner put there, not in worker mode
+        changed = provision.tend_helpers(self.chief, self.src)
+        self.assertEqual(self.writes, [("ada", "curator.archive_after_days", 90), ("vega", "curator.archive_after_days", 90)])
+        self.assertEqual((nova / "plugins" / "chief-dashboard-bridge" / "plugin.yaml").read_text(encoding="utf-8"), "version: new\n")
+        self.assertEqual((vega / "plugins" / "chief-dashboard-bridge" / "plugin.yaml").read_text(encoding="utf-8"), "version: old\n")
+        self.assertFalse((ada / "plugins").exists(), "a helper without the guards doesn't get them by an update")
+        self.assertIn("helper nova: guards updated", changed)
+        self.assertNotIn("helper nova: guards updated", provision.tend_helpers(self.chief, self.src), "a current copy is left as it is")
+
+
 if __name__ == "__main__":
     unittest.main()
 

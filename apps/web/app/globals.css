@@ -797,6 +797,14 @@ body {
   background: var(--color-fill-2);
 }
 
+/* The decorative animations hold still while motion is reduced or the window is in the background (fx-root.tsx sets
+   data-decor): Chief keeps drawing while its window is covered, and this keeps that cheap. */
+:root[data-decor="paused"] .shimmer-text,
+:root[data-decor="paused"] .skeleton,
+:root[data-decor="paused"] .chat-aurora span {
+  animation-play-state: paused;
+}
+
 /* Chat markdown (Streamdown tags every node with data-streamdown). */
 .chat-md {
   line-height: 1.6;

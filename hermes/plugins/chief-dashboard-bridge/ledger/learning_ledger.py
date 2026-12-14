@@ -513,6 +513,200 @@ def scorecards(kconn: sqlite3.Connection | None, now: float) -> list[dict]:
     return cards
 
 
+# --------------------------------------------------------------------------- skill use and new helpers
+
+SKILL_EVENTS = "skill-events.jsonl"  # written by the bridge plugin's skill observer (skill_events.py)
+NEW_HELPER_DAYS = 60  # a helper is "new" in Fleet Health this long after its birth
+IDLE_DAYS = 7  # a new helper with its first job still not done after this many days is flagged
+ROLE_SKILL_UNUSED_DAYS = 14  # a role skill never loaded this long after birth is flagged
+REWORK_KINDS = ("changes_requested", "blocked", "gave_up", "crashed")
+
+
+def skill_event_rows(since: float) -> list[dict]:
+    """The skill observer's events since `since` (both files, oldest first)."""
+    out = []
+    target = OUT / SKILL_EVENTS
+    for file in (target.with_suffix(".jsonl.1"), target):
+        try:
+            lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and isinstance(event.get("at"), (int, float)) and event["at"] > since and event.get("skill"):
+                out.append(event)
+    return out
+
+
+def skill_use(conn: sqlite3.Connection, events: list[dict], now: float) -> list[dict]:
+    """Which desk loaded which skill, how often, and which recorded version (the SKILL.md's sha joined to the
+    ledger's versions): {profile, skill, loads7d, loads30d, lastAt, version, versions}."""
+    by: dict[tuple[str, str], dict] = {}
+    for e in events:
+        if e.get("action") != "loaded":
+            continue
+        key = (str(e.get("profile") or ""), str(e["skill"]))
+        row = by.setdefault(key, {"profile": key[0], "skill": key[1], "loads7d": 0, "loads30d": 0, "lastAt": 0.0, "shas": []})
+        at = float(e["at"])
+        row["loads30d"] += 1
+        row["loads7d"] += 1 if at >= now - 7 * DAY else 0
+        if at >= row["lastAt"]:
+            row["lastAt"] = at
+            row["sha"] = str(e.get("sha") or "")
+        if e.get("sha") and e["sha"] not in row["shas"]:
+            row["shas"].append(str(e["sha"]))
+    out = []
+    for row in by.values():
+        shas = row.pop("shas")
+        ids = []
+        for sha in shas:
+            hit = conn.execute("SELECT id FROM versions WHERE sha = ? AND file LIKE '%SKILL.md' ORDER BY id DESC LIMIT 1", (sha,)).fetchone()
+            if hit:
+                ids.append(hit[0])
+        hit = conn.execute("SELECT id FROM versions WHERE sha = ? AND file LIKE '%SKILL.md' ORDER BY id DESC LIMIT 1", (row.pop("sha", ""),)).fetchone()
+        row["version"] = hit[0] if hit else None
+        row["versions"] = sorted(set(ids))
+        out.append(row)
+    out.sort(key=lambda r: (-r["loads7d"], -r["lastAt"]))
+    return out
+
+
+def mint_records() -> list[dict]:
+    """The app's mint records (`<root>/fleet/records/<id>.json`) of helpers still on the team."""
+    folder = HERMES / "fleet" / "records"
+    out = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("id") == path.stem and (HERMES / "profiles" / path.stem / "config.yaml").is_file():
+            out.append(rec)
+    return out
+
+
+def _skill_present(profile: str, name: str) -> bool:
+    root = HERMES / "profiles" / profile / "skills"
+    return any(".archive" not in f.relative_to(root).parts for f in root.rglob(f"{name}/SKILL.md")) if root.is_dir() else False
+
+
+def new_helpers(kconn: sqlite3.Connection | None, events: list[dict], now: float) -> list[dict]:
+    """Each helper born in the last NEW_HELPER_DAYS days: its probation (the first card), days to its first done
+    card, rework on its cards, and whether its role skills were loaded, kept and pinned."""
+    out = []
+    for rec in mint_records():
+        born = float(rec.get("mintedAt") or 0)
+        if not born or now - born > NEW_HELPER_DAYS * DAY:
+            continue
+        desk = rec["id"]
+        first = (rec.get("firstCard") or {}).get("id") or ""
+        status, rework, first_done = "", 0, None
+        if kconn:
+            try:
+                row = kconn.execute("SELECT status FROM tasks WHERE id = ?", (first,)).fetchone() if first else None
+                status = row[0] if row else ""
+                marks = ",".join("?" for _ in REWORK_KINDS)
+                rework = kconn.execute(
+                    f"SELECT COUNT(*) FROM task_events e JOIN tasks t ON t.id = e.task_id WHERE t.assignee = ? AND e.kind IN ({marks}) AND e.created_at >= ?",
+                    (desk, *REWORK_KINDS, born),
+                ).fetchone()[0]
+                done = kconn.execute(
+                    "SELECT MIN(completed_at) FROM tasks WHERE assignee = ? AND status = 'done' AND completed_at >= ?", (desk, born)
+                ).fetchone()[0]
+                first_done = round((float(done) - born) / DAY, 1) if done else None
+            except sqlite3.Error:
+                pass
+        first_rework = 0
+        if kconn and first:
+            try:
+                marks = ",".join("?" for _ in REWORK_KINDS)
+                first_rework = kconn.execute(f"SELECT COUNT(*) FROM task_events WHERE task_id = ? AND kind IN ({marks})", (first, *REWORK_KINDS)).fetchone()[0]
+            except sqlite3.Error:
+                pass
+        probation = "passed" if status == "done" else ("needs work" if first_rework else "pending")
+        loaded = {str(e["skill"]) for e in events if e.get("profile") == desk and e.get("action") == "loaded"}
+        role_skills = []
+        for name in rec.get("skills") or []:
+            role_skills.append(
+                {
+                    "skill": name,
+                    "loaded": name in loaded,
+                    "pinned": name in (rec.get("pinned") or []),
+                    "present": _skill_present(desk, name),
+                }
+            )
+        out.append(
+            {
+                "desk": desk,
+                "name": rec.get("displayName") or desk,
+                "roleType": rec.get("roleType") or "",
+                "bornAt": born,
+                "days": int((now - born) // DAY),
+                "probation": probation,
+                "firstCard": first,
+                "daysToFirstDone": first_done,
+                "rework": rework,
+                "roleSkills": role_skills,
+                "vault": rec.get("vault") or "none",
+                "templateVersion": rec.get("templateVersion"),
+            }
+        )
+    out.sort(key=lambda h: -h["bornAt"])
+    return out
+
+
+def helper_flags(helpers: list[dict], now: float) -> list[dict]:
+    out = []
+    for h in helpers:
+        if h["probation"] != "passed" and h["days"] >= IDLE_DAYS:
+            out.append(
+                {
+                    "id": f"helper-idle:{h['desk']}:{h['firstCard']}",
+                    "subject": f"helper-idle:{h['desk']}",
+                    "evidenceAt": None,
+                    "kind": "helper",
+                    "severity": "warn",
+                    "desk": h["desk"],
+                    "title": f"{h['name']} hasn't finished its first job in {h['days']} days",
+                    "detail": "A new helper should pass its first job in its first week. Ask the chief what's in the way, "
+                    "or narrow the job." + (f" It was sent back or stopped {h['rework']} times." if h["rework"] else ""),
+                }
+            )
+        for rs in h["roleSkills"]:
+            if not rs["present"]:
+                out.append(
+                    {
+                        "id": f"role-skill-archived:{h['desk']}:{rs['skill']}",
+                        "subject": f"role-skill-archived:{h['desk']}:{rs['skill']}",
+                        "evidenceAt": None,
+                        "kind": "helper",
+                        "severity": "warn",
+                        "desk": h["desk"],
+                        "skill": rs["skill"],
+                        "title": f"{h['name']}'s {rs['skill']} skill is gone",
+                        "detail": "Its role skill was pinned at birth but isn't in its skills any more. Restore it, or ask the chief why it went.",
+                    }
+                )
+            elif not rs["loaded"] and h["days"] >= ROLE_SKILL_UNUSED_DAYS:
+                out.append(
+                    {
+                        "id": f"role-skill-unused:{h['desk']}:{rs['skill']}",
+                        "subject": f"role-skill-unused:{h['desk']}:{rs['skill']}",
+                        "evidenceAt": None,
+                        "kind": "helper",
+                        "severity": "info",
+                        "desk": h["desk"],
+                        "skill": rs["skill"],
+                        "title": f"{h['name']} never loaded {rs['skill']}",
+                        "detail": f"In {h['days']} days its own role skill wasn't used once. Its SOUL may not point to it, or the role is wrong.",
+                    }
+                )
+    return out
+
+
 def recent_changes(conn: sqlite3.Connection, now: float, limit: int = 40) -> list[dict]:
     """The latest changes across all skills, without diffs (`diff ID` / the dashboard fetch them)."""
     rows = conn.execute("SELECT * FROM versions WHERE change IN ('added','changed','removed','reverted') ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
@@ -909,6 +1103,9 @@ def decided_proposals(conn: sqlite3.Connection, now: float) -> list[dict]:
                 # An unqualified basename may match a different nested skill
                 # tomorrow. Bind to the producer's two exact fields only.
                 hits = [(s, k) for s, k in targets if p.get("kind") == "skill" and p.get("scope") == s and p.get("target") == k]
+                if p.get("kind") == "template":
+                    # A lesson about how bots are set up lands in the chief's fleet-builder skill (its SOUL template).
+                    hits = [(s, k) for s, k in targets if s == "chief" and k.split("/")[-1] == "fleet-builder"]
                 when = d.get("at")
                 if len(hits) == 1 and type(when) in (int, float) and 0 < when <= now:
                     found = conn.execute(
@@ -966,7 +1163,9 @@ def _ago(seconds: float) -> str:
     return f"{int(round(hours / 24))} days ago"
 
 
-def flags(skills: list[dict], desk_cards: list[dict], props: list[dict], now: float, acks: dict | None = None) -> tuple[list[dict], list[dict]]:
+def flags(
+    skills: list[dict], desk_cards: list[dict], props: list[dict], now: float, acks: dict | None = None, helpers: list[dict] | None = None
+) -> tuple[list[dict], list[dict]]:
     """What needs the owner's eyes, and what they already looked at: (shown, hidden).
 
     Each flag has a stable id (the bridge pushes each id to the phone once), a `subject` the owner's
@@ -1067,6 +1266,7 @@ def flags(skills: list[dict], desk_cards: list[dict], props: list[dict], now: fl
                     "detail": str(p.get("change") or "")[:200],
                 }
             )
+    out += helper_flags(helpers or [], now)
     rank = {"danger": 0, "warn": 1, "info": 2}
     out.sort(key=lambda f: rank.get(f["severity"], 3))
     shown, hidden = [], []
@@ -1209,11 +1409,15 @@ def _collect(conn: sqlite3.Connection, kconn: sqlite3.Connection | None, now: fl
     acks = flag_acks()
     skills = skills_summary(conn, kconn, now, acks["asked"])
     props = decided_proposals(conn, now)
-    shown, hidden = flags(skills, desk_cards, props, now, acks)
+    events = skill_event_rows(now - 30 * DAY)
+    helpers = new_helpers(kconn, events, now)
+    shown, hidden = flags(skills, desk_cards, props, now, acks, helpers)
     return {
         "generatedAt": now,
         "desks": desk_cards,
         "skills": skills,
+        "skillUse": skill_use(conn, events, now),
+        "newHelpers": helpers,
         "changes": recent_changes(conn, now),
         "changes7d": conn.execute("SELECT COUNT(*) FROM versions WHERE change IN ('added','changed') AND seen_at >= ?", (now - 7 * DAY,)).fetchone()[0],
         "runtime": runtime(now),
@@ -1233,6 +1437,9 @@ def _collect(conn: sqlite3.Connection, kconn: sqlite3.Connection | None, now: fl
             "memoryFull": MEMORY_FULL,
             "proposalStaleDays": PROPOSAL_STALE_DAYS,
             "episodeGapHours": int(EPISODE_GAP / 3600),
+            "newHelperDays": NEW_HELPER_DAYS,
+            "helperIdleDays": IDLE_DAYS,
+            "roleSkillUnusedDays": ROLE_SKILL_UNUSED_DAYS,
         },
     }
 
@@ -1263,6 +1470,19 @@ def markdown(data: dict) -> str:
         verdict = f"{ep['edits']} edits: {ep['verdict']['label']}" if ep else "–"
         rework = len((s.get("rework") or {}).get("reworkSaves") or [])
         lines.append(f"| {s['key']} | {s['edits48h']} | {s['edits7d']} | {s['edits30d']} | {rework} | {round(s['size'] / 1000, 1)} KB | {verdict} |")
+    helpers = data.get("newHelpers") or []
+    if helpers:
+        lines += [
+            "",
+            "## New helpers",
+            "| Helper | Role | Days | First job | Days to first done | Rework | Role skills loaded |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for h in helpers:
+            loaded = sum(1 for r in h["roleSkills"] if r["loaded"])
+            lines.append(
+                f"| {h['desk']} | {h['roleType']} | {h['days']} | {h['probation']} | {h['daysToFirstDone'] if h['daysToFirstDone'] is not None else '–'} | {h['rework']} | {loaded}/{len(h['roleSkills'])} |"
+            )
     rt = data["runtime"]
     lines += ["", "## Runtime", f"- Native crashes: {rt['crashes24h']} in 24h, {rt['crashes7d']} in 7d"]
     for g in rt["crashGroups"]:

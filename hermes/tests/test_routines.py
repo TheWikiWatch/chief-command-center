@@ -677,6 +677,47 @@ class RelayTests(RoutineTestCase):
         self.assertEqual(routines.relay(), 1)
         self.assertEqual(outbox.read_outbox()[0]["chat_id"], "owner")
 
+    def record_reports_to_chief(self):
+        records = self.root / "fleet" / "records"
+        records.mkdir(parents=True, exist_ok=True)
+        (records / "ada.json").write_text(json.dumps({"id": "ada", "reportTo": "chief"}), encoding="utf-8")
+
+    def test_a_role_pack_helpers_results_go_to_the_chief_and_its_failures_to_the_owner(self):
+        self.record_reports_to_chief()
+        routines.relay_from_first_run("ada", self.job["id"])
+        self.run_file("2026-10-01_08-00-00.md", "## Response\nThree new papers.")
+        self.run_file("2026-10-02_08-00-00.md", "## Error\nboom")
+        self.run_file("2026-10-03_08-00-00.md", "## Response\n[SILENT]")
+        self.assertEqual(routines.relay(), 1, "only the failure is posted to the owner")
+        [row] = outbox.read_outbox()
+        self.assertEqual((row["chat_id"], row["failure"]["error"]), ("owner", "it didn't finish"))
+        [item] = [json.loads(f.read_text(encoding="utf-8")) for f in routines.helper_inbox().glob("*.json")]
+        self.assertEqual((item["profile"], item["bot"], item["job"], item["text"]), ("ada", "Ada", "Papers", "Three new papers."))
+        self.assertEqual(routines.relay(), 0, "nothing twice")
+        self.assertEqual(len(list(routines.helper_inbox().glob("*.json"))), 1)
+
+    def test_a_thread_the_owner_picked_wins_over_the_chief(self):
+        self.record_reports_to_chief()
+        thread = self.thread()
+        routines._set_bot_thread("ada", self.job["id"], thread)
+        self.run_file("2026-10-01_08-00-00.md", "## Response\nThree new papers.")
+        self.assertEqual(routines.relay(), 1)
+        self.assertEqual(outbox.read_outbox()[0]["message"], "Three new papers.")
+        self.assertFalse(routines.helper_inbox().exists())
+
+    def test_a_helper_without_a_record_keeps_relaying_as_before(self):
+        self.run_file("2026-10-01_08-00-00.md", "## Response\nThree new papers.")
+        self.assertEqual(routines.relay(), 0, "no mapping, no record: nothing relayed, like before")
+        self.assertFalse(routines.helper_inbox().exists())
+
+    def test_a_helper_job_that_sends_outside_the_app_is_left_alone(self):
+        self.record_reports_to_chief()
+        self.job["deliver"] = "telegram:123"
+        routines.relay_from_first_run("ada", self.job["id"])
+        self.run_file("2026-10-01_08-00-00.md", "## Response\nSent.")
+        self.assertEqual(routines.relay(), 0)
+        self.assertFalse(routines.helper_inbox().exists())
+
     def test_a_malformed_thread_is_skipped(self):
         (self.chief / routines._THREADS_FILE).write_text(json.dumps({f"ada/{self.job['id']}": "../elsewhere"}), encoding="utf-8")
         (self.chief / routines._RELAYED_FILE).write_text(json.dumps({f"ada/{self.job['id']}": ""}), encoding="utf-8")

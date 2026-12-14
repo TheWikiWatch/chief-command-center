@@ -1,4 +1,5 @@
 import { requestJson } from "@/lib/request";
+import type { HelperSetup, Probation } from "@/lib/types";
 
 /** The chief's workforce (bridge contract chief.fleet.v1): models, re-pin, retire, restore. */
 /** What a model can do, from Hermes's catalog: it reasons (so it takes a thinking level), it has a fast mode, its reasoning can be switched off. */
@@ -48,7 +49,16 @@ export type AllModels = {
 export type ModelsResult = { ok: boolean; error?: string; current: { provider: string; model: string }; groups: ModelGroup[]; favorites?: FavoriteModel[]; confirmProviderGrants?: boolean };
 /** A profile's thinking level for its current model: its own ("" = not set), the profile's general one, and the levels the route takes. */
 export type Effort = { ok: boolean; error?: string; provider: string; model: string; effort: string; general: string; levels: string[] };
-export type Worker = { id: string; title: string; description: string; model: { provider: string; model: string }; cwd: string; working: boolean };
+export type Worker = {
+  id: string;
+  title: string;
+  description: string;
+  model: { provider: string; model: string };
+  cwd: string;
+  working: boolean;
+  roleType?: string;
+  probation?: Probation;
+};
 export type Archive = { id: string; title: string; description: string; retired_at: string; model: { provider: string; model: string } };
 export type Roster = { ok: boolean; error?: string; workers: Worker[]; archives: Archive[] };
 export type FleetResult = { ok: boolean; error?: string; confirm?: string; confirmId?: string; archive?: string; title?: string };
@@ -77,4 +87,8 @@ export const fleetApi = {
   retire: (profile: string) => post<FleetResult>("retire", { profile }, 120_000),
   restore: (archiveId: string) => post<FleetResult>("restore", { archive_id: archiveId }, 120_000),
   removeArchive: (archiveId: string) => post<FleetResult>("archive/remove", { archive_id: archiveId }),
+  /** Add back a tool a helper's role left out (`on`), or leave it out again. Approvals don't change. */
+  setTool: (profile: string, toolset: string, on: boolean) => post<{ ok: boolean; error?: string; setup?: HelperSetup | null }>("tools", { profile, toolset, on }),
+  /** An existing helper opts in to the app's mail and routine guards in its own runs. */
+  turnOnGuards: (profile: string) => post<{ ok: boolean; error?: string; guards?: boolean }>("guards", { profile }),
 };

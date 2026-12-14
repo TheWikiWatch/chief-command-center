@@ -9,7 +9,10 @@ Fleet Health shows. This module keeps it running:
   - `Fleet: learning ledger` every 30 minutes, script only, silent;
   - `Fleet: lessons distill (weekly)`, Sunday 17:00, the `fleet-lessons-distill` skill: proposals the
     owner approves or dismisses in Fleet Health;
-  - `Fleet: roster review (monthly)`, the 1st at 17:00, the `fleet-ops` skill's roster review.
+  - `Fleet: roster review (monthly)`, the 1st at 17:00, the `fleet-ops` skill's roster review;
+  - `Fleet: helper results`, hourly, gated by `helper_results.py`: the scheduled results of helpers minted with a
+    role pack (filed in `<root>/fleet/inbox/` by the routine relay) for the chief to check; with none waiting the
+    model isn't called.
   A job the owner paused or retimed is left as it is.
 - An adopted install keeps its own report folder and jobs, but runs the app's ledger: `ensure()` copies it into
   `scripts/` and points the install's own ledger job at it (the old script name is kept in
@@ -48,6 +51,48 @@ def folder() -> Path:
     return Path(explicit) if explicit else data.install_root() / "learning"
 
 
+HELPER_RESULTS_SOURCE = LEDGER_SOURCE.parent / "helper_results.py"
+HELPER_RESULTS_SCRIPT = "helper_results.py"
+HELPER_RESULTS_JOB = "Fleet: helper results"
+
+
+def _distill_prompt_v1(where: str) -> str:
+    """The distill prompt before role packs (0.1.58): a stored job still holding it exactly is brought up to date."""
+    return (
+        f"Run the weekly lessons distill with the fleet-lessons-distill skill. Fleet Health's folder is {where}: read "
+        f"report.json, decisions.json and proposals.json there; write proposals.json and append the week to "
+        f"LEARNINGS.md, nothing else. Never apply a change. "
+        "Finish with one short screen for the owner."
+    )
+
+
+def distill_prompt(where: str) -> str:
+    return (
+        f"Run the weekly lessons distill with the fleet-lessons-distill skill. Fleet Health's folder is {where}: read "
+        f"report.json, decisions.json and proposals.json there; write proposals.json and append the week to "
+        f"LEARNINGS.md, nothing else. Never apply a change. Read the helpers too: report.json's newHelpers (first "
+        f"jobs, rework, role skills used or not) and skillUse; a lesson about how bots are set up is a `template` "
+        "proposal. Finish with one short screen for the owner."
+    )
+
+
+def _helper_results_spec() -> dict[str, Any]:
+    return {
+        "name": HELPER_RESULTS_JOB,
+        "schedule": "every 60m",
+        "script": HELPER_RESULTS_SCRIPT,
+        "no_agent": False,
+        "deliver": "command_center",
+        "skills": ["fleet-ops"],
+        "prompt": (
+            "Your helpers' scheduled results are above (their failures already went to the owner). Check each one "
+            "against what that helper is for (fleet_roster) and what it was asked. Tell the owner, in one short screen, "
+            "only what matters: what they should act on and anything that looks wrong, naming the helper. If nothing "
+            "matters, answer [SILENT]."
+        ),
+    }
+
+
 def _jobs_spec(learning: Path) -> tuple[dict[str, Any], ...]:
     where = str(learning)
     return (
@@ -65,12 +110,7 @@ def _jobs_spec(learning: Path) -> tuple[dict[str, Any], ...]:
             "schedule": "0 17 * * 0",
             "deliver": "command_center",
             "skills": ["fleet-lessons-distill", "fleet-ops"],
-            "prompt": (
-                f"Run the weekly lessons distill with the fleet-lessons-distill skill. Fleet Health's folder is {where}: read "
-                f"report.json, decisions.json and proposals.json there; write proposals.json and append the week to "
-                f"LEARNINGS.md, nothing else. Never apply a change. "
-                "Finish with one short screen for the owner."
-            ),
+            "prompt": distill_prompt(where),
         },
         {
             "name": "Fleet: roster review (monthly)",
@@ -82,21 +122,42 @@ def _jobs_spec(learning: Path) -> tuple[dict[str, Any], ...]:
                 "Change nothing; report one screen to the owner with at most three proposed changes."
             ),
         },
+        _helper_results_spec(),
     )
 
 
-def install_script(home: Path) -> bool:
-    """Copy the ledger into the profile's scripts/ folder when it differs. True when it was (re)written."""
-    target = home / "scripts" / SCRIPT_NAME
+def _copy_script(source: Path, target: Path) -> bool:
     try:
-        if target.is_file() and target.read_bytes() == LEDGER_SOURCE.read_bytes():
+        if target.is_file() and target.read_bytes() == source.read_bytes():
             return False
     except OSError:
         pass
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp")
-    shutil.copyfile(LEDGER_SOURCE, tmp)
+    shutil.copyfile(source, tmp)
     os.replace(tmp, target)
+    return True
+
+
+def install_script(home: Path) -> bool:
+    """Copy the ledger (and the helper-results gate) into the profile's scripts/ folder when they differ. True when
+    the ledger was (re)written."""
+    _copy_script(HELPER_RESULTS_SOURCE, home / "scripts" / HELPER_RESULTS_SCRIPT)
+    return _copy_script(LEDGER_SOURCE, home / "scripts" / SCRIPT_NAME)
+
+
+def ensure_helper_results(home: Path) -> bool:
+    """The chief's `Fleet: helper results` job, which role-pack helpers report through. A fresh install arms it with
+    Fleet Health's jobs; an adopted one only once it has a role-pack helper (minting one arms it). Wake-gated: with
+    no results waiting it never calls the model. True when it was armed now."""
+    from cron import jobs
+
+    _copy_script(HELPER_RESULTS_SOURCE, home / "scripts" / HELPER_RESULTS_SCRIPT)
+    spec = _helper_results_spec()
+    with jobs.use_cron_store(home):
+        if any(j.get("name") == spec["name"] for j in jobs.list_jobs(include_disabled=True)):
+            return False
+        jobs.create_job(spec["prompt"], spec["schedule"], name=spec["name"], deliver=spec["deliver"], script=spec["script"], skills=spec["skills"])
     return True
 
 
@@ -159,7 +220,12 @@ def ensure(home: Path | None = None) -> dict[str, Any]:
     home = Path(home or data.chief_home())
     if os.environ.get("CHIEF_ADOPTED") == "1":
         result = adopt_ledger(home)
-        return {"ok": True, "contract": CONTRACT, "folder": str(folder()), "script": result["ledger"] == "app", "jobs": [], "adopted": True, **result}
+        # The owner's own setup gains nothing unless it has role-pack helpers whose results need the chief.
+        from . import role_packs
+
+        has_helpers = role_packs.records_dir().is_dir() and any(role_packs.records_dir().glob("*.json"))
+        made = [HELPER_RESULTS_JOB] if has_helpers and ensure_helper_results(home) else []
+        return {"ok": True, "contract": CONTRACT, "folder": str(folder()), "script": result["ledger"] == "app", "jobs": made, "adopted": True, **result}
     learning = folder()
     learning.mkdir(parents=True, exist_ok=True)
     wrote = install_script(home)
@@ -167,13 +233,18 @@ def ensure(home: Path | None = None) -> dict[str, Any]:
 
     made = []
     with jobs.use_cron_store(home):
-        names = {j.get("name") for j in jobs.list_jobs(include_disabled=True)}
+        listed = jobs.list_jobs(include_disabled=True)
+        names = {j.get("name") for j in listed}
+        for job in listed:
+            # The distill prompt as the app last wrote it gains the helpers; one the owner edited is theirs.
+            if job.get("name") == "Fleet: lessons distill (weekly)" and job.get("prompt") == _distill_prompt_v1(str(learning)):
+                jobs.update_job(job["id"], {"prompt": distill_prompt(str(learning))})
         for spec in _jobs_spec(learning):
             if spec["name"] in names:
                 continue
             kwargs: dict[str, Any] = {"name": spec["name"], "deliver": spec["deliver"]}
             if spec.get("script"):
-                kwargs.update(script=spec["script"], no_agent=True)
+                kwargs.update(script=spec["script"], no_agent=spec.get("no_agent", True))
             if spec.get("skills"):
                 kwargs["skills"] = spec["skills"]
             jobs.create_job(spec["prompt"], spec["schedule"], **kwargs)

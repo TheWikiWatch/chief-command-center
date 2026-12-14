@@ -28,6 +28,7 @@ import logging
 import hashlib
 import re
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -209,6 +210,14 @@ def _set_bot_thread(profile: str, job_id: str, thread: str | None) -> None:
             mapping[key] = thread
             relayed.setdefault(key, "")
         _write(_THREADS_FILE, mapping)
+        _write(_RELAYED_FILE, relayed)
+
+
+def relay_from_first_run(profile: str, job_id: str) -> None:
+    """A job made at a helper's birth: relay it from its first run on (one the relay finds later starts from then)."""
+    with _state_lock:
+        relayed = _read(_RELAYED_FILE)
+        relayed.setdefault(_key(profile, job_id), "")
         _write(_RELAYED_FILE, relayed)
 
 
@@ -606,14 +615,70 @@ def relay(limit: int = 5) -> int:
         return _relay(limit)
 
 
+INBOX_DIR = ("fleet", "inbox")
+
+
+def helper_inbox() -> Path:
+    """Where a role-pack helper's scheduled results wait for the chief (`Fleet: helper results`)."""
+    return data.install_root().joinpath(*INBOX_DIR)
+
+
+def _reports_to_chief(homes: dict[str, Path]) -> dict[str, str]:
+    """{key: thread} for every in-app job of a helper whose mint record says its results go to the chief (Q4):
+    those runs are relayed even when the owner never picked a thread for them. A job that sends outside the app
+    (the owner approved that) is left alone, and so is one the owner gave a thread (see `_relay`)."""
+    from . import role_packs
+
+    out: dict[str, str] = {}
+    for profile, home in homes.items():
+        if profile == "chief" or (role_packs.read_record(profile) or {}).get("reportTo") != "chief":
+            continue
+        try:
+            with _store(home) as jobs:
+                listed = jobs.list_jobs(include_disabled=True)
+        except Exception:
+            logger.debug("routine relay: couldn't list %s's jobs", profile, exc_info=True)
+            continue
+        for job in listed:
+            if not destination(job.get("deliver"))[1] and job.get("id"):
+                out[_key(profile, str(job["id"]))] = threads.MAIN
+    return out
+
+
+def _to_chief(key: str, profile: str, home: Path, job: dict[str, Any], run: Path, answer: str) -> bool:
+    """File a helper's successful run for the chief to check. True when it was filed (or already was)."""
+    folder = helper_inbox()
+    folder.mkdir(parents=True, exist_ok=True)
+    run_id = hashlib.sha256(f"{key}/{run.name}".encode()).hexdigest()[:24]
+    target = folder / f"{run_id}.json"
+    if target.exists() or (folder / "handed" / target.name).exists():
+        return True
+    item = {
+        "id": run_id,
+        "at": time.time(),
+        "profile": profile,
+        "bot": _bot_name(profile, home),
+        "job": str(job.get("name") or "Routine"),
+        "jobId": str(job.get("id") or ""),
+        "runFile": run.name,
+        "text": answer[:6000],
+    }
+    write_json_atomic(target, item, sort_keys=True)
+    return True
+
+
 def _relay(limit: int) -> int:
+    homes = dict(_homes())
     mapping = _read(_THREADS_FILE)
+    # A thread the owner picked for a routine (the Routines tab) is the owner's choice and wins; the rest of a
+    # role-pack helper's in-app jobs report to the chief.
+    to_chief = {key: thread for key, thread in _reports_to_chief(homes).items() if key not in mapping}
+    mapping.update(to_chief)
     if not mapping:
         return 0
     from .outbox import append_outbox
 
     relayed = _read(_RELAYED_FILE)
-    homes = dict(_homes())
     posted = 0
     for key, thread in sorted(mapping.items()):
         profile, _, job_id = key.partition("/")
@@ -644,6 +709,10 @@ def _relay(limit: int) -> int:
                 failed = "## Response" not in text
                 if answer and failed and _muted(job):
                     answer = None  # a failure, and its alerts are muted
+                if answer and not failed and key in to_chief:
+                    # A helper's result goes to the chief, who checks it and tells the owner what matters.
+                    _to_chief(key, profile, home, job, path, answer)
+                    answer = None
                 if answer:
                     chat = threads.chat_id(thread if threads.exists(thread) else threads.MAIN)
                     # The chat shows its own card for it: the routine's name and bot in the title, Manage and Run again.

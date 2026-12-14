@@ -23,6 +23,9 @@ Run by the desktop app with the payload's Python, HERMES_HOME set to the profile
 - Keeps Hermes 0.22.0's history clean-up (`sessions.auto_prune: true`) unless the owner chose.
 - Lets the chief's questions wait half an hour (`agent.clarify_timeout: 1800`; Hermes 0.23 gives up after 90 s)
   unless the owner chose.
+- Gives the curator a 90-day window (`curator.archive_after_days: 90`, Hermes's default is 30) for the chief and each
+  helper that doesn't set its own, and keeps the worker-mode bridge copy of each helper that has one current
+  (`tend_helpers`).
 
 Prints one JSON object: {"ok": true, "changed": [...]}.
 """
@@ -220,6 +223,48 @@ def _other_platform_keys() -> list[str]:
     return [k for k in keys if k and k != "command_center"]
 
 
+CURATOR_ARCHIVE_DAYS = 90
+BRIDGE = "chief-dashboard-bridge"
+
+
+def _helper_homes(home: Path) -> list[Path]:
+    """The chief's fellow profiles (its helpers): folders next to it with a config.yaml."""
+    if home.parent.name != "profiles" or not home.parent.is_dir():
+        return []
+    return sorted(p for p in home.parent.iterdir() if p.is_dir() and p != home and (p / "config.yaml").is_file())
+
+
+def tend_helpers(home: Path, plugins_src: Path) -> list[str]:
+    """What an update does to the helpers, all of it plainly safe (docs/PROGRESS.md 0.1.59's migration note):
+
+    - a helper that runs the bridge in worker mode (minted with a role pack, or the owner turned its guards on) gets
+      the new plugin copy, so its guards stay current; one without it is left alone;
+    - a helper whose config doesn't set `curator.archive_after_days` gets 90 (Hermes's default is 30): the curator
+      only ever keeps its skills longer. A value the owner set is kept.
+    Nothing else in a helper changes."""
+    import yaml
+    from hermes_cli.config_backend import write_config_key
+
+    out: list[str] = []
+    for helper in _helper_homes(home):
+        try:
+            raw = yaml.safe_load((helper / "config.yaml").read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        raw = raw if isinstance(raw, dict) else {}
+        plugins = raw.get("plugins") if isinstance(raw.get("plugins"), dict) else {}
+        entry = (plugins.get("entries") or {}).get(BRIDGE) if isinstance(plugins.get("entries"), dict) else None
+        settings = entry.get("settings") if isinstance(entry, dict) and isinstance(entry.get("settings"), dict) else {}
+        if settings.get("mode") == "worker" and (helper / "plugins" / BRIDGE).is_dir():
+            if sync_plugin(plugins_src / BRIDGE, helper / "plugins" / BRIDGE):
+                out.append(f"helper {helper.name}: guards updated")
+        curator = raw.get("curator") if isinstance(raw.get("curator"), dict) else {}
+        if "archive_after_days" not in curator:
+            write_config_key(helper / "config.yaml", "curator.archive_after_days", CURATOR_ARCHIVE_DAYS)
+            out.append(f"helper {helper.name}: curator 90 days")
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--plugins-src", required=True)
@@ -352,6 +397,14 @@ def main() -> int:
     if "catalog_refresh" not in local_runtime:
         save_config_value("local_runtime.catalog_refresh", False)
         changed.append("local models: the shipped catalog")
+
+    # The curator puts a skill nobody used away after 90 days, not Hermes's 30 (pinned skills never), unless the
+    # owner chose. Gentler than before: it only ever keeps skills longer.
+    curator = raw.get("curator") if isinstance(raw.get("curator"), dict) else {}
+    if "archive_after_days" not in curator:
+        save_config_value("curator.archive_after_days", CURATOR_ARCHIVE_DAYS)
+        changed.append("curator: 90 days")
+    changed += tend_helpers(home, Path(args.plugins_src))
 
     env = load_env()
     for key, value in (("COMMAND_CENTER_ENABLED", "true"), ("COMMAND_CENTER_ALLOW_ALL_USERS", "true"), ("CHIEF_DASHBOARD_PORT", str(args.bridge_port))):

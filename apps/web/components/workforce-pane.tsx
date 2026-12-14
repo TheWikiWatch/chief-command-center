@@ -585,7 +585,12 @@ function FleetRow({ person, onOpen, mood, minted }: { person: Person; onOpen: (p
         <span className="block truncate text-body font-semibold text-fg">{name || person.name}</span>
         {person.ring !== "idle" && person.jobTitle ? (
           <span className={`block text-callout [overflow-wrap:anywhere] ${person.ring === "working" ? "text-fg-2" : "text-danger"}`}>{person.jobTitle}</span>
-        ) : role ? <span className="block truncate text-callout text-fg-3">{role}</span> : null}
+        ) : role ? (
+          <span className="block truncate text-callout text-fg-3">
+            {role}
+            {person.probation === "pending" ? " · on its first job" : person.probation === "needs work" ? " · first job needs work" : ""}
+          </span>
+        ) : null}
       </span>
       <span className="shrink-0 text-right">
         <StatusPill person={{ ...person, jobTitle: "" }} />

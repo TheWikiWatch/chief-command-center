@@ -69,7 +69,8 @@ const CHIEF_ACTIONS: Record<string, string> = {
   "routine-unknown": "Schedule or change a job?",
 };
 
-export type ChiefAction = { title: string; text: string };
+/** `writesNotes`: a new bot the owner would give write access to their Second Brain (the bridge's ticked line). */
+export type ChiefAction = { title: string; text: string; writesNotes?: boolean };
 
 /**
  * A fleet or routine approval: its title and the bridge's description. Each is fingerprinted to its exact request
@@ -78,7 +79,9 @@ export type ChiefAction = { title: string; text: string };
 export function chiefAction(approval: Pick<ExecApproval, "patternKey" | "reason">): ChiefAction | null {
   const match = /^plugin_rule:chief:([a-z-]+?)(?::[0-9a-f]{8,64})?$/.exec(approval.patternKey || "");
   const title = match ? CHIEF_ACTIONS[match[1]] : undefined;
-  return title ? { title, text: (approval.reason || "").trim() } : null;
+  if (!title) return null;
+  const text = (approval.reason || "").trim();
+  return match?.[1] === "fleet-mint" && /^Second Brain: \[x\] read and write/m.test(text) ? { title, text, writesNotes: true } : { title, text };
 }
 
 /** A restricted choice also rules out every wider grant. Older bridges omit allowOnce. */

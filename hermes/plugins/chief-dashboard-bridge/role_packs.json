@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "templateVersion": 2,
+  "soulHeadings": [
+    "Job",
+    "Hard constraints",
+    "Reporting and hand-off",
+    "What you are not",
+    "When you disagree"
+  ],
+  "curator": {
+    "archive_after_days": 90
+  },
+  "reportTo": "chief",
+  "firstCardMaxSeconds": 3600,
+  "roles": {
+    "researcher": {
+      "label": "Researcher",
+      "summary": "Finds and checks information, with sources.",
+      "skills": [
+        "researcher-runbook"
+      ],
+      "pin": [
+        "researcher-runbook"
+      ],
+      "vault": "read",
+      "toolsOff": [
+        "computer_use",
+        "image_gen",
+        "tts",
+        "cronjob"
+      ],
+      "firstTask": "Answer one real question, with sources.",
+      "routine": false
+    },
+    "writer": {
+      "label": "Writer",
+      "summary": "Drafts and edits text to the owner's brief and style.",
+      "skills": [
+        "writer-runbook"
+      ],
+      "pin": [
+        "writer-runbook"
+      ],
+      "vault": "read",
+      "toolsOff": [
+        "computer_use",
+        "browser",
+        "terminal",
+        "code_execution",
+        "cronjob"
+      ],
+      "firstTask": "One draft to the owner's brief.",
+      "routine": false
+    },
+    "builder": {
+      "label": "Builder",
+      "summary": "Makes and changes code, media or tools, with a check that passes.",
+      "skills": [
+        "builder-runbook"
+      ],
+      "pin": [
+        "builder-runbook"
+      ],
+      "vault": "none",
+      "toolsOff": [
+        "computer_use",
+        "tts",
+        "cronjob"
+      ],
+      "firstTask": "One small change, with its check passing.",
+      "routine": false
+    },
+    "operator": {
+      "label": "Operator",
+      "summary": "Runs and watches a service or a schedule.",
+      "skills": [
+        "operator-runbook",
+        "operator-health-check"
+      ],
+      "pin": [
+        "operator-runbook",
+        "operator-health-check"
+      ],
+      "vault": "read",
+      "toolsOff": [
+        "computer_use",
+        "image_gen",
+        "tts"
+      ],
+      "firstTask": "A first look at the real system, plus one failure path.",
+      "routine": true
+    },
+    "reviewer": {
+      "label": "Reviewer",
+      "summary": "Checks work against a checklist and says what passes and what doesn't.",
+      "skills": [
+        "reviewer-checklist"
+      ],
+      "pin": [
+        "reviewer-checklist"
+      ],
+      "vault": "read",
+      "toolsOff": [
+        "computer_use",
+        "image_gen",
+        "tts",
+        "cronjob",
+        "code_execution"
+      ],
+      "firstTask": "Review one real piece of work against the checklist.",
+      "routine": false
+    }
+  },
+  "toolsetLabels": {
+    "computer_use": "computer control",
+    "image_gen": "image making",
+    "tts": "speech",
+    "cronjob": "scheduling jobs",
+    "browser": "the browser",
+    "terminal": "the terminal",
+    "code_execution": "running code"
+  },
+  "vaultReadSkills": [
+    "obsidian-find",
+    "obsidian-recap"
+  ],
+  "readOnlyToolsOff": [
+    "terminal"
+  ]
+}

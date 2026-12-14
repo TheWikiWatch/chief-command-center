@@ -4,6 +4,7 @@ import path from "node:path";
 import { app, crashReporter, dialog, nativeTheme, protocol, safeStorage, screen, session, shell, utilityProcess } from "electron";
 
 import { countedStart, createBoot, recoversBoot } from "./boot";
+import { applyChromiumSwitches } from "./chromium-switches";
 import { registerBootScheme, serveBootPage } from "./boot-protocol";
 import { payloadLayout } from "./env";
 import {
@@ -425,6 +426,8 @@ function onSupervisorEvent(name: "gateway" | "web", e: SupervisorEvent) {
 /* ------------------------------------------------------------------ start */
 
 registerBootScheme(protocol);
+// Windows: keep drawing while the window is covered or the display is off (chromium-switches.ts). Before ready.
+applyChromiumSwitches(app.commandLine);
 // Crash dumps stay on this PC (the diagnostics bundle collects them); nothing is uploaded.
 crashReporter.start({ uploadToServer: false });
 process.on("unhandledRejection", (reason) => log.error("process.unhandled-rejection", { reason: reason instanceof Error ? reason : String(reason) }));

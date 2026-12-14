@@ -1,0 +1,435 @@
+"""Role packs (role_packs.py): the packs and their skills, the SOUL check, what a mint writes into a helper and how it
+is read back and undone, the worker-mode plugin, skill-use events and the chief's helper-results gate."""
+
+import contextlib
+import hashlib
+import importlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import textwrap
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+PLUGIN = ROOT / "hermes/plugins/chief-dashboard-bridge"
+RUNTIME = ROOT / "hermes/tests/.runtime"
+package = types.ModuleType("test_role_packs_plugin")
+package.__path__ = [str(PLUGIN)]
+sys.modules.setdefault(package.__name__, package)
+if "hermes_constants" not in sys.modules:
+    constants = types.ModuleType("hermes_constants")
+    constants.get_default_hermes_root = lambda: str(RUNTIME / "hermes")
+    constants.named_profile_is_deleted = lambda _: False
+    sys.modules["hermes_constants"] = constants
+data = importlib.import_module("test_role_packs_plugin.data")
+persona = importlib.import_module("test_role_packs_plugin.persona")
+role_packs = importlib.import_module("test_role_packs_plugin.role_packs")
+skill_events = importlib.import_module("test_role_packs_plugin.skill_events")
+learning = importlib.import_module("test_role_packs_plugin.learning")
+vault_guard = importlib.import_module("test_role_packs_plugin.vault_guard")
+
+_MISSING = object()
+GOOD_SOUL = (
+    "You are Ada, the researcher.\n\n## Job\nLoad skill `researcher-runbook`.\n\n## Hard constraints\nx\n\n"
+    "## Reporting and hand-off\nx\n\n## What you are not\nx\n\n## When you disagree\nx\n"
+)
+
+
+def fake_module(test: unittest.TestCase, name: str, **attrs) -> types.ModuleType:
+    module = types.ModuleType(name)
+    module.__dict__.update(attrs)
+    old = sys.modules.get(name, _MISSING)
+    sys.modules[name] = module
+
+    def restore():
+        if old is _MISSING:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = old
+
+    test.addCleanup(restore)
+    return module
+
+
+def frontmatter_name(path: Path) -> str:
+    match = re.search(r"^name:\s*(\S+)", path.read_text(encoding="utf-8"), re.M)
+    return match.group(1) if match else ""
+
+
+class PackTests(unittest.TestCase):
+    def test_every_pack_is_complete_and_its_skills_ship_with_the_app(self):
+        packs = role_packs.packs()
+        self.assertEqual(set(packs["roles"]), {"researcher", "writer", "builder", "operator", "reviewer"})
+        for kind, role in packs["roles"].items():
+            with self.subTest(role=kind):
+                self.assertTrue(role["skills"])
+                self.assertLessEqual(set(role["pin"]), set(role["skills"]), "only the role's own skills are pinned")
+                self.assertIn(role["vault"], ("none", "read"), "no pack gives write access by default")
+                self.assertIn("computer_use", role["toolsOff"])
+                for toolset in role["toolsOff"]:
+                    self.assertIn(toolset, packs["toolsetLabels"])
+                for name in role["skills"]:
+                    skill = role_packs.ROLE_SKILLS / name / "SKILL.md"
+                    self.assertTrue(skill.is_file(), name)
+                    self.assertEqual(frontmatter_name(skill), name)
+                    self.assertIn("Reporting and hand-off", skill.read_text(encoding="utf-8") + "Reporting and hand-off" * (name == "operator-health-check"))
+        self.assertTrue(packs["roles"]["operator"]["routine"])
+        self.assertEqual(packs["curator"]["archive_after_days"], 90)
+
+    def test_role_skills_stay_out_of_the_chiefs_own_skills(self):
+        # provision.py installs skills/*/*/SKILL.md into the chief; the role runbooks must not land there.
+        self.assertFalse(list((PLUGIN / "skills").glob("*/researcher-runbook")))
+
+    def test_the_vault_level_is_the_packs_unless_the_owner_chose(self):
+        self.assertEqual(role_packs.vault_for(role_packs.pack("builder"), None), "none")
+        self.assertEqual(role_packs.vault_for(role_packs.pack("writer"), ""), "read")
+        self.assertEqual(role_packs.vault_for(role_packs.pack("writer"), "write"), "write")
+        with self.assertRaises(role_packs.RolePackError):
+            role_packs.vault_for(role_packs.pack("writer"), "admin")
+
+
+class SoulTests(unittest.TestCase):
+    def test_a_good_soul_passes(self):
+        self.assertEqual(role_packs.soul_problems(GOOD_SOUL, {"researcher-runbook"}), [])
+
+    def test_what_a_soul_needs(self):
+        problems = role_packs.soul_problems("Ada researches.\n## Job\nUse the `ghost` skill.", {"researcher-runbook"})
+        self.assertEqual(len(problems), 3)
+        self.assertIn("You are", problems[0])
+        self.assertIn('"Hard constraints"', problems[1])
+        self.assertIn("ghost", problems[2])
+
+    def test_skill_references(self):
+        self.assertEqual(role_packs.skill_refs("load skill `a-b` and the `cc` skill, skills `dd`; not `ee`"), {"a-b", "cc", "dd"})
+
+
+class SetupTestCase(unittest.TestCase):
+    def setUp(self):
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=RUNTIME)
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.home = self.root / "profiles" / "ada"
+        self.home.mkdir(parents=True)
+        self.config: dict = {"model": {"provider": "nova"}}
+        self.write_config()
+        self.usage: dict = {}
+
+        def save(key, value):
+            node = self.config
+            parts = key.split(".")
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            node[parts[-1]] = json.loads(json.dumps(value))
+            self.write_config()
+            return True
+
+        def set_flag(flag):
+            def setter(name, on):
+                self.usage.setdefault(name, {})[flag] = on
+                (self.home / "skills").mkdir(parents=True, exist_ok=True)
+                (self.home / "skills" / ".usage.json").write_text(json.dumps(self.usage), encoding="utf-8")
+                return True
+
+            return setter
+
+        fake_module(self, "cli", save_config_value=save)
+        fake_module(self, "hermes_cli")
+        fake_module(self, "hermes_cli.config", load_config=lambda: json.loads(json.dumps(self.config)))
+        fake_module(self, "tools")
+        fake_module(self, "tools.skill_usage", set_pinned=set_flag("pinned"), set_locked=set_flag("locked"), get_record=lambda n: self.usage.get(n, {}))
+        for target, name, value in (
+            (data, "install_root", lambda: self.root),
+            (persona, "profile_scope", lambda home: contextlib.nullcontext()),
+            (persona, "profile_home", lambda name: self.root / "profiles" / name),
+        ):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def write_config(self):
+        (self.home / "config.yaml").write_text(yaml.safe_dump(self.config), encoding="utf-8")
+
+
+class SetupTests(SetupTestCase):
+    def test_setup_writes_the_pack_into_the_helper_and_records_it(self):
+        second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
+        with patch.object(second_brain, "share_with", lambda home, level=None: False):
+            got = role_packs.setup(self.home, {"role": role_packs.pack("researcher"), "vault": "read", "routine": None, "display_name": "Ada"})
+        skill = self.home / "skills" / "helper-role" / "researcher-runbook" / "SKILL.md"
+        self.assertTrue(skill.is_file())
+        bundled = json.loads((self.home / "skills" / ".chief-bundled.json").read_text(encoding="utf-8"))
+        self.assertEqual(bundled["helper-role/researcher-runbook/SKILL.md"], hashlib.sha256(skill.read_bytes()).hexdigest())
+        self.assertEqual(got["pinned"], ["researcher-runbook"])
+        self.assertTrue(self.usage["researcher-runbook"]["pinned"])
+        self.assertEqual(self.config["curator"], {"archive_after_days": 90})
+        # Read-only Second Brain: the terminal is left out too (vault_guard can't see a shell's writes).
+        self.assertEqual(self.config["agent"]["disabled_toolsets"], ["computer_use", "image_gen", "tts", "cronjob", "terminal"])
+        self.assertEqual(self.config["plugins"]["enabled"], ["chief-dashboard-bridge"])
+        self.assertEqual(self.config["plugins"]["entries"]["chief-dashboard-bridge"]["settings"], {"mode": "worker"})
+        self.assertFalse(self.config["plugins"]["entries"]["chief-dashboard-bridge"]["allow_tool_override"])
+        self.assertTrue((self.home / "plugins" / "chief-dashboard-bridge" / "__init__.py").is_file())
+        self.assertFalse(list((self.home / "plugins").glob("*/.token")), "the chief's bridge token never goes to a helper")
+        self.assertTrue(role_packs.worker_guards_on(self.home))
+        self.assertEqual(got["vault"], "none", "no Second Brain set up: nothing shared")
+        self.assertIn("skills/helper-role/researcher-runbook/SKILL.md", got["written"]["files"])
+        self.assertEqual(got["written"]["config"]["agent.disabled_toolsets"], ["computer_use", "image_gen", "tts", "cronjob", "terminal"])
+
+    def test_only_a_read_only_helper_starts_without_the_terminal(self):
+        researcher, writer = role_packs.pack("researcher"), role_packs.pack("writer")
+        self.assertEqual(role_packs.tools_off(researcher, "read"), [*researcher["toolsOff"], "terminal"])
+        self.assertEqual(role_packs.tools_off(researcher, "write"), researcher["toolsOff"], "a write tick keeps the role's preset")
+        self.assertEqual(role_packs.tools_off(role_packs.pack("builder"), "none"), role_packs.pack("builder")["toolsOff"])
+        self.assertEqual(role_packs.tools_off(writer, "read").count("terminal"), 1)
+        for role_type in role_packs.role_types():
+            role = role_packs.pack(role_type)
+            self.assertIn("terminal", role_packs.tools_off(role, "read"), role_type)
+
+    def test_a_routine_only_for_roles_that_have_one(self):
+        second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
+        with patch.object(second_brain, "share_with", lambda home, level=None: False), self.assertRaises(role_packs.RolePackError):
+            role_packs.setup(
+                self.home, {"role": role_packs.pack("writer"), "vault": "none", "routine": {"schedule": "x", "prompt": "y"}, "display_name": "Ada"}
+            )
+
+    def test_undo_takes_the_pack_back_out(self):
+        second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
+        with patch.object(second_brain, "share_with", lambda home, level=None: False):
+            got = role_packs.setup(self.home, {"role": role_packs.pack("researcher"), "vault": "none", "routine": None, "display_name": "Ada"})
+        self.config["agent"]["disabled_toolsets"].append("rl")  # the owner's own choice stays
+        self.write_config()
+        role_packs.undo_setup(self.home, got)
+        self.assertEqual(self.config["agent"]["disabled_toolsets"], ["rl"])
+        self.assertEqual(self.config["plugins"]["enabled"], [])
+        self.assertFalse((self.home / "plugins" / "chief-dashboard-bridge").exists())
+        self.assertFalse(self.usage["researcher-runbook"]["pinned"])
+        self.assertFalse((self.home / "skills" / "helper-role" / "researcher-runbook").exists())
+        self.assertFalse(role_packs.worker_guards_on(self.home))
+
+    def test_the_owner_adds_a_left_out_tool_back_and_only_those(self):
+        role_packs.write_record({"id": "ada", "toolsOff": ["computer_use", "tts"], "firstCard": {"id": ""}})
+        self.config["agent"] = {"disabled_toolsets": ["computer_use", "tts"]}
+        self.write_config()
+        got = role_packs.set_tool("ada", "tts", True)
+        self.assertEqual(self.config["agent"]["disabled_toolsets"], ["computer_use"])
+        self.assertEqual([t["off"] for t in got["setup"]["toolsOff"]], [True, False])
+        role_packs.set_tool("ada", "tts", False)
+        self.assertEqual(self.config["agent"]["disabled_toolsets"], ["computer_use", "tts"])
+        with self.assertRaises(role_packs.RolePackError):
+            role_packs.set_tool("ada", "terminal", True)
+
+    def test_an_existing_helper_gets_the_guards_only_when_the_owner_turns_them_on(self):
+        self.assertFalse(role_packs.worker_guards_on(self.home))
+        self.assertEqual(role_packs.turn_on_guards("ada"), {"ok": True, "guards": True})
+        self.assertEqual(self.config["plugins"]["entries"]["chief-dashboard-bridge"]["settings"]["mode"], "worker")
+        with self.assertRaises(role_packs.RolePackError):
+            role_packs.turn_on_guards("chief")
+
+
+class ProbationTests(SetupTestCase):
+    def board(self, status: str, events: list[str]) -> None:
+        conn = sqlite3.connect(self.root / "kanban.db")
+        conn.executescript("CREATE TABLE tasks (id TEXT, status TEXT); CREATE TABLE task_events (task_id TEXT, kind TEXT);")
+        conn.execute("INSERT INTO tasks VALUES ('t1', ?)", (status,))
+        conn.executemany("INSERT INTO task_events VALUES ('t1', ?)", [(e,) for e in events])
+        conn.commit()
+        conn.close()
+
+    def test_probation_follows_the_first_card(self):
+        self.assertEqual(role_packs.first_card_state(""), "")
+        self.assertEqual(role_packs.first_card_state("t1"), "pending")
+        self.board("running", ["claimed"])
+        self.assertEqual(role_packs.first_card_state("t1"), "pending")
+        (self.root / "kanban.db").unlink()
+        self.board("ready", ["changes_requested"])
+        self.assertEqual(role_packs.first_card_state("t1"), "needs work")
+        (self.root / "kanban.db").unlink()
+        self.board("done", ["changes_requested", "completed"])
+        self.assertEqual(role_packs.first_card_state("t1"), "passed")
+
+    def test_the_drawer_view_of_a_helper(self):
+        role_packs.write_record(
+            {
+                "id": "ada",
+                "roleType": "researcher",
+                "roleLabel": "Researcher",
+                "mintedAt": 5.0,
+                "toolsOff": ["tts"],
+                "vault": "read",
+                "firstCard": {"id": "", "title": "First"},
+                "acceptance": ["a", "b"],
+            }
+        )
+        view = role_packs.setup_view("ada", self.home)
+        self.assertEqual(view["roleType"], "researcher")
+        self.assertEqual(view["toolsOff"], [{"toolset": "tts", "label": "speech", "off": False}])
+        role_packs.write_record({**role_packs.read_record("ada"), "toolsOff": ["tts", "terminal"]})
+        terminal = role_packs.setup_view("ada", self.home)["toolsOff"][1]
+        self.assertEqual(terminal["warning"], "With the terminal, this helper can change files in your Second Brain.")
+        role_packs.write_record({**role_packs.read_record("ada"), "vault": "write"})
+        self.assertNotIn("warning", role_packs.setup_view("ada", self.home)["toolsOff"][1], "write access already says so")
+        self.assertEqual(view["acceptance"], ["a", "b"])
+        self.assertIsNone(role_packs.setup_view("vega"))
+        self.assertIsNone(role_packs.read_record("../ada"))
+
+
+class SkillEventTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=RUNTIME)
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        p = patch.object(learning, "folder", lambda: self.folder)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_each_load_is_one_line_with_its_version(self):
+        with patch.object(skill_events, "skill_sha", lambda name: "abc"), patch.object(skill_events, "_profile", lambda: "ada"):
+            skill_events.on_skill_lifecycle(action="loaded", skill_name="researcher-runbook", task_id="t1")
+            skill_events.on_skill_lifecycle(action="archived", skill_name="old")
+            skill_events.on_skill_lifecycle(action="loaded", skill_name="")
+        rows = skill_events.read()
+        self.assertEqual(
+            [(r["profile"], r["skill"], r["action"], r["sha"], r["task"]) for r in rows],
+            [("ada", "researcher-runbook", "loaded", "abc", "t1"), ("ada", "old", "archived", "", "")],
+        )
+
+    def test_an_observer_never_raises(self):
+        with patch.object(skill_events, "record", lambda e: 1 / 0):
+            skill_events.on_skill_lifecycle(action="loaded", skill_name="x")
+
+    def test_the_file_is_rotated(self):
+        with patch.object(skill_events, "MAX_BYTES", 10), patch.object(skill_events, "skill_sha", lambda n: ""):
+            for _ in range(3):
+                skill_events.on_skill_lifecycle(action="loaded", skill_name="x")
+        self.assertTrue((self.folder / "skill-events.jsonl.1").is_file())
+        self.assertEqual(len(skill_events.read()), 2, "the older copy and the current one")
+
+
+WORKER_CHILD = textwrap.dedent(
+    """
+    import importlib.util, json, sys, types
+    plugin = sys.argv[1]
+    mode = sys.argv[2]
+    constants = types.ModuleType("hermes_constants")
+    constants.get_default_hermes_root = lambda: plugin
+    constants.named_profile_is_deleted = lambda _: False
+    sys.modules["hermes_constants"] = constants
+    NAME = "hermes_plugins.chief_dashboard_bridge"
+    ns = types.ModuleType("hermes_plugins"); ns.__path__ = []; sys.modules["hermes_plugins"] = ns
+    spec = importlib.util.spec_from_file_location(NAME, plugin + "/__init__.py", submodule_search_locations=[plugin])
+    module = importlib.util.module_from_spec(spec); module.__package__ = NAME; module.__path__ = [plugin]
+    sys.modules[NAME] = module; spec.loader.exec_module(module)
+
+    class Ctx:
+        def __init__(self): self.hooks, self.sections = [], []
+        def get_config(self, key, default=None): return mode if key == "mode" else default
+        def register_hook(self, name, fn): self.hooks.append((name, fn.__module__.rsplit(".", 1)[-1]))
+        def register_system_prompt_section(self, name, fn, max_chars=0): self.sections.append(name)
+
+    ctx = Ctx()
+    module._running_in_gateway = lambda: False
+    module.register(ctx)
+    fleet = sys.modules[NAME + ".fleet"] if NAME + ".fleet" in sys.modules else None
+    print(json.dumps({"hooks": ctx.hooks, "sections": ctx.sections, "fleet_guard": bool(fleet and fleet.guard["active"])}))
+    """
+)
+
+
+class WorkerModeTests(unittest.TestCase):
+    def run_register(self, mode: str) -> dict:
+        done = subprocess.run([sys.executable, "-B", "-c", WORKER_CHILD, str(PLUGIN), mode], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    def test_a_helper_runs_only_the_guards_and_the_skill_observer(self):
+        got = self.run_register("worker")
+        self.assertEqual(
+            got["hooks"],
+            [["pre_tool_call", "mail_guard"], ["pre_tool_call", "routines"], ["pre_tool_call", "vault_guard"], ["on_skill_lifecycle", "skill_events"]],
+        )
+        self.assertEqual(got["sections"], [], "no chief prompt sections in a helper")
+        self.assertFalse(got["fleet_guard"], "the fleet tools stay the chief's")
+
+    def test_the_chief_keeps_everything_and_gains_the_observer(self):
+        got = self.run_register("")
+        names = [h for h in got["hooks"]]
+        self.assertIn(["pre_tool_call", "fleet"], names)
+        self.assertIn(["on_skill_lifecycle", "skill_events"], names)
+        self.assertIn("chief-critical-facts", got["sections"])
+        self.assertTrue(got["fleet_guard"])
+
+
+class VaultGuardTests(SetupTestCase):
+    def setUp(self):
+        super().setUp()
+        self.vault = self.root / "Second Brain"
+        (self.vault / "Work").mkdir(parents=True)
+        (self.home / ".env").write_text(f"OBSIDIAN_VAULT_PATH={self.vault}\n", encoding="utf-8")
+        vault_guard._state.update(home=None, vault=None)
+        self.addCleanup(vault_guard._state.update, home=None, vault=None)
+        for target, name, value in ((vault_guard, "_home", lambda: self.home),):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("OBSIDIAN_VAULT_PATH", None)
+
+    def ask(self, tool, **args):
+        return vault_guard.pre_tool_call(tool, args)
+
+    def test_a_read_only_helper_cant_write_notes(self):
+        role_packs.write_record({"id": "ada", "vault": "read", "firstCard": {"id": ""}})
+        note = str(self.vault / "Work" / "x.md")
+        self.assertEqual(self.ask("write_file", path=note, content="x")["action"], "block")
+        self.assertEqual(self.ask("patch", path="", patch=f"*** Update File: {note}\n@@\n-a\n+b")["action"], "block")
+        self.assertIsNone(self.ask("write_file", path=str(self.root / "workspaces" / "ada" / "x.md"), content="x"))
+        self.assertIsNone(self.ask("read_file", path=note))
+        self.assertIsNone(self.ask("write_file", path=str(self.root / "Second Brain2" / "x.md"), content="x"))
+
+    def test_write_access_and_bots_made_before_levels_are_untouched(self):
+        note = str(self.vault / "x.md")
+        self.assertIsNone(self.ask("write_file", path=note, content="x"), "no record: as before")
+        vault_guard._state.update(home=None)
+        role_packs.write_record({"id": "ada", "vault": "write", "firstCard": {"id": ""}})
+        self.assertIsNone(self.ask("write_file", path=note, content="x"))
+
+
+class HelperResultsTests(unittest.TestCase):
+    SCRIPT = PLUGIN / "ledger" / "helper_results.py"
+
+    def run_script(self, root: Path) -> list[str]:
+        env = {**os.environ, "CHIEF_HERMES_ROOT": str(root)}
+        done = subprocess.run([sys.executable, "-I", "-B", str(self.SCRIPT)], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return [line for line in done.stdout.splitlines() if line.strip()]
+
+    def test_no_results_means_no_model_call(self):
+        with tempfile.TemporaryDirectory(dir=RUNTIME) as temp:
+            self.assertEqual(json.loads(self.run_script(Path(temp))[-1]), {"wakeAgent": False})
+
+    def test_results_are_handed_to_the_chief_once(self):
+        with tempfile.TemporaryDirectory(dir=RUNTIME) as temp:
+            inbox = Path(temp) / "fleet" / "inbox"
+            inbox.mkdir(parents=True)
+            (inbox / "a.json").write_text(json.dumps({"at": 2, "bot": "Ada", "job": "Papers", "text": "Three new papers."}), encoding="utf-8")
+            (inbox / "b.json").write_text(json.dumps({"at": 1, "bot": "Vega", "job": "Uptime", "text": "All up."}), encoding="utf-8")
+            out = "\n".join(self.run_script(Path(temp)))
+            self.assertLess(out.index("Vega"), out.index("Ada"), "oldest first")
+            self.assertIn("Three new papers.", out)
+            self.assertEqual(sorted(p.name for p in (inbox / "handed").glob("*.json")), ["a.json", "b.json"])
+            self.assertEqual(json.loads(self.run_script(Path(temp))[-1]), {"wakeAgent": False})
+
+
+if __name__ == "__main__":
+    unittest.main()

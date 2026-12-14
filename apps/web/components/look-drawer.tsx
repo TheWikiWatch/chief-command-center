@@ -6,7 +6,7 @@ import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Streamdown } from "streamdown";
 
 import { BotFace, faceProps } from "@/components/bot-face";
-import { PencilIcon, UserMinusIcon } from "@/components/icons";
+import { PencilIcon, ShieldAlertIcon, UserMinusIcon } from "@/components/icons";
 import { AppearanceEditor } from "@/components/look/appearance-editor";
 import { PetSprite } from "@/components/look/pet-sprite";
 import { PersonaEditor } from "@/components/persona/persona-editor";
@@ -21,7 +21,7 @@ import { StatusPill } from "@/components/workforce-pane";
 import { fetchPeek } from "@/lib/bridge";
 import { EASE, SPRING } from "@/lib/motion";
 import { splitTitle } from "@/lib/names";
-import type { FaceLook, Peek, Person } from "@/lib/types";
+import type { FaceLook, HelperSetup, Peek, Person } from "@/lib/types";
 import { LAYER } from "@/lib/layers";
 import { btn } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/surface";
@@ -315,6 +315,7 @@ function DrawerBody({
           ))}
         </dl>
         {peek.description ? <p className="whitespace-pre-wrap text-body text-fg-2">{peek.description}</p> : null}
+        {peek.setup ? <BirthFacts setup={peek.setup} /> : null}
         {!person.isChief && !retired ? <RetireRow person={person} onRetired={onRetired} /> : null}
       </div>
     );
@@ -342,7 +343,134 @@ function DrawerBody({
     <div className="space-y-5">
       <Chips title="Toolsets" items={peek.toolsets || []} />
       <Chips title="Skills" items={peek.skills || []} />
+      {peek.setup && !retired ? <LeftOutTools profile={person.id} setup={peek.setup} onChanged={onChanged} /> : null}
+      {!person.isChief && !retired && !peek.setup?.guards ? <GuardsRow profile={person.id} onChanged={onChanged} /> : null}
     </div>
+  );
+}
+
+const PROBATION: Record<string, string> = { passed: "Passed", "needs work": "Needs work", pending: "In progress", "": "—" };
+const VAULT: Record<string, string> = { none: "No access", read: "Read only", write: "Read and write" };
+
+/** A role-pack helper's birth: its role, first job (probation) and what it got. */
+export function BirthFacts({ setup }: { setup: HelperSetup }) {
+  const born = setup.bornAt ? new Date(setup.bornAt * 1000).toLocaleDateString() : "—";
+  const rows: [string, string][] = [
+    ["Role type", setup.roleLabel || setup.roleType || "—"],
+    ["Born", born],
+    ["First job", `${PROBATION[setup.probation] ?? "—"}${setup.firstJob ? ` · ${setup.firstJob}` : ""}`],
+    ["Second Brain", VAULT[setup.vault] ?? "—"],
+    ["Routine results", setup.reportTo === "chief" ? "To the chief; failures to you" : "To you"],
+    ["Kept skills", setup.pinned.join(", ") || "—"],
+  ];
+  return (
+    <section aria-label="Role pack" className="space-y-2">
+      <dl className="divide-y divide-line overflow-hidden rounded-card border border-line bg-card">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex gap-3 px-4 py-3">
+            <dt className="w-32 shrink-0 text-callout text-fg-3">{k}</dt>
+            <dd className="min-w-0 flex-1 wrap-break-word text-callout text-fg">{v}</dd>
+          </div>
+        ))}
+      </dl>
+      {setup.acceptance.length ? (
+        <ul className="list-disc space-y-1 pl-5 text-callout text-fg-2">
+          {setup.acceptance.map((check) => (
+            <li key={check}>{check}</li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+/** The tools a helper's role left out; the owner adds any back (or leaves it out again). Approvals don't change. */
+export function LeftOutTools({ profile, setup, onChanged }: { profile: string; setup: HelperSetup; onChanged: () => void }) {
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  if (!setup.toolsOff.length) return null;
+  return (
+    <section>
+      <h3 className="mb-2 text-callout font-medium text-fg-2">Left out for its role</h3>
+      <ul className="space-y-1.5">
+        {setup.toolsOff.map((t) => (
+          <li key={t.toolset} className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-card px-3 py-2">
+            <span className="text-callout text-fg">
+              {t.label} <span className="text-fg-3">{t.off ? "· left out" : "· added back"}</span>
+            </span>
+            <button
+              type="button"
+              disabled={busy !== ""}
+              className={btn("secondary", "sm")}
+              onClick={async () => {
+                setBusy(t.toolset);
+                setError("");
+                try {
+                  const res = await fleetApi.setTool(profile, t.toolset, t.off);
+                  if (!res.ok) throw new Error(res.error || "Couldn't change it.");
+                  onChanged();
+                } catch (e) {
+                  setError(friendlyError(e, "Couldn't change it."));
+                } finally {
+                  setBusy("");
+                }
+              }}
+            >
+              {busy === t.toolset ? "Saving…" : t.off ? "Add back" : "Leave out"}
+            </button>
+            {t.warning ? (
+              <p className="flex w-full items-start gap-2 text-callout text-warn">
+                <ShieldAlertIcon size={16} className="mt-0.5 shrink-0" />
+                <span>{t.warning}</span>
+              </p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {error ? (
+        <p role="alert" className="mt-2 text-callout text-danger">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** A helper made before role packs: the owner can turn on the app's mail and routine guards in its own runs. */
+export function GuardsRow({ profile, onChanged }: { profile: string; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <section className="space-y-2 rounded-card border border-line-2 bg-card px-3 py-3">
+      <p className="text-callout text-fg">
+        Ask before it sends mail or schedules a job that leaves the app, like the chief does. A job of its own that sends mail will then wait for you.
+      </p>
+      {error ? (
+        <p role="alert" className="text-callout text-danger">
+          {error}
+        </p>
+      ) : null}
+      <button
+        type="button"
+        disabled={busy}
+        className={btn("secondary", "md")}
+        onClick={async () => {
+          setBusy(true);
+          setError("");
+          try {
+            const res = await fleetApi.turnOnGuards(profile);
+            if (!res.ok) throw new Error(res.error || "Couldn't turn them on.");
+            onChanged();
+          } catch (e) {
+            setError(friendlyError(e, "Couldn't turn them on."));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? "Turning on…" : "Turn on the app's guards"}
+      </button>
+    </section>
   );
 }
 

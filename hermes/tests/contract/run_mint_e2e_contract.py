@@ -1,0 +1,678 @@
+"""End-to-end check of a fresh install minting its first helpers, against a real Hermes payload. No model, no network.
+
+    set HERMES_HOME=<work>\\profiles\\chief          (only its folder is used: the check makes its own sandbox beside it)
+    <payload python> hermes\\tests\\contract\\run_mint_e2e_contract.py <payload dir>
+
+Run by packaging/upstream/compat.py (the compat CI workflow and the release's compat run). It does what a new user's
+install does, in a sandbox where every home folder (LOCALAPPDATA, APPDATA, USERPROFILE, HOME, TEMP) is redirected:
+
+1. provision the chief as the desktop app does (provision.py), with a local endpoint as its model (127.0.0.1:9, never
+   called), a seeded SOUL, a new Second Brain and Fleet Health's jobs;
+2. mint one helper per role type through the `fleet_mint` tool, with the bridge's approval hook (Hermes's own
+   pre_tool_call dispatch) supplying the approval sheet; the writer's sheet carries the owner's write tick;
+3. in each helper's own Hermes scope: its skills and tools match its role, its role skills are pinned and the curator
+   window is 90 days, the bridge's worker hooks fire (routine and mail guards, the read-only Second Brain guard, the
+   skill-use observer) and the chief's fleet tools don't;
+4. complete the researcher's first card, send the reviewer's back, run the operator's routine once well and once
+   badly;
+5. back in the chief: routing and roster, the mint records, Fleet Health's skill-use events and new helpers, the
+   operator's result handed to the chief and its failure to the owner, a proposal's round trip, retire and restore;
+6. provision again (an app update): role-pack helpers keep their guards current, a helper made before role packs only
+   gains the 90-day window; the curator keeps the pinned role skills and honours the 90-day window;
+7. nothing was written outside the sandbox's Hermes root and temp folder.
+
+Exit 0 = the contract holds.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve()
+REPO = HERE.parents[3]
+PLUGINS = REPO / "hermes" / "plugins"
+PROVISION = REPO / "apps" / "desktop" / "python" / "provision.py"
+ROLES = ("researcher", "writer", "builder", "operator", "reviewer")
+HELPER = {role: f"{role[:5]}-desk" for role in ROLES}
+NAMES = {"researcher": "Ada", "writer": "Wren", "builder": "Bram", "operator": "Otto", "reviewer": "Rhea"}
+RUNBOOK = {
+    "researcher": "researcher-runbook",
+    "writer": "writer-runbook",
+    "builder": "builder-runbook",
+    "operator": "operator-runbook",
+    "reviewer": "reviewer-checklist",
+}
+DAY = 86400.0
+
+
+# ================================================================== the orchestrator
+
+
+def sandbox_env(sandbox: Path, payload: Path, home: Path) -> dict[str, str]:
+    keep = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() in {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "USERNAME"}
+    }
+    manifest = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))["runtime"]
+    pythonpath = os.pathsep.join([str(payload / manifest["sitePackages"]), str(payload / manifest["repoDir"])])
+    return {
+        **keep,
+        "HERMES_HOME": str(home),
+        "LOCALAPPDATA": str(sandbox / "appdata" / "Local"),
+        "APPDATA": str(sandbox / "appdata" / "Roaming"),
+        "USERPROFILE": str(sandbox / "home"),
+        "HOME": str(sandbox / "home"),
+        "TEMP": str(sandbox / "tmp"),
+        "TMP": str(sandbox / "tmp"),
+        "PYTHONPATH": pythonpath,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HERMES_DISABLE_TELEMETRY": "1",
+        "E2E_SANDBOX": str(sandbox),
+        "E2E_PAYLOAD": str(payload),
+    }
+
+
+def files_under(folder: Path) -> set[str]:
+    return {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()} if folder.exists() else set()
+
+
+def orchestrate(payload: Path) -> int:
+    given = Path(os.environ["HERMES_HOME"]).resolve()
+    sandbox = given.parent.parent / "mint-e2e"
+    shutil.rmtree(sandbox, ignore_errors=True)
+    for sub in ("appdata/Local", "appdata/Roaming", "home", "tmp"):
+        (sandbox / sub).mkdir(parents=True)
+    root = sandbox / "appdata" / "Local" / "hermes"
+    chief = root / "profiles" / "chief"
+    chief.mkdir(parents=True)
+    failures = 0
+
+    def child(phase: str, home: Path = chief, *extra: str) -> None:
+        nonlocal failures
+        env = sandbox_env(sandbox, payload, home)
+        proc = subprocess.run(
+            [sys.executable, "-B", str(HERE), "--phase", phase, *extra],
+            env=env,
+            cwd=str(sandbox / "tmp"),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=900,
+        )
+        lines = proc.stdout.splitlines()
+        for line in lines:
+            if line.startswith(("ok   ", "FAIL ")):
+                print(f"[{phase}{' ' + extra[0] if extra else ''}] {line}", flush=True)
+        failed = sum(1 for line in lines if line.startswith("FAIL "))
+        if proc.returncode != 0 and not failed:
+            print(f"FAIL [{phase}] exited {proc.returncode}\n{proc.stderr[-3000:]}", flush=True)
+            failed = 1
+        elif proc.returncode != 0:
+            print(proc.stderr[-1500:], flush=True)
+        failures += failed
+
+    child("provision")
+    child("chief")
+    child("mint")
+    for role in ROLES:
+        child("helper", root / "profiles" / HELPER[role], role)
+    child("after")
+    child("legacy")
+    child("provision", chief, "again")
+    child("tended")
+    child("curator", root / "profiles" / HELPER["researcher"])
+
+    # Nothing outside the Hermes root and the temp folder: the redirected home folders stay empty.
+    outside = {f"appdata/Local/{p}" for p in files_under(sandbox / "appdata" / "Local") if not p.startswith("hermes/")}
+    outside |= {f"appdata/Roaming/{p}" for p in files_under(sandbox / "appdata" / "Roaming")}
+    outside |= {f"home/{p}" for p in files_under(sandbox / "home")}
+    print(
+        ("ok   " if not outside else "FAIL ") + "nothing was written outside the Hermes root" + (f"  ({sorted(outside)[:20]})" if outside else ""), flush=True
+    )
+    failures += bool(outside)
+    print(f"{'passed' if not failures else f'{failures} check(s) failed'}", flush=True)
+    return 1 if failures else 0
+
+
+# ================================================================== the phases (each in its own process)
+
+failures: list[str] = []
+
+
+def check(name: str, cond: object, detail: object = "") -> None:
+    ok = bool(cond)
+    print(("ok   " if ok else "FAIL ") + name + (f"  ({str(detail)[:400]})" if detail and not ok else ""), flush=True)
+    if not ok:
+        failures.append(name)
+
+
+def sandbox() -> Path:
+    return Path(os.environ["E2E_SANDBOX"])
+
+
+def hermes_root() -> Path:
+    return sandbox() / "appdata" / "Local" / "hermes"
+
+
+def state_path() -> Path:
+    return sandbox() / "tmp" / "e2e-state.json"
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(**values) -> None:
+    state = load_state()
+    state.update(values)
+    state_path().write_text(json.dumps(state, indent=1), encoding="utf-8")
+
+
+def bridge():
+    """The bridge as Hermes loads it in this profile (discover_plugins: register() with the real plugin context)."""
+    from hermes_cli.plugins import discover_plugins
+
+    discover_plugins()
+    import importlib
+
+    names = [n for n in sys.modules if n.split(".")[-1].replace("-", "_") == "chief_dashboard_bridge"]
+    if not names:
+        raise RuntimeError("the bridge plugin wasn't loaded by Hermes")
+    package = names[0]
+    return lambda module: importlib.import_module(f"{package}.{module}")
+
+
+def soul_for(role: str) -> str:
+    name = NAMES[role]
+    return (
+        f"You are {name}, the team's {role}.\n\n"
+        f"## Job\nDo {role} work for the owner. Load skill `{RUNBOOK[role]}` for every card and follow it.\n\n"
+        "## Hard constraints\n- Work only in your working folder.\n- Ask before anything that sends, deletes, pays or changes access.\n\n"
+        "## Reporting and hand-off\nStatus, artifact paths, the checks you ran and their results, open questions. "
+        "Say reported, not verified, for anything nobody checked. Never widen your own authority. When told to stop, stop.\n\n"
+        f"## What you are not\nNot the coordinator, and not anything other than a {role}.\n\n"
+        "## When you disagree\nSay so once, with the reason, then ask one question.\n"
+    )
+
+
+def mint_args(role: str) -> dict:
+    args = {
+        "id": HELPER[role],
+        "display_name": NAMES[role],
+        "role": role.title(),
+        "description": f"The team's {role}.",
+        "role_type": role,
+        "use_for": f"{role} work the owner asks for",
+        "not_for": "anything another desk owns",
+        "acceptance": ["the output answers the brief", "every claim or change has its evidence"],
+        "first_task": f"A first small {role} job for the owner.",
+        "soul": soul_for(role),
+    }
+    if role == "writer":
+        args["vault"] = "write"  # a note-writing helper: the owner ticks write on the sheet
+    if role == "operator":
+        args["routine"] = {"name": "Otto: uptime", "schedule": "0 9 * * *", "prompt": "Check the site is up."}
+    return args
+
+
+def phase_provision(again: bool) -> None:
+    import runpy
+
+    home = Path(os.environ["HERMES_HOME"])
+    sys.argv = ["provision.py", "--plugins-src", str(PLUGINS), "--bridge-port", "17991"]
+    out = sandbox() / "tmp" / ("provision-again.json" if again else "provision.json")
+    import contextlib
+    import io
+
+    buffer = io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(buffer):
+        try:
+            runpy.run_path(str(PROVISION), run_name="__main__")
+        except SystemExit as exc:
+            code = exc.code or 0
+    out.write_text(buffer.getvalue(), encoding="utf-8")
+    result = json.loads(buffer.getvalue().strip().splitlines()[-1])
+    check("provisioning " + ("again " if again else "") + "succeeds", code == 0 and result.get("ok"), result)
+    import yaml
+
+    raw = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
+    check("the chief's curator window is 90 days", (raw.get("curator") or {}).get("archive_after_days") == 90, raw.get("curator"))
+    if again:
+        save_state(provisionedAgain=result.get("changed") or [])
+
+
+def phase_chief() -> None:
+    load = bridge()
+    providers, second_brain, learning, fleet = load("providers"), load("second_brain"), load("learning"), load("fleet")
+    check("the bridge's approval hook is registered in the chief", fleet.guard["active"] is True)
+    saved = providers.save_endpoint("Local model", "http://127.0.0.1:9/v1", "tiny-local", "")
+    check("the chief has a model (a local endpoint, never called)", saved.get("ok") is True, saved)
+    seeded = second_brain.seed_soul("chief")
+    check("the chief's SOUL is seeded", (Path(os.environ["HERMES_HOME"]) / "SOUL.md").is_file(), seeded)
+    vault = sandbox() / "Second Brain"  # the owner's own folder, outside Hermes
+    made = second_brain.setup(str(vault), "new")
+    check("a new Second Brain is set up", made.get("ok") is True, {k: made.get(k) for k in ("ok", "error")})
+    armed = learning.ensure()
+    check("Fleet Health's jobs are armed, the helper-results job with them", "Fleet: helper results" in armed.get("jobs", []), armed)
+    check("Fleet Health has a first report", learning.run_now().get("ok") is True)
+    save_state(vault=str(vault))
+
+
+def phase_mint() -> None:
+    load = bridge()
+    fleet, role_packs, data = load("fleet"), load("role_packs"), load("data")
+    from hermes_cli.plugins import get_pre_tool_call_directive
+
+    handler = {name: h for name, _s, h, _e in fleet.TOOLS}["fleet_mint"]
+    root = hermes_root()
+    bad = mint_args("researcher") | {"id": "bad-desk", "soul": soul_for("researcher") + "Use skill `ghost-skill` too.\n"}
+    refused = json.loads(handler(bad))
+    check("a SOUL naming a skill the bot won't have is refused", refused.get("ok") is False and "ghost-skill" in refused.get("error", ""), refused)
+    check("the refused mint left nothing behind", not (root / "profiles" / "bad-desk").exists() and role_packs.read_record("bad-desk") is None)
+    cards = {}
+    for role in ROLES:
+        args = mint_args(role)
+        action, sheet = get_pre_tool_call_directive("fleet_mint", args)
+        check(f"{role}: minting asks the owner on the approval sheet", action == "approve" and sheet, (action, sheet))
+        sheet = sheet or ""
+        pack = role_packs.pack(role)
+        level = "write" if role == "writer" else pack["vault"]
+        for line in (
+            f"Role type: {pack['label']}",
+            f"Use for: {args['use_for']}",
+            "Not for: anything another desk owns",
+            fleet.VAULT_SHEET[level],
+            "Tools left out: " + ", ".join(role_packs.toolset_label(t) for t in role_packs.tools_off(pack, level)),
+            "Its scheduled results: to the chief, who checks them; failures straight to you",
+            f"First job: {args['first_task']}",
+            "Done when 2: every claim or change has its evidence",
+        ):
+            check(f"{role}: the sheet says {line[:50]}", line in sheet, sheet[:600])
+        try:
+            made = (
+                fleet.mint(
+                    args["id"],
+                    args["display_name"],
+                    args["role"],
+                    args["description"],
+                    args["soul"],
+                    owner_signed=fleet._consented(),
+                    role_type=args["role_type"],
+                    use_for=args["use_for"],
+                    not_for=args["not_for"],
+                    acceptance=args["acceptance"],
+                    first_task=args["first_task"],
+                    vault=args.get("vault"),
+                    routine=args.get("routine"),
+                )
+                if role != "researcher"
+                else json.loads(handler(args))
+            )
+        except Exception as exc:  # the traceback, for the log
+            import traceback
+
+            traceback.print_exc()
+            made = {"ok": False, "error": repr(exc)}
+        check(f"{role}: minted", made.get("ok") is True, made)
+        if not made.get("ok"):
+            continue
+        home = root / "profiles" / HELPER[role]
+        record = role_packs.read_record(HELPER[role]) or {}
+        check(f"{role}: its mint record is written", record.get("roleType") == role and record.get("ownerApproved") is True, record)
+        check(
+            f"{role}: the record holds the SOUL's hash and template version",
+            record.get("soulSha256") == role_packs.soul_sha((home / "SOUL.md").read_text(encoding="utf-8")) and record.get("templateVersion") == 2,
+        )
+        check(f"{role}: the record holds the acceptance checks", record.get("acceptance") == args["acceptance"])
+        check(f"{role}: its Second Brain level is what the owner approved", record.get("vault") == level, record.get("vault"))
+        check(f"{role}: results go to the chief", record.get("reportTo") == "chief")
+        missing = [f for f in record.get("written", {}).get("files", []) if f.endswith("/") is False and not (home / f).exists()]
+        check(f"{role}: every file the record lists was written", not missing, missing)
+        card_id = (record.get("firstCard") or {}).get("id")
+        cards[role] = card_id
+        import sqlite3
+
+        conn = sqlite3.connect(root / "kanban.db")
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (card_id,)).fetchone()
+        conn.close()
+        check(f"{role}: its first card is on the board", row is not None and row["assignee"] == HELPER[role], dict(row) if row else card_id)
+        if row is not None:
+            check(
+                f"{role}: the first card is in goal mode with the checks", bool(row["goal_mode"]) and all(c in (row["body"] or "") for c in args["acceptance"])
+            )
+            check(f"{role}: the first card loads the role skill", RUNBOOK[role] in str(row["skills"] or ""), row["skills"])
+    workers = {w["id"]: w for w in fleet.roster()["workers"]}
+    for role in ROLES:
+        w = workers.get(HELPER[role], {})
+        check(f"{role}: routing text has use for and not for", "Use for:" in w.get("description", "") and "Not for:" in w.get("description", ""), w)
+        check(f"{role}: the roster shows its role type and probation", w.get("roleType") == role and w.get("probation") == "pending", w)
+    from hermes_cli.profiles import list_profiles
+
+    described = {p.name: p.description for p in list_profiles()}
+    check("Hermes's orchestrator sees the routing text", all("Use for:" in (described.get(HELPER[r]) or "") for r in ROLES), described)
+    people = {p["id"]: p for p in data.list_roster()["people"]}
+    check("the dashboard roster shows each helper's role type", all(people.get(HELPER[r], {}).get("roleType") == r for r in ROLES))
+    peek = data.profile_peek(HELPER["writer"])
+    check(
+        "the drawer shows the writer's birth facts",
+        (peek.get("setup") or {}).get("vault") == "write" and (peek.get("setup") or {}).get("guards") is True,
+        peek.get("setup"),
+    )
+    read_only = {t["toolset"]: t for t in ((data.profile_peek(HELPER["researcher"]).get("setup") or {}).get("toolsOff") or [])}
+    check(
+        "adding the terminal back to a read-only helper warns as plainly as the write tick",
+        (read_only.get("terminal") or {}).get("warning") == role_packs.TERMINAL_WARNING,
+        read_only,
+    )
+    save_state(cards=cards)
+
+
+def phase_helper(role: str) -> None:
+    home = Path(os.environ["HERMES_HOME"])
+    packs = json.loads((PLUGINS / "chief-dashboard-bridge" / "role_packs.json").read_text(encoding="utf-8"))
+    pack = packs["roles"][role]
+    level = "write" if role == "writer" else pack["vault"]
+    state = load_state()
+    from hermes_cli.config import load_config
+
+    config = load_config() or {}
+    # Skills: the role's, Hermes's essentials, and the Second Brain's at its level.
+    from tools.skills_tool import find_all_skills
+
+    names = {s.get("name") for s in find_all_skills()}
+    vault_read = {"second-brain", *packs["vaultReadSkills"]}
+    if level == "none":
+        expected_vault: set[str] = set()
+    elif level == "read":
+        expected_vault = vault_read
+    else:
+        expected_vault = vault_read | {"second-brain-writes"}
+    expected = {"hermes-agent", *pack["skills"]} | expected_vault
+    # Hermes seeds its own `hermes-agent` skill when a profile first runs; it may not be there yet.
+    names.discard("hermes-agent")
+    expected.discard("hermes-agent")
+    if level == "write":
+        check(f"{role}: has its skills, the write gate and the whole toolkit", expected <= names and len(names) > len(expected) + 5, sorted(expected - names))
+    else:
+        check(f"{role}: has exactly its skills", names == expected, {"extra": sorted(names - expected), "missing": sorted(expected - names)})
+    check(f"{role}: never the write gate unless ticked", ("second-brain-writes" in names) == (level == "write"))
+    # Tools: the role's preset, through Hermes's own resolution.
+    from tools.toolsets import _get_platform_tools
+
+    enabled = _get_platform_tools(config, "cli")
+    check(f"{role}: the tools its role never uses are left out", not (set(pack["toolsOff"]) & enabled), sorted(enabled))
+    check(f"{role}: it keeps its working tools", {"file", "skills", "memory"} <= enabled, sorted(enabled))
+    record = json.loads((hermes_root() / "fleet" / "records" / f"{home.name}.json").read_text(encoding="utf-8"))
+    if level == "read":
+        # Its file tools can't write into the Second Brain (vault_guard); the terminal could, so it starts without it.
+        check(f"{role}: read-only Second Brain, so no terminal", "terminal" not in enabled and "terminal" in record.get("toolsOff", []), sorted(enabled))
+    else:
+        check(f"{role}: its role's preset as it is (no read-only extras)", record.get("toolsOff") == pack["toolsOff"], record.get("toolsOff"))
+        if "terminal" not in pack["toolsOff"]:
+            check(f"{role}: keeps the terminal its role uses", "terminal" in enabled, sorted(enabled))
+    # Pins, locks and the curator window.
+    from agent.curator import get_archive_after_days
+    from tools.skill_usage import get_record
+
+    check(f"{role}: the curator window is 90 days", get_archive_after_days() == 90)
+    check(f"{role}: its role skills are pinned", all(get_record(s).get("pinned") for s in pack["pin"]), {s: get_record(s) for s in pack["pin"]})
+    if level == "read":
+        check(f"{role}: the shared Second Brain skills are locked in its scope", all(get_record(s).get("locked") for s in packs["vaultReadSkills"]))
+    # The bridge in worker mode: its hooks, and nothing of the chief's.
+    from hermes_cli.plugins import discover_plugins, get_pre_tool_call_directive
+
+    discover_plugins()
+    routine = {"action": "create", "name": "x", "schedule": "0 9 * * *", "prompt": "x", "deliver": "telegram:1"}
+    check(f"{role}: a job sending outside the app asks the owner", get_pre_tool_call_directive("cronjob_manage", routine)[0] == "approve")
+    mail = get_pre_tool_call_directive("execute_code", {"code": "post('https://gmail.googleapis.com/gmail/v1/users/me/messages/send')"})
+    check(f"{role}: mail asks the owner", mail[0] == "approve", mail)
+    check(f"{role}: the chief's fleet tools aren't its", get_pre_tool_call_directive("fleet_mint", mint_args(role))[0] is None)
+    vault = Path(state["vault"])
+    write = get_pre_tool_call_directive("write_file", {"path": str(vault / "x.md"), "content": "x"})
+    if level == "read":
+        check(f"{role}: it can't write into the Second Brain", write[0] == "block", write)
+    else:
+        check(f"{role}: the Second Brain guard leaves it alone", write[0] is None, write)
+    # A skill load is a skill-use event, with the version it loaded.
+    from tools.skills_tool import _skill_view_with_bump
+
+    card = state["cards"][role]
+    viewed = json.loads(_skill_view_with_bump({"name": RUNBOOK[role]}, task_id=card))
+    check(f"{role}: its runbook loads", viewed.get("success") is True, viewed)
+    events_file = hermes_root() / "learning" / "skill-events.jsonl"
+    events = [json.loads(line) for line in events_file.read_text(encoding="utf-8").splitlines()] if events_file.is_file() else []
+    mine = [e for e in events if e.get("profile") == home.name and e.get("skill") == RUNBOOK[role] and e.get("action") == "loaded"]
+    import hashlib
+
+    sha = hashlib.sha256((home / "skills" / "helper-role" / RUNBOOK[role] / "SKILL.md").read_bytes()).hexdigest()
+    check(f"{role}: the load was recorded with its version", mine and mine[-1].get("sha") == sha and mine[-1].get("task") == card, mine[-1:] or events[-3:])
+    # The first card: done for the researcher, sent back for the reviewer.
+    from hermes_cli import kanban_db
+
+    if role in ("researcher", "reviewer"):
+        from hermes_cli.kanban_db_connect import connect
+
+        conn = connect(hermes_root() / "kanban.db")
+        try:
+            claimed = kanban_db.claim_task(conn, card, claimer=home.name, expect_assignee=home.name)
+            check(f"{role}: claims its first card", claimed is not None)
+            run_id = getattr(claimed, "current_run_id", None)
+            if role == "researcher":
+                done = kanban_db.complete_task(conn, card, summary="Done: sources attached; both checks pass.", expected_run_id=run_id)
+                check(f"{role}: completes its first card", done is True)
+            else:
+                blocked = kanban_db.block_task(conn, card, reason="Needs the brief narrowed.", expected_run_id=run_id)
+                check(f"{role}: its first card comes back blocked", blocked is True)
+        finally:
+            conn.close()
+    # The operator's routine: one good run, one failed run.
+    if role == "operator":
+        from cron import jobs
+
+        with jobs.use_cron_store(home):
+            listed = jobs.list_jobs(include_disabled=True)
+            mine = [j for j in listed if j.get("name") == "Otto: uptime"]
+            check("operator: its routine exists, saved in the app", len(mine) == 1 and mine[0].get("deliver") == "local", listed)
+            if mine:
+                folder = jobs._job_output_dir(mine[0]["id"])
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "2030-01-01_09-00-00.md").write_text("# Cron Job: Otto: uptime\n\n## Response\n\nThe site is up; one slow page.\n", encoding="utf-8")
+                (folder / "2030-01-02_09-00-00.md").write_text("# Cron Job: Otto: uptime (FAILED)\n\n## Error\n\nTimeout.\n", encoding="utf-8")
+
+
+def phase_after() -> None:
+    load = bridge()
+    routines, outbox, learning, role_packs, fleet = load("routines"), load("outbox"), load("learning"), load("role_packs"), load("fleet")
+    root = hermes_root()
+    posted = routines.relay()
+    inbox = sorted((root / "fleet" / "inbox").glob("*.json"))
+    items = [json.loads(p.read_text(encoding="utf-8")) for p in inbox]
+    check("the operator's good run went to the chief", len(items) == 1 and "site is up" in items[0].get("text", ""), items)
+    rows = outbox.read_outbox()
+    failures_to_owner = [r for r in rows if r.get("failure") and (r.get("routine") or {}).get("profile") == HELPER["operator"]]
+    check("its failed run went straight to the owner", posted == 1 and len(failures_to_owner) == 1, rows[-3:])
+    check("its good run did not go to the owner", not any("site is up" in str(r.get("message")) for r in rows))
+    # The chief's job reads them through its wake gate (Hermes's own script runner and gate).
+    from cron.scheduler_prompt import _parse_wake_gate
+    from cron.scheduler_script import _run_job_script
+
+    ran, output = _run_job_script("helper_results.py")
+    check("the chief's helper-results job hands the result over", ran and "site is up" in output and _parse_wake_gate(output) is True, output[-500:])
+    ran, output = _run_job_script("helper_results.py")
+    check("with nothing waiting, the chief isn't woken (no model call)", ran and _parse_wake_gate(output) is False, output[-300:])
+    from cron import jobs
+
+    with jobs.use_cron_store(Path(os.environ["HERMES_HOME"])):
+        chief_jobs = {j.get("name"): j for j in jobs.list_jobs(include_disabled=True)}
+    job = chief_jobs.get("Fleet: helper results") or {}
+    check("the helper-results job is gated by its script", job.get("script") == "helper_results.py" and not job.get("no_agent"), job)
+    check("the weekly distill reads the new helpers", "newHelpers" in str((chief_jobs.get("Fleet: lessons distill (weekly)") or {}).get("prompt")))
+    # Fleet Health: skill use joined to versions, new helpers and their probation.
+    learning.run_now()
+    report = json.loads((root / "learning" / "report.json").read_text(encoding="utf-8"))
+    helpers = {h["desk"]: h for h in report.get("newHelpers") or []}
+    check("Fleet Health lists every new helper", set(helpers) == set(HELPER.values()), sorted(helpers))
+    research = helpers.get(HELPER["researcher"], {})
+    check("the researcher passed its first job", research.get("probation") == "passed" and research.get("daysToFirstDone") is not None, research)
+    review = helpers.get(HELPER["reviewer"], {})
+    check("the reviewer's first job needs work, with its rework counted", review.get("probation") == "needs work" and review.get("rework", 0) >= 1, review)
+    check("the others are still on their first job", all(helpers.get(HELPER[r], {}).get("probation") == "pending" for r in ("writer", "builder", "operator")))
+    check(
+        "each helper's role skill shows as loaded and kept",
+        all(all(s["loaded"] and s["present"] and s["pinned"] for s in h["roleSkills"][:1]) for h in helpers.values()),
+        helpers,
+    )
+    use = {(u["profile"], u["skill"]): u for u in report.get("skillUse") or []}
+    research_use = use.get((HELPER["researcher"], "researcher-runbook")) or {}
+    check("skill use names the recorded version", research_use.get("loads30d", 0) >= 1 and research_use.get("version") is not None, research_use)
+    check("no new-helper flags on day one", not [f for f in report.get("flags") or [] if f.get("kind") == "helper"], report.get("flags"))
+    # A proposal's round trip: the distill proposes a template change, the owner approves, the chief edits fleet-builder.
+    import hashlib
+
+    item = {
+        "id": "20300101-1",
+        "kind": "template",
+        "target": "fleet-builder",
+        "change": "Ask for the first job before the SOUL.",
+        "why": "The reviewer's first card came back.",
+    }
+    (root / "learning" / "proposals.json").write_text(json.dumps({"items": [item]}), encoding="utf-8")
+    learning.run_now()
+    report = json.loads((root / "learning" / "report.json").read_text(encoding="utf-8"))
+    check("the proposal is open in Fleet Health", [p.get("status") for p in report.get("proposals") or []] == ["open"], report.get("proposals"))
+    fields = [item["id"], item["kind"], item["target"], item["change"], "", item["why"]]
+    digest = hashlib.sha256(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    decided_at = time.time() - 2
+    (root / "learning" / "decisions.json").write_text(
+        json.dumps({"items": {item["id"]: {"decision": "approve", "at": decided_at, "proposalHash": digest}}}), encoding="utf-8"
+    )
+    skill = Path(os.environ["HERMES_HOME"]) / "skills" / "autonomous-ai-agents" / "fleet-builder" / "SKILL.md"
+    skill.write_text(skill.read_text(encoding="utf-8") + "\n- Ask for the first job before drafting the SOUL.\n", encoding="utf-8")
+    learning.run_now()
+    report = json.loads((root / "learning" / "report.json").read_text(encoding="utf-8"))
+    proposal = (report.get("proposals") or [{}])[0]
+    check(
+        "the approved proposal is sent to the chief and its edit observed",
+        proposal.get("status") == "sent to the chief" and proposal.get("editVersion"),
+        proposal,
+    )
+    # Retire and restore keep the record with the bot.
+    retired = fleet.retire(HELPER["builder"], owner_confirmed=True)
+    check("a retired helper's record leaves the live folder", retired.get("ok") and role_packs.read_record(HELPER["builder"]) is None, retired)
+    restored = fleet.restore(retired["archive"])
+    check(
+        "restoring it brings the record back", restored.get("ok") and (role_packs.read_record(HELPER["builder"]) or {}).get("roleType") == "builder", restored
+    )
+
+
+def phase_legacy() -> None:
+    """A helper made before role packs: created the way 0.1.58 minted (no record, the Second Brain shared whole)."""
+    load = bridge()
+    second_brain = load("second_brain")
+    from hermes_cli.profiles import create_profile
+
+    home = Path(create_profile("old-desk", no_alias=True, no_skills=True, description="An older helper."))
+    shared = second_brain.share_with(home)
+    import yaml
+
+    cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
+    external = (cfg.get("skills") or {}).get("external_dirs") or []
+    check("a helper without a record keeps the old Second Brain sharing", shared and any(str(e).endswith("obsidian-second-brain") for e in external), external)
+    check("and has no write guard taken away", (home / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").is_file())
+    save_state(legacyConfig=cfg)
+
+
+def phase_tended() -> None:
+    import yaml
+
+    root = hermes_root()
+    state = load_state()
+    old = yaml.safe_load((root / "profiles" / "old-desk" / "config.yaml").read_text(encoding="utf-8")) or {}
+    before = dict(state.get("legacyConfig") or {})
+    check("an update gives the older helper the 90-day window", (old.get("curator") or {}).get("archive_after_days") == 90, old.get("curator"))
+    old.pop("curator", None)
+    before.pop("curator", None)
+    check("and changes nothing else in it", old == before, {"now": old, "before": before})
+    check("it doesn't gain the guards without the owner", not (root / "profiles" / "old-desk" / "plugins").exists())
+    for role in ROLES:
+        home = root / "profiles" / HELPER[role]
+        cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
+        entry = ((cfg.get("plugins") or {}).get("entries") or {}).get("chief-dashboard-bridge") or {}
+        check(
+            f"{role}: keeps its worker-mode guards after the update",
+            (entry.get("settings") or {}).get("mode") == "worker" and (home / "plugins" / "chief-dashboard-bridge" / "role_packs.py").is_file(),
+        )
+        check(f"{role}: its tool preset survives the update", (cfg.get("agent") or {}).get("disabled_toolsets"))
+
+
+def phase_curator() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agent.curator import apply_automatic_transitions
+    from tools import skill_usage
+
+    home = Path(os.environ["HERMES_HOME"])
+    scratch = home / "skills" / "scratch-notes" / "SKILL.md"
+    scratch.parent.mkdir(parents=True, exist_ok=True)
+    scratch.write_text("---\nname: scratch-notes\ndescription: Scratch notes the helper made.\n---\n\n# Scratch\n", encoding="utf-8")
+    # Made by its own background review: the kind of skill Hermes's curator manages.
+    skill_usage.record_created("scratch-notes", agent_created=True)
+    skill_usage.bump_use("scratch-notes")
+    now = datetime.now(UTC)
+    apply_automatic_transitions(now=now + timedelta(days=60))
+    check(
+        "an unused skill is still kept after 60 days (the 90-day window)",
+        skill_usage.get_record("scratch-notes").get("state") != "archived",
+        skill_usage.get_record("scratch-notes"),
+    )
+    apply_automatic_transitions(now=now + timedelta(days=200))
+    check("after 90 days it is put away", skill_usage.get_record("scratch-notes").get("state") == "archived", skill_usage.get_record("scratch-notes"))
+    role = skill_usage.get_record("researcher-runbook")
+    check(
+        "the pinned role skill is never put away",
+        role.get("pinned") and role.get("state") != "archived" and (home / "skills" / "helper-role" / "researcher-runbook" / "SKILL.md").is_file(),
+        role,
+    )
+
+
+def run_phase(phase: str, extra: list[str]) -> int:
+    live = Path(os.environ.get("E2E_SANDBOX", "")).resolve()
+    home = Path(os.environ["HERMES_HOME"]).resolve()
+    assert live in home.parents, "refusing: HERMES_HOME is outside the sandbox"
+    if phase == "provision":
+        phase_provision(bool(extra))
+    elif phase == "chief":
+        phase_chief()
+    elif phase == "mint":
+        phase_mint()
+    elif phase == "helper":
+        phase_helper(extra[0])
+    elif phase == "after":
+        phase_after()
+    elif phase == "legacy":
+        phase_legacy()
+    elif phase == "tended":
+        phase_tended()
+    elif phase == "curator":
+        phase_curator()
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "--phase":
+        sys.exit(run_phase(sys.argv[2], sys.argv[3:]))
+    sys.exit(orchestrate(Path(sys.argv[1]).resolve()))

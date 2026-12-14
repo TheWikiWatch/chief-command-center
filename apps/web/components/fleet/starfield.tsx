@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 
 import { useFaceClock } from "@/lib/face-clock";
 import { useFxPrefs } from "@/lib/fx-prefs";
+import { useDecorPaused } from "@/lib/motion";
 
 type Star = { x: number; y: number; z: number; tw: number; hue: number };
 
@@ -20,14 +21,16 @@ function seeded(n: number, seed = 7) {
 /**
  * Canvas starfield behind the orbits (VISUAL-OVERHAUL §4.4). Twinkles and drifts with the
  * pointer (desktop) or device tilt (Android). Drawn on the shared face clock, so it pauses
- * when hidden and runs at 30fps on the phone. Ambient Off draws one static frame.
+ * when hidden and runs at 30fps on the phone. Ambient Off draws one static frame, and so does a window in the
+ * background or reduced motion (lib/motion.ts useDecorPaused).
  */
 export function Starfield({ count = 140, className = "" }: { count?: number; className?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const stars = useRef<Star[]>(seeded(count));
   const tilt = useRef({ x: 0, y: 0, tx: 0, ty: 0 });
   const { ambient } = useFxPrefs();
-  const live = ambient !== "off";
+  const paused = useDecorPaused();
+  const live = ambient !== "off" && !paused;
 
   useEffect(() => {
     if (!live) return;
