@@ -1,0 +1,517 @@
+"""Unit tests for the compat breakaway job harness and first-card end-to-end contract harness."""
+
+from __future__ import annotations
+
+import ast
+import ctypes
+import importlib.util
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import types
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = ROOT / "hermes" / "tests" / ".runtime"
+
+
+def _load(name: str, rel: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+compat = _load("compat_under_test", "packaging/upstream/compat.py")
+harness = _load("first_card_harness_under_test", "hermes/tests/contract/first_card_harness.py")
+
+
+def _make_kanban_db(path: Path, card_id: str = "t_first", assignee: str = "resea-desk", status: str = "ready") -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                assignee TEXT,
+                completed_at REAL,
+                current_run_id INTEGER,
+                last_failure_error TEXT
+            );
+            CREATE TABLE task_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                status TEXT,
+                outcome TEXT,
+                summary TEXT,
+                error TEXT,
+                ended_at REAL
+            );
+            CREATE TABLE task_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                kind TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO tasks (id, status, assignee, completed_at, current_run_id, last_failure_error) VALUES (?, ?, ?, NULL, NULL, NULL)",
+            (card_id, status, assignee),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _mark_card_done(path: Path, card_id: str, summary: str = harness.HANDOFF_SUMMARY) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        cur = conn.execute(
+            "INSERT INTO task_runs (task_id, status, outcome, summary, error, ended_at) VALUES (?, 'completed', 'completed', ?, NULL, 1000.0)",
+            (card_id, summary),
+        )
+        run_id = cur.lastrowid
+        conn.execute("UPDATE tasks SET status = 'done', completed_at = 1000.0, current_run_id = ? WHERE id = ?", (run_id, card_id))
+        conn.execute("INSERT INTO task_events (task_id, kind) VALUES (?, 'claimed')", (card_id,))
+        conn.execute("INSERT INTO task_events (task_id, kind) VALUES (?, 'completed')", (card_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class CompatBreakawayHarnessTests(unittest.TestCase):
+    def test_windows_breakaway_probe_handles_refusal_and_success(self):
+        if os.name != "nt":
+            self.assertEqual(compat.windows_breakaway_available(), (True, "posix"))
+            return
+        ok, detail = compat.windows_breakaway_available(sys.executable)
+        self.assertIsInstance(ok, bool)
+        self.assertTrue(detail)
+
+        denied = PermissionError(13, "Access is denied")
+        denied.winerror = 5
+        with mock.patch.object(compat.subprocess, "run", side_effect=denied):
+            self.assertEqual(compat.windows_breakaway_available(sys.executable), (False, "WinError 5: Access is denied"))
+
+        with mock.patch.object(compat.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)):
+            self.assertEqual(compat.windows_breakaway_available(sys.executable), (True, "ok"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Objects are Windows-only")
+    def test_create_breakaway_job_sets_kill_on_close_and_breakaway_ok(self):
+        from ctypes import wintypes
+
+        class _BasicLimit(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _ExtendedLimit(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimit),
+                ("IoInfo", ctypes.c_ulonglong * 6),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+
+        job = compat.create_breakaway_job()
+        try:
+            info = _ExtendedLimit()
+            returned = wintypes.DWORD()
+            ok = kernel32.QueryInformationJobObject(
+                job,
+                compat.JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+                ctypes.byref(returned),
+            )
+            self.assertTrue(ok, f"QueryInformationJobObject failed: {ctypes.get_last_error()}")
+            flags = info.BasicLimitInformation.LimitFlags
+            expected = compat.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | compat.JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            self.assertEqual(flags & expected, expected)
+        finally:
+            compat._close_win_handle(job)
+
+    def test_run_propagates_breakaway_availability_and_falls_back_cleanly(self):
+        cmd = [sys.executable, "-B", "-c", f"import os; print(os.environ.get({compat.BREAKAWAY_ENV!r}, ''))"]
+        with mock.patch.object(compat, "windows_breakaway_available", return_value=(False, "WinError 5: Access is denied")):
+            ok, out = compat.run(cmd, dict(os.environ), timeout=30, allow_breakaway_job=True)
+        self.assertTrue(ok, out)
+        self.assertEqual(out.strip(), "0")
+
+        # If breakaway probe passes but job assignment raises OSError, compat.run degrades cleanly to plain subprocess.
+        with (
+            mock.patch.object(compat, "windows_breakaway_available", return_value=(True, "ok")),
+            mock.patch.object(compat, "_run_in_breakaway_job", side_effect=PermissionError("refused")),
+        ):
+            ok, out = compat.run(cmd, dict(os.environ), timeout=30, allow_breakaway_job=True)
+        self.assertTrue(ok, out)
+        expected = "0" if os.name == "nt" else "1"
+        self.assertEqual(out.strip(), expected)
+
+    def test_compat_keeps_seventeen_checks_and_enables_breakaway_job_for_mint_e2e(self):
+        source = (ROOT / "packaging" / "upstream" / "compat.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        check_calls = []
+        result_appends = 0
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "check":
+                if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    check_calls.append(node.args[0].value)
+                elif node.args:
+                    check_calls.append("<dynamic>")
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "append"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "results"
+            ):
+                result_appends += 1
+        # 16 `check(...)` calls + 1 direct `results.append(("private Hermes names used (review)", ...))` = 17.
+        # (The other `results.append` is inside `def check` itself.)
+        self.assertEqual(len(check_calls), 16, check_calls)
+        self.assertEqual(result_appends, 2)
+        self.assertIn('contract("run_mint_e2e_contract.py", breakaway_job=True)', source)
+
+
+class LoopbackCardModelTests(unittest.TestCase):
+    def _post_json(self, url: str, body: dict) -> tuple[str, bytes]:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as res:
+            return res.headers.get("Content-Type", ""), res.read()
+
+    def test_models_worker_turns_streaming_deferred_and_goal_judge(self):
+        with harness.LoopbackCardModel() as model:
+            with urllib.request.urlopen(f"{model.base_url}/models", timeout=5) as res:
+                models = json.loads(res.read())
+            self.assertEqual(models["data"][0]["id"], harness.MODEL_ID)
+
+            # 1) Eager kanban_complete (non-streaming)
+            ctype, raw = self._post_json(
+                f"{model.base_url}/chat/completions",
+                {
+                    "model": harness.MODEL_ID,
+                    "messages": [{"role": "user", "content": "# Kanban task t1: First job\nwork kanban task t1"}],
+                    "tools": [{"type": "function", "function": {"name": "kanban_complete"}}],
+                    "stream": False,
+                },
+            )
+            self.assertIn("application/json", ctype)
+            data = json.loads(raw)
+            tc = data["choices"][0]["message"]["tool_calls"][0]
+            self.assertEqual(tc["function"]["name"], "kanban_complete")
+            self.assertEqual(json.loads(tc["function"]["arguments"])["summary"], harness.HANDOFF_SUMMARY)
+
+            # 2) Deferred kanban_complete wrapped in tool_call (streaming SSE)
+            ctype, raw = self._post_json(
+                f"{model.base_url}/chat/completions",
+                {
+                    "model": harness.MODEL_ID,
+                    "messages": [{"role": "user", "content": "work kanban task t1"}],
+                    "tools": [{"type": "function", "function": {"name": "tool_call"}}],
+                    "stream": True,
+                },
+            )
+            self.assertIn("text/event-stream", ctype)
+            text = raw.decode("utf-8")
+            self.assertIn("data: [DONE]", text)
+            self.assertIn('"name": "tool_call"', text)
+            self.assertIn("kanban_complete", text)
+
+            # 3) Post-tool final assistant reply
+            _ctype, raw = self._post_json(
+                f"{model.base_url}/chat/completions",
+                {
+                    "model": harness.MODEL_ID,
+                    "messages": [
+                        {"role": "user", "content": "work kanban task t1"},
+                        {"role": "assistant", "content": None, "tool_calls": [tc]},
+                        {"role": "tool", "tool_call_id": tc["id"], "content": '{"ok": true, "status": "done"}'},
+                    ],
+                    "stream": False,
+                },
+            )
+            final = json.loads(raw)["choices"][0]
+            self.assertEqual(final["finish_reason"], "stop")
+            self.assertEqual(final["message"]["content"], harness.HANDOFF_SUMMARY)
+
+            # 4) Goal-mode judge prompt returns JSON {"verdict": "done", ...}
+            _ctype, raw = self._post_json(
+                f"{model.base_url}/chat/completions",
+                {
+                    "model": harness.MODEL_ID,
+                    "messages": [
+                        {"role": "system", "content": "You are a strict judge evaluating whether an autonomous agent has achieved a user's stated goal."},
+                        {"role": "user", "content": "Goal:\nFirst job\n\nAgent's most recent response:\nDone\n\nIs the goal satisfied?"},
+                    ],
+                    "stream": False,
+                },
+            )
+            verdict = json.loads(json.loads(raw)["choices"][0]["message"]["content"])
+            self.assertEqual(verdict["verdict"], "done")
+            # 5) Auxiliary non-tool call (e.g. auto-title) gets plain text without counting as a worker turn
+            _ctype, raw = self._post_json(
+                f"{model.base_url}/chat/completions",
+                {
+                    "model": harness.MODEL_ID,
+                    "messages": [{"role": "user", "content": "Generate a 3-word title for this session."}],
+                    "stream": False,
+                },
+            )
+            aux = json.loads(raw)["choices"][0]
+            self.assertEqual(aux["finish_reason"], "stop")
+            self.assertIsInstance(aux["message"]["content"], str)
+            self.assertEqual(model.worker_calls, 3)
+            self.assertEqual(model.complete_tool_calls, 2)
+            self.assertEqual(model.judge_calls, 1)
+
+
+class FirstCardHarnessLogicTests(unittest.TestCase):
+    def setUp(self):
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=RUNTIME)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.helper_home = self.root / "profiles" / "resea-desk"
+        self.chief_home = self.root / "profiles" / "chief"
+        self.helper_home.mkdir(parents=True)
+        self.chief_home.mkdir(parents=True)
+        self.lock_dir = self.root / "locks"
+        self.log_path = self.root / "gw.log"
+        self.db_path = self.root / "kanban.db"
+        _make_kanban_db(self.db_path)
+
+    def test_config_context_managers_rewrite_and_restore_even_on_error(self):
+        helper_cfg = self.helper_home / "config.yaml"
+        original_helper = "providers:\n  local-model:\n    base_url: http://127.0.0.1:9/v1\nmodel:\n  provider: local-model\n"
+        helper_cfg.write_text(original_helper, encoding="utf-8", newline="\n")
+
+        with self.assertRaises(RuntimeError):
+            with harness.with_helper_model_url(helper_cfg, "http://127.0.0.1:9/v1", "http://127.0.0.1:19999/v1"):
+                self.assertIn("http://127.0.0.1:19999/v1", helper_cfg.read_text(encoding="utf-8"))
+                raise RuntimeError("boom")
+        self.assertEqual(helper_cfg.read_text(encoding="utf-8"), original_helper)
+
+        chief_cfg = self.chief_home / "config.yaml"
+        original_chief = "model:\n  provider: local-model\n"
+        chief_cfg.write_text(original_chief, encoding="utf-8", newline="\n")
+        with harness.with_dispatch_profiles(chief_cfg, ["resea-desk"]):
+            self.assertIn("dispatch_profiles", chief_cfg.read_text(encoding="utf-8"))
+            self.assertIn("resea-desk", chief_cfg.read_text(encoding="utf-8"))
+        self.assertEqual(chief_cfg.read_text(encoding="utf-8"), original_chief)
+
+    def test_helper_gateway_command_env_and_early_exit(self):
+        class _DeadProc:
+            pid = 99999
+            returncode = 78
+
+            def poll(self):
+                return 78
+
+            def wait(self, timeout=None):
+                return 78
+
+        gw = harness.HelperGateway(
+            python_exe=sys.executable,
+            helper_home=self.helper_home,
+            hermes_root=self.root,
+            lock_dir=self.lock_dir,
+            log_path=self.log_path,
+            env={"PATH": os.environ.get("PATH", "")},
+            listen_port=18123,
+            popen_fn=lambda *a, **kw: _DeadProc(),
+        )
+        cmd = gw.command()
+        self.assertIn("--force", cmd)
+        self.assertIn("--sessions-only", cmd)
+        self.assertIn("127.0.0.1:18123", cmd)
+        gw_env = gw.gateway_env()
+        self.assertEqual(gw_env["HERMES_HOME"], str(self.helper_home))
+        self.assertEqual(gw_env["HERMES_KANBAN_DISPATCH_IN_GATEWAY"], "0")
+        with gw:
+            ok, reason = gw.wait_ready(timeout=2.0, poll_interval=0.05)
+        self.assertFalse(ok)
+        self.assertIn("exited early (78)", reason)
+
+    def test_run_first_card_e2e_primary_gateway_path(self):
+        class _FakeGateway(harness.HelperGateway):
+            def start(self):
+                return self
+
+            def wait_ready(self, timeout=90.0, poll_interval=0.5):
+                return True, "ready"
+
+            def stop(self):
+                pass
+
+        model = harness.LoopbackCardModel()
+
+        def _fake_dispatch(db_path: Path):
+            model.worker_calls += 1
+            model.complete_tool_calls += 1
+            _mark_card_done(db_path, "t_first")
+            return types.SimpleNamespace(spawned=[("t_first", "resea-desk", str(self.helper_home))], auto_blocked=[])
+
+        outcome = harness.run_first_card_e2e(
+            card_id="t_first",
+            helper_id="resea-desk",
+            helper_home=self.helper_home,
+            hermes_root=self.root,
+            lock_dir=self.lock_dir,
+            log_path=self.log_path,
+            model=model,
+            env={},
+            gateway_cls=_FakeGateway,
+            dispatch_fn=_fake_dispatch,
+            card_timeout=5.0,
+        )
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertEqual(outcome["mode"], "gateway")
+        self.assertEqual(outcome["status"], "done")
+        self.assertTrue(outcome["spawned"])
+
+    def test_run_first_card_e2e_uses_in_process_fallback_on_breakaway_error(self):
+        class _FakeGateway(harness.HelperGateway):
+            def start(self):
+                return self
+
+            def wait_ready(self, timeout=90.0, poll_interval=0.5):
+                return True, "ready"
+
+            def stop(self):
+                pass
+
+        model = harness.LoopbackCardModel()
+
+        def _failing_dispatch(db_path: Path):
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute("UPDATE tasks SET status = 'blocked' WHERE id = 't_first'")
+                conn.commit()
+            finally:
+                conn.close()
+            return types.SimpleNamespace(spawned=[("t_first", "resea-desk", str(self.helper_home))], auto_blocked=[])
+
+        fallback_reasons: list[str] = []
+
+        def _fallback(reason: str) -> tuple[bool, str]:
+            fallback_reasons.append(reason)
+            model.worker_calls += 1
+            model.complete_tool_calls += 1
+            _mark_card_done(self.db_path, "t_first")
+            return True, "completed in-process"
+
+        with mock.patch.object(harness, "_read_worker_log_tail", return_value="Gateway inaccessible: windows_breakaway_unavailable (WinError 5)"):
+            outcome = harness.run_first_card_e2e(
+                card_id="t_first",
+                helper_id="resea-desk",
+                helper_home=self.helper_home,
+                hermes_root=self.root,
+                lock_dir=self.lock_dir,
+                log_path=self.log_path,
+                model=model,
+                env={},
+                gateway_cls=_FakeGateway,
+                dispatch_fn=_failing_dispatch,
+                fallback_runner=_fallback,
+                card_timeout=5.0,
+            )
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertEqual(outcome["mode"], "in_process_fallback")
+        self.assertEqual(outcome["status"], "done")
+        self.assertEqual(len(fallback_reasons), 1)
+        self.assertIn(harness.BREAKAWAY_MARKER, fallback_reasons[0])
+
+    def test_run_first_card_e2e_fails_when_card_completes_without_model_call(self):
+        class _FakeGateway(harness.HelperGateway):
+            def start(self):
+                return self
+
+            def wait_ready(self, timeout=90.0, poll_interval=0.5):
+                return True, "ready"
+
+            def stop(self):
+                pass
+
+        model = harness.LoopbackCardModel()
+
+        def _cheat_dispatch(db_path: Path):
+            # Mutates SQLite directly without calling the test model — must FAIL!
+            _mark_card_done(db_path, "t_first")
+            return types.SimpleNamespace(spawned=[("t_first", "resea-desk", str(self.helper_home))], auto_blocked=[])
+
+        outcome = harness.run_first_card_e2e(
+            card_id="t_first",
+            helper_id="resea-desk",
+            helper_home=self.helper_home,
+            hermes_root=self.root,
+            lock_dir=self.lock_dir,
+            log_path=self.log_path,
+            model=model,
+            env={},
+            gateway_cls=_FakeGateway,
+            dispatch_fn=_cheat_dispatch,
+            card_timeout=5.0,
+        )
+        self.assertFalse(outcome["ok"], "direct SQLite completion without model call must not pass")
+
+
+class MintE2EContractStaticTests(unittest.TestCase):
+    def test_contract_preserves_item6_guards_and_wires_first_card_phase(self):
+        path = ROOT / "hermes" / "tests" / "contract" / "run_mint_e2e_contract.py"
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        funcs = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+
+        # Item 6's MCP and third-party plugin write-guard assertions stay intact.
+        self.assertIn("mcp__obsidian__append_note", source)
+        self.assertIn("other_plugin_write_note", source)
+        self.assertIn("phase_first_card", funcs)
+        self.assertIn("phase_first_card_fallback_worker", funcs)
+
+        # phase_first_card runs after helper checks and before addback/vault/after.
+        orch_src = ast.get_source_segment(source, funcs["orchestrate"]) or ""
+        self.assertLess(orch_src.index('child("helper"'), orch_src.index('child("first_card")'))
+        self.assertLess(orch_src.index('child("first_card")'), orch_src.index('child("addback")'))
+
+        # phase_helper no longer fakes researcher completion via direct kanban_db.complete_task.
+        helper_src = ast.get_source_segment(source, funcs["phase_helper"]) or ""
+        self.assertNotIn("complete_task", helper_src)
+        self.assertIn("block_task", helper_src)
+
+
+if __name__ == "__main__":
+    unittest.main()

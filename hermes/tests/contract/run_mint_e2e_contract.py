@@ -1,4 +1,4 @@
-"""End-to-end check of a fresh install minting its first helpers, against a real Hermes payload. No model, no network.
+"""End-to-end check of a fresh install minting its first helpers and running a helper's first card, against a real Hermes payload. Loopback test model only, no network.
 
     set HERMES_HOME=<work>\\profiles\\chief          (only its folder is used: the check makes its own sandbox beside it)
     <payload python> hermes\\tests\\contract\\run_mint_e2e_contract.py <payload dir>
@@ -7,7 +7,7 @@ Run by packaging/upstream/compat.py (the compat CI workflow and the release's co
 install does, in a sandbox where every home folder (LOCALAPPDATA, APPDATA, USERPROFILE, HOME, TEMP) is redirected:
 
 1. provision the chief as the desktop app does (provision.py), with a local endpoint as its model (127.0.0.1:9, never
-   called), a seeded SOUL, a new Second Brain and Fleet Health's jobs;
+   called outside the first-card phase), a seeded SOUL, a new Second Brain and Fleet Health's jobs;
 2. mint one helper per role type through the `fleet_mint` tool, with the bridge's approval hook (Hermes's own
    pre_tool_call dispatch) supplying the approval sheet; the writer's sheet carries the owner's write tick;
 3. in each helper's own Hermes scope: its skills and tools match its role, its role skills are pinned and the curator
@@ -17,8 +17,10 @@ install does, in a sandbox where every home folder (LOCALAPPDATA, APPDATA, USERP
    researcher's terminal (added back by hand, as 0.1.59 allowed) and its code (Python, a program it starts, the
    sandbox's terminal) can't write into the Second Brain, while it still reads there; the writer, which the owner
    ticked for write access and gave the terminal and code execution, writes there by both;
-5. complete the researcher's first card, send the reviewer's back, run the operator's routine once well and once
-   badly;
+5. run the researcher's first card end to end against a local loopback test model (Hermes's kanban dispatcher ->
+   worker client -> helper gateway -> managed worker -> `kanban_complete` + goal-mode judge, with a documented
+   test-only in-process fallback if an enclosing job blocks gateway startup), send the reviewer's back, run the
+   operator's routine once well and once badly;
 6. back in the chief: routing and roster, the mint records, Fleet Health's skill-use events and new helpers, the
    operator's result handed to the chief and its failure to the owner, a proposal's round trip, retire and restore;
 7. provision again (an app update): role-pack helpers keep their guards current, a helper made before role packs only
@@ -81,6 +83,11 @@ def sandbox_env(sandbox: Path, payload: Path, home: Path) -> dict[str, str]:
         "HERMES_DISABLE_TELEMETRY": "1",
         "E2E_SANDBOX": str(sandbox),
         "E2E_PAYLOAD": str(payload),
+        **(
+            {"COMPAT_WINDOWS_BREAKAWAY_AVAILABLE": os.environ["COMPAT_WINDOWS_BREAKAWAY_AVAILABLE"]}
+            if "COMPAT_WINDOWS_BREAKAWAY_AVAILABLE" in os.environ
+            else {}
+        ),
     }
 
 
@@ -129,6 +136,7 @@ def orchestrate(payload: Path) -> int:
     child("mint")
     for role in ROLES:
         child("helper", root / "profiles" / HELPER[role], role)
+    child("first_card")
     child("addback")
     for role in ("researcher", "writer"):
         child("vault", root / "profiles" / HELPER[role], role)
@@ -480,10 +488,10 @@ def phase_helper(role: str) -> None:
 
     sha = hashlib.sha256((home / "skills" / "helper-role" / RUNBOOK[role] / "SKILL.md").read_bytes()).hexdigest()
     check(f"{role}: the load was recorded with its version", mine and mine[-1].get("sha") == sha and mine[-1].get("task") == card, mine[-1:] or events[-3:])
-    # The first card: done for the researcher, sent back for the reviewer.
+    # The reviewer's first card comes back blocked (the researcher's runs end to end in phase_first_card).
     from hermes_cli import kanban_db
 
-    if role in ("researcher", "reviewer"):
+    if role == "reviewer":
         from hermes_cli.kanban_db_connect import connect
 
         conn = connect(hermes_root() / "kanban.db")
@@ -491,12 +499,8 @@ def phase_helper(role: str) -> None:
             claimed = kanban_db.claim_task(conn, card, claimer=home.name, expect_assignee=home.name)
             check(f"{role}: claims its first card", claimed is not None)
             run_id = getattr(claimed, "current_run_id", None)
-            if role == "researcher":
-                done = kanban_db.complete_task(conn, card, summary="Done: sources attached; both checks pass.", expected_run_id=run_id)
-                check(f"{role}: completes its first card", done is True)
-            else:
-                blocked = kanban_db.block_task(conn, card, reason="Needs the brief narrowed.", expected_run_id=run_id)
-                check(f"{role}: its first card comes back blocked", blocked is True)
+            blocked = kanban_db.block_task(conn, card, reason="Needs the brief narrowed.", expected_run_id=run_id)
+            check(f"{role}: its first card comes back blocked", blocked is True)
         finally:
             conn.close()
     # The operator's routine: one good run, one failed run.
@@ -512,6 +516,112 @@ def phase_helper(role: str) -> None:
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / "2030-01-01_09-00-00.md").write_text("# Cron Job: Otto: uptime\n\n## Response\n\nThe site is up; one slow page.\n", encoding="utf-8")
                 (folder / "2030-01-02_09-00-00.md").write_text("# Cron Job: Otto: uptime (FAILED)\n\n## Error\n\nTimeout.\n", encoding="utf-8")
+
+
+def _load_first_card_harness():
+    if str(HERE.parent) not in sys.path:
+        sys.path.insert(0, str(HERE.parent))
+    import first_card_harness
+
+    return first_card_harness
+
+
+def phase_first_card() -> None:
+    """Run the minted researcher's first card end to end against a local loopback test model.
+
+    Uses a scoped foreground ``--sessions-only`` helper gateway so ``kanban_worker_client`` never needs
+    ``CREATE_BREAKAWAY_FROM_JOB`` (avoiding ``windows_breakaway_unavailable`` inside breakaway-denying
+    Windows Job Objects), with a documented test-only in-process fallback if the gateway transport is refused.
+    """
+    harness = _load_first_card_harness()
+    load = bridge()
+    role_packs = load("role_packs")
+    state = load_state()
+    cards = state["cards"]
+    card_id = cards["researcher"]
+    helper_id = HELPER["researcher"]
+    root = hermes_root()
+    chief_home = Path(os.environ["HERMES_HOME"])
+    helper_home = root / "profiles" / helper_id
+    payload = Path(os.environ["E2E_PAYLOAD"])
+    sb = sandbox()
+
+    with harness.LoopbackCardModel() as model:
+
+        def _fallback_runner(reason: str) -> tuple[bool, str]:
+            print(f"note researcher first card using test-only in-process fallback ({reason[:240]})", flush=True)
+            env = sandbox_env(sb, payload, helper_home)
+            proc = subprocess.run(
+                [sys.executable, "-B", str(HERE), "--phase", "first_card_fallback_worker", card_id, helper_id, model.base_url],
+                env=env,
+                cwd=str(sb / "tmp"),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+            )
+            out = (proc.stdout or "").strip()
+            err = (proc.stderr or "").strip()
+            return proc.returncode == 0, f"rc={proc.returncode} out={out[-400:]} err={err[-600:]}"
+
+        with (
+            harness.with_helper_model_url(helper_home / "config.yaml", "http://127.0.0.1:9/v1", model.base_url),
+            harness.with_dispatch_profiles(chief_home / "config.yaml", [helper_id]),
+        ):
+            outcome = harness.run_first_card_e2e(
+                card_id=card_id,
+                helper_id=helper_id,
+                helper_home=helper_home,
+                hermes_root=root,
+                lock_dir=sb / "tmp" / "locks",
+                log_path=sb / "tmp" / "first-card-gateway.log",
+                model=model,
+                env=sandbox_env(sb, payload, helper_home),
+                python_exe=sys.executable,
+                fallback_runner=_fallback_runner,
+            )
+
+    check(f"researcher: first card ran end to end ({outcome.get('mode')})", outcome.get("ok") is True, outcome)
+    check(
+        "researcher: helper called the local test model and kanban_complete",
+        outcome.get("worker_calls", 0) >= 1 and outcome.get("complete_tool_calls", 0) >= 1,
+        outcome,
+    )
+    board_state = harness.read_card_state(root / "kanban.db", card_id)
+    task = board_state.get("task") or {}
+    run_row = board_state.get("run") or {}
+    events = board_state.get("events") or []
+    check(
+        "researcher: first card completed on the board",
+        task.get("status") == "done" and task.get("completed_at") is not None and run_row.get("outcome") == "completed" and "completed" in events,
+        board_state,
+    )
+    view = role_packs.setup_view(helper_id, helper_home) or {}
+    check(
+        "researcher: probation moved to passed",
+        role_packs.first_card_state(card_id) == "passed" and view.get("probation") == "passed",
+        {"firstCardState": role_packs.first_card_state(card_id), "probation": view.get("probation")},
+    )
+    other_states = {role: (harness.read_card_state(root / "kanban.db", cards[role]).get("task") or {}).get("status") for role in ROLES if role != "researcher"}
+    check(
+        "other helpers' first cards stayed untouched by dispatch",
+        all(other_states.get(r) == "ready" for r in ("writer", "builder", "operator")) and other_states.get("reviewer") == "blocked",
+        other_states,
+    )
+
+
+def phase_first_card_fallback_worker(card_id: str, helper_id: str, model_url: str) -> None:
+    """TEST-ONLY fallback worker phase, run under the helper's own HERMES_HOME."""
+    harness = _load_first_card_harness()
+    outcome = harness.run_card_in_process_worker(
+        card_id=card_id,
+        helper_id=helper_id,
+        helper_home=Path(os.environ["HERMES_HOME"]),
+        hermes_root=hermes_root(),
+        model_url=model_url,
+    )
+    check("researcher: in-process fallback worker completed the turn", outcome.get("ok") is True, outcome)
 
 
 NOTE = "Reading list.md"
@@ -912,6 +1022,10 @@ def run_phase(phase: str, extra: list[str]) -> int:
         phase_mint()
     elif phase == "helper":
         phase_helper(extra[0])
+    elif phase == "first_card":
+        phase_first_card()
+    elif phase == "first_card_fallback_worker":
+        phase_first_card_fallback_worker(extra[0], extra[1], extra[2])
     elif phase == "addback":
         phase_addback()
     elif phase == "vault":

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import ctypes
 import json
 import os
 import secrets
@@ -30,11 +31,23 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 PLUGIN = REPO / "hermes" / "plugins" / "chief-dashboard-bridge"
+
+# Windows Job Object + process-creation flags for breakaway-capable contract runs.
+# Hermes 1.0.3's detached daemon launcher (`hermes_cli/gateway_runtime_start.py`) passes CREATE_BREAKAWAY_FROM_JOB
+# and raises `windows_breakaway_unavailable` when an enclosing Job Object lacks BREAKAWAY_OK.
+JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+CREATE_SUSPENDED = 0x00000004
+CREATE_NO_WINDOW = 0x08000000
+BREAKAWAY_ENV = "COMPAT_WINDOWS_BREAKAWAY_AVAILABLE"
 
 
 class Payload:
@@ -72,15 +85,171 @@ class Payload:
         return keep
 
 
-def run(cmd: list[str], env: dict[str, str], timeout: int = 900, cwd: Path | None = None) -> tuple[bool, str]:
+def windows_breakaway_available(python_exe: str | Path | None = None) -> tuple[bool, str]:
+    """Probe whether this host allows ``CREATE_BREAKAWAY_FROM_JOB`` (Windows only).
+
+    Mirrors ``hermes_cli/gateway_runtime_start.py``: only ``CreateProcess``'s own verdict proves whether the
+    enclosing Windows Job Object allows breakaway. On non-Windows hosts this always returns ``(True, "posix")``.
+    """
+    if os.name != "nt":
+        return True, "posix"
+    exe = str(python_exe or sys.executable)
     try:
-        proc = subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        probe = subprocess.run(
+            [exe, "-B", "-c", "pass"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW,
+        )
+    except OSError as exc:
+        winerror = getattr(exc, "winerror", None)
+        detail = f"WinError {winerror}: {exc.strerror}" if winerror is not None else str(exc)
+        return False, detail
     except subprocess.TimeoutExpired:
-        return False, f"timed out after {timeout}s"
+        return False, "probe timed out"
+    if probe.returncode == 0:
+        return True, "ok"
+    return False, f"probe exited {probe.returncode}"
+
+
+def create_breakaway_job() -> int:
+    """Create an unnamed Windows Job Object with ``KILL_ON_JOB_CLOSE | BREAKAWAY_OK``.
+
+    Closing the returned handle ends every non-breakaway process left in the job, while children that explicitly
+    request ``CREATE_BREAKAWAY_FROM_JOB`` (such as Hermes's detached gateway start) may break away cleanly.
+    """
+    if os.name != "nt":
+        raise OSError("Windows Job Objects are only available on Windows")
+    from ctypes import wintypes
+
+    class _BasicLimit(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _ExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimit),
+            ("IoInfo", ctypes.c_ulonglong * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    limits = _ExtendedLimit()
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    if not kernel32.SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, ctypes.byref(limits), ctypes.sizeof(limits)):
+        error = ctypes.get_last_error()
+        kernel32.CloseHandle(job)
+        raise ctypes.WinError(error)
+    return int(job)
+
+
+def _close_win_handle(handle: int) -> None:
+    if os.name != "nt" or not handle:
+        return
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle(handle)
+
+
+def _assign_and_resume(job: int, proc: subprocess.Popen) -> None:
+    """Assign a ``CREATE_SUSPENDED`` Windows child to *job* and resume it."""
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    handle = int(proc._handle)  # type: ignore[attr-defined]
+    if not kernel32.AssignProcessToJobObject(job, handle):
+        error = ctypes.get_last_error()
+        proc.kill()
+        raise ctypes.WinError(error)
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    if ntdll.NtResumeProcess(handle) != 0:
+        proc.kill()
+        raise OSError(f"could not resume child {proc.pid}")
+
+
+def _format_output(returncode: int, stdout: str, stderr: str) -> tuple[bool, str]:
     # The check's own lines (ok / FAIL) are on stdout; stderr is for tracebacks, and a test server's can be long. So
     # stdout is kept whole (up to a limit) and stderr only as a short tail after it, never crowding stdout out.
-    out, err = proc.stdout.strip(), proc.stderr.strip()
-    return proc.returncode == 0, out[-12000:] + (f"\n--- stderr, last lines ---\n{err[-1500:]}" if err else "")
+    out, err = stdout.strip(), stderr.strip()
+    return returncode == 0, out[-12000:] + (f"\n--- stderr, last lines ---\n{err[-1500:]}" if err else "")
+
+
+def _run_in_breakaway_job(cmd: list[str], env: dict[str, str], timeout: int, cwd: Path | None) -> tuple[bool, str]:
+    job = create_breakaway_job()
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_SUSPENDED | CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW,
+        )
+        try:
+            _assign_and_resume(job, proc)
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            return False, f"timed out after {timeout}s"
+        return _format_output(proc.returncode or 0, out, err)
+    finally:
+        _close_win_handle(job)
+
+
+def run(cmd: list[str], env: dict[str, str], timeout: int = 900, cwd: Path | None = None, *, allow_breakaway_job: bool = False) -> tuple[bool, str]:
+    child_env = env
+    if allow_breakaway_job:
+        breakaway_ok, _reason = windows_breakaway_available(cmd[0] if cmd else None)
+        child_env = {**env, BREAKAWAY_ENV: "1" if breakaway_ok else "0"}
+        if os.name == "nt" and breakaway_ok:
+            try:
+                return _run_in_breakaway_job(cmd, child_env, timeout, cwd)
+            except OSError:
+                # If job creation/assignment was refused mid-flight, fall back to a plain subprocess and tell the
+                # contract breakaway is unavailable so its test-only non-breakaway / in-process fallback handles it.
+                child_env = {**env, BREAKAWAY_ENV: "0"}
+    try:
+        proc = subprocess.run(cmd, env=child_env, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"timed out after {timeout}s"
+    return _format_output(proc.returncode, proc.stdout, proc.stderr)
 
 
 def private_imports() -> list[str]:
@@ -290,19 +459,20 @@ def main() -> int:
     private = private_imports()
     results.append(("private Hermes names used (review)", True, 0.0, "\n".join(private) or "none"))
 
-    def contract(script: str, *extra: str, network: bool = False):
+    def contract(script: str, *extra: str, network: bool = False, breakaway_job: bool = False):
         home = work / f"home-{script}" / "profiles" / "chief"
         shutil.rmtree(home.parent.parent, ignore_errors=True)
         home.mkdir(parents=True)
         env = p.env(HERMES_HOME=str(home), **({"CONTRACT_NETWORK": "1"} if network else {}))
-        return run([str(p.python), "-B", str(REPO / "hermes" / "tests" / "contract" / script), str(p.root), *extra], env)
+        return run([str(p.python), "-B", str(REPO / "hermes" / "tests" / "contract" / script), str(p.root), *extra], env, allow_breakaway_job=breakaway_job)
 
     check("providers contract", lambda: contract("run_providers_contract.py"))
     check("persona contract", lambda: contract("run_persona_contract.py"))
     check("looks contract (faces, photos, pets)", lambda: contract("run_looks_contract.py"))
     check("fleet contract", lambda: contract("run_fleet_contract.py"))
-    # A fresh install minting one helper per role type and finishing a first card, no model and no network.
-    check("mint end-to-end contract", lambda: contract("run_mint_e2e_contract.py"))
+    # A fresh install minting one helper per role type and running a helper's first card end to end (loopback test
+    # model, no network), inside a breakaway-allowing job object when the host permits it.
+    check("mint end-to-end contract", lambda: contract("run_mint_e2e_contract.py", breakaway_job=True))
     check("Fleet Health contract", lambda: contract("run_learning_contract.py"))
     check("routines contract", lambda: contract("run_routines_contract.py"))
     check("usage contract", lambda: contract("run_usage_contract.py"))
