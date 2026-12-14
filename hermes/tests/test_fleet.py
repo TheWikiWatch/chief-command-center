@@ -582,8 +582,10 @@ class ToolTests(FleetTestCase):
             "Done when 2: the answer fits one screen",
         ):
             self.assertIn(line, sheet)
+        self.assertIn("the terminal (you can add any back in its drawer except the terminal, which could change your notes)", sheet)
         ticked = fleet.approval_for("fleet_mint", {"id": "nova", "soul": SOUL, **BRIEF, "vault": "write"})["message"]
         self.assertIn("Second Brain: [x] read and write", ticked)
+        self.assertIn("scheduling jobs (you can add any back in its drawer)", ticked)
         self.assertIn("Second Brain: no access", fleet.approval_for("fleet_mint", {"id": "n", "soul": SOUL, **BRIEF, "role_type": "builder"})["message"])
         self.assertEqual(fleet.approval_for("fleet_retire", {"profile": "ada"})["action"], "approve")
         self.assertEqual(fleet.approval_for("fleet_restore", {"archive_id": "x"})["action"], "approve")

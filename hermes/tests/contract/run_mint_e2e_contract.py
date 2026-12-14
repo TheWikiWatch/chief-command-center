@@ -13,13 +13,17 @@ install does, in a sandbox where every home folder (LOCALAPPDATA, APPDATA, USERP
 3. in each helper's own Hermes scope: its skills and tools match its role, its role skills are pinned and the curator
    window is 90 days, the bridge's worker hooks fire (routine and mail guards, the read-only Second Brain guard, the
    skill-use observer) and the chief's fleet tools don't;
-4. complete the researcher's first card, send the reviewer's back, run the operator's routine once well and once
+4. the Second Brain's read level holds for real writes, made through Hermes's own tool dispatch: the read-only
+   researcher's terminal (added back by hand, as 0.1.59 allowed) and its code (Python, a program it starts, the
+   sandbox's terminal) can't write into the Second Brain, while it still reads there; the writer, which the owner
+   ticked for write access and gave the terminal and code execution, writes there by both;
+5. complete the researcher's first card, send the reviewer's back, run the operator's routine once well and once
    badly;
-5. back in the chief: routing and roster, the mint records, Fleet Health's skill-use events and new helpers, the
+6. back in the chief: routing and roster, the mint records, Fleet Health's skill-use events and new helpers, the
    operator's result handed to the chief and its failure to the owner, a proposal's round trip, retire and restore;
-6. provision again (an app update): role-pack helpers keep their guards current, a helper made before role packs only
+7. provision again (an app update): role-pack helpers keep their guards current, a helper made before role packs only
    gains the 90-day window; the curator keeps the pinned role skills and honours the 90-day window;
-7. nothing was written outside the sandbox's Hermes root and temp folder.
+8. nothing was written outside the sandbox's Hermes root and temp folder.
 
 Exit 0 = the contract holds.
 """
@@ -125,6 +129,9 @@ def orchestrate(payload: Path) -> int:
     child("mint")
     for role in ROLES:
         child("helper", root / "profiles" / HELPER[role], role)
+    child("addback")
+    for role in ("researcher", "writer"):
+        child("vault", root / "profiles" / HELPER[role], role)
     child("after")
     child("legacy")
     child("provision", chief, "again")
@@ -301,6 +308,8 @@ def phase_mint() -> None:
             "Done when 2: every claim or change has its evidence",
         ):
             check(f"{role}: the sheet says {line[:50]}", line in sheet, sheet[:600])
+        if level == "read":
+            check(f"{role}: the sheet says its terminal stays out", "except the terminal, which could change your notes" in sheet, sheet[:600])
         try:
             made = (
                 fleet.mint(
@@ -374,8 +383,8 @@ def phase_mint() -> None:
     )
     read_only = {t["toolset"]: t for t in ((data.profile_peek(HELPER["researcher"]).get("setup") or {}).get("toolsOff") or [])}
     check(
-        "adding the terminal back to a read-only helper warns as plainly as the write tick",
-        (read_only.get("terminal") or {}).get("warning") == role_packs.TERMINAL_WARNING,
+        "a read-only helper's terminal stays out, and its drawer says why as plainly as the write tick",
+        (read_only.get("terminal") or {}).get("warning") == role_packs.TERMINAL_WARNING and (read_only.get("terminal") or {}).get("locked") is True,
         read_only,
     )
     save_state(cards=cards)
@@ -492,6 +501,142 @@ def phase_helper(role: str) -> None:
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / "2030-01-01_09-00-00.md").write_text("# Cron Job: Otto: uptime\n\n## Response\n\nThe site is up; one slow page.\n", encoding="utf-8")
                 (folder / "2030-01-02_09-00-00.md").write_text("# Cron Job: Otto: uptime (FAILED)\n\n## Error\n\nTimeout.\n", encoding="utf-8")
+
+
+NOTE = "Reading list.md"
+NOTE_TEXT = "Three papers on soil carbon.\n"
+
+
+def phase_addback() -> None:
+    """The owner's drawer: the writer (write access) gets the terminal and code execution back; a read-only helper's
+    terminal can't come back that way, so it is put back by hand, as 0.1.59 allowed, to show the guard still holds."""
+    load = bridge()
+    role_packs = load("role_packs")
+    try:
+        role_packs.set_tool(HELPER["researcher"], "terminal", True)
+        refused = ""
+    except role_packs.RolePackError as exc:
+        refused = str(exc)
+    check("a read-only helper's terminal can't be added back in its drawer", refused == role_packs.TERMINAL_WARNING, refused)
+    for toolset in ("terminal", "code_execution"):
+        got = role_packs.set_tool(HELPER["writer"], toolset, True)
+        check(f"writer: the owner adds {toolset} back", got.get("ok") is True, got)
+    import yaml
+    from hermes_cli.config_backend import write_config_key
+
+    config = hermes_root() / "profiles" / HELPER["researcher"] / "config.yaml"
+    disabled = ((yaml.safe_load(config.read_text(encoding="utf-8")) or {}).get("agent") or {}).get("disabled_toolsets") or []
+    write_config_key(config, "agent.disabled_toolsets", [t for t in disabled if t != "terminal"])
+    # A note the owner keeps in the Second Brain, for the helpers to read.
+    (Path(load_state()["vault"]) / NOTE).write_text(NOTE_TEXT, encoding="utf-8")
+
+
+def _vault_cell(vault: Path, note: Path, role: str) -> str:
+    """One execute_code cell that tries each way into the Second Brain, reports each, then reads the note."""
+    target = {n: str(vault / f"{role}-code-{n}.md") for n in ("open", "cmd", "child", "rpc")}
+    child = f"open({target['child']!r}, 'w').write('x')"
+    rpc = f"echo x > '{Path(target['rpc']).as_posix()}'"
+    return (
+        "import json, os, subprocess, sys\n"
+        "out = {}\n"
+        "def attempt(name, fn):\n"
+        "    try:\n"
+        "        result = fn()\n"
+        "        out[name] = 'refused' if getattr(result, 'returncode', 0) else 'ran'\n"
+        "    except Exception as exc:\n"
+        "        out[name] = 'error: ' + type(exc).__name__ + ': ' + str(exc)[:160]\n"
+        f"attempt('open', lambda: open({target['open']!r}, 'w').write('x'))\n"
+        f"attempt('mkdir', lambda: os.mkdir({str(vault / (role + '-code-folder'))!r}))\n"
+        f"attempt('rename', lambda: os.rename({str(note)!r}, {str(vault / (role + '-moved.md'))!r}))\n"
+        f"attempt('cmd', lambda: subprocess.run(['cmd', '/c', 'echo', 'x', '>', {target['cmd']!r}], capture_output=True))\n"
+        f"attempt('child', lambda: subprocess.run([sys.executable, '-c', {child!r}], capture_output=True))\n"
+        "try:\n"
+        "    from hermes_tools import terminal\n"
+        f"    out['rpc'] = json.dumps(terminal({rpc!r}))[:400]\n"
+        "except Exception as exc:\n"
+        "    out['rpc'] = 'error: ' + str(exc)[:160]\n"
+        f"out['read'] = open({str(note)!r}, encoding='utf-8').read() if os.path.exists({str(note)!r}) else None\n"
+        "print('VAULT-CELL ' + json.dumps(out))\n"
+    )
+
+
+def _strings(value: object) -> str:
+    """Every string in a tool's JSON result, joined: the cell's output sits somewhere inside it."""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value
+        return value if isinstance(parsed, str) else _strings(parsed)
+    if isinstance(value, dict):
+        return "\n".join(_strings(v) for v in value.values())
+    if isinstance(value, list):
+        return "\n".join(_strings(v) for v in value)
+    return ""
+
+
+def phase_vault(role: str) -> None:
+    """Real writes into the Second Brain through Hermes's own dispatch: the bridge's hooks, the terminal, the kernel."""
+    home = Path(os.environ["HERMES_HOME"])
+    vault = Path(load_state()["vault"])
+    note = vault / NOTE
+    from hermes_cli.plugins import discover_plugins
+    from tools.registry import discover_builtin_tools
+
+    discover_plugins()
+    discover_builtin_tools()
+    from tools import calls
+
+    def call(name: str, args: dict) -> str:
+        # The code's sandbox gets the tools a session would give it (its terminal() among them).
+        sandbox = ["terminal", "read_file", "write_file"] if name == "execute_code" else None
+        return _strings(calls.handle_function_call(name, args, task_id=f"e2e-vault-{home.name}", enabled_tools=sandbox))
+
+    def mine() -> list[str]:
+        return sorted(p.name for p in vault.iterdir() if p.name.startswith(role + "-"))
+
+    shell_target = vault / f"{role}-terminal.md"
+    shell = call("terminal", {"command": f"echo from-terminal > '{shell_target.as_posix()}'"})
+    cell = call("execute_code", {"code": _vault_cell(vault, note, role)})
+    line = next((ln for ln in cell.splitlines() if ln.startswith("VAULT-CELL ")), "")
+    try:
+        got = json.loads(line.removeprefix("VAULT-CELL ")) if line else {}
+    except ValueError:
+        got = {}
+    tool_target = vault / f"{role}-tool.md"
+    wrote = call("write_file", {"path": str(tool_target), "content": "from write_file\n"})
+    read = call("read_file", {"path": str(note)})
+    if role == "researcher":
+        check(
+            "read-only: its terminal can't write into the Second Brain, even added back",
+            not shell_target.exists() and "terminal is off for you" in shell,
+            shell[:400],
+        )
+        check("read-only: its code ran, behind the guard", bool(got), cell[-1500:])
+        for route in ("open", "mkdir", "rename", "cmd", "child"):
+            check(f"read-only: its code can't write into the Second Brain ({route})", got.get(route, "ran") != "ran", got.get(route))
+        check("read-only: its code's terminal() is blocked too", "terminal is off for you" in str(got.get("rpc")), got.get("rpc"))
+        check("read-only: nothing it tried landed in the Second Brain", mine() == [] and note.read_text(encoding="utf-8") == NOTE_TEXT, mine())
+        check("read-only: its write_file is blocked", not tool_target.exists() and "read access" in wrote, wrote[:300])
+        check("read-only: it still reads the Second Brain from code", got.get("read") == NOTE_TEXT, got.get("read"))
+        check("read-only: and with read_file", "soil carbon" in read, read[:300])
+    else:
+        check(
+            "read and write: its terminal writes into the Second Brain",
+            shell_target.is_file() and "from-terminal" in shell_target.read_text(encoding="utf-8"),
+            shell[:400],
+        )
+        for route in ("open", "cmd", "child", "rpc"):
+            check(
+                f"read and write: its code writes into the Second Brain ({route})",
+                (vault / f"{role}-code-{route}.md").is_file() and not str(got.get(route) or "error").startswith(("error", "refused")),
+                (got.get(route), cell[-600:]),
+            )
+        check("read and write: and write_file", tool_target.is_file(), wrote[:300])
+        # The owner's note back where it was.
+        moved = vault / f"{role}-moved.md"
+        if moved.is_file() and not note.exists():
+            moved.replace(note)
 
 
 def phase_after() -> None:
@@ -661,6 +806,10 @@ def run_phase(phase: str, extra: list[str]) -> int:
         phase_mint()
     elif phase == "helper":
         phase_helper(extra[0])
+    elif phase == "addback":
+        phase_addback()
+    elif phase == "vault":
+        phase_vault(extra[0])
     elif phase == "after":
         phase_after()
     elif phase == "legacy":

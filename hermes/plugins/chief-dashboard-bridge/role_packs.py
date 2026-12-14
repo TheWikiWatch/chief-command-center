@@ -84,9 +84,11 @@ def toolset_label(name: str) -> str:
     return str(subdict(packs(), "toolsetLabels").get(name) or name)
 
 
-# A read-only helper's file tools can't write into the Second Brain (vault_guard.py), but its terminal could: the
-# terminal is left out of every read-only preset, and adding it back says so plainly (the drawer).
-TERMINAL_WARNING = "With the terminal, this helper can change files in your Second Brain."
+# A read-only helper can't write into the Second Brain (vault_guard.py): its file tools are blocked there, its code
+# runs read-only, and the terminal, which nothing can make read-only, is blocked for it. So the terminal is left out
+# of every read-only preset and can't be added back; the drawer says why, and what code it runs can do.
+TERMINAL_WARNING = "This helper can only read your Second Brain, so it can't have the terminal: a command there could change your notes."
+CODE_WARNING = "Code this helper runs can read files but not change them, because it can only read your Second Brain."
 
 
 def tools_off(role: dict[str, Any], level: str) -> list[str]:
@@ -492,8 +494,17 @@ def setup_view(name: str, home: Path | None = None) -> dict[str, Any] | None:
         usage = {}
     pinned_now = sorted(n for n, rec in usage.items() if isinstance(rec, dict) and rec.get("pinned"))
     card = subdict(record, "firstCard")
-    # Read-only Second Brain: adding the terminal back gives it a way to change notes, said as plainly as the write tick.
-    read_only_off = {str(t) for t in packs().get("readOnlyToolsOff") or []} if record.get("vault") == "read" else set()
+    # Read-only Second Brain: the terminal stays out (locked), and code it runs can't write; said as plainly as the tick.
+    read_only = record.get("vault") == "read"
+    read_only_off = {str(t) for t in packs().get("readOnlyToolsOff") or []} if read_only else set()
+
+    def notes(toolset: str) -> dict[str, Any]:
+        if toolset in read_only_off:
+            return {"warning": TERMINAL_WARNING, "locked": True}
+        if read_only and toolset == "code_execution":
+            return {"warning": CODE_WARNING}
+        return {}
+
     return {
         "roleType": record.get("roleType") or "",
         "roleLabel": record.get("roleLabel") or "",
@@ -503,10 +514,7 @@ def setup_view(name: str, home: Path | None = None) -> dict[str, Any] | None:
         "acceptance": [str(c) for c in record.get("acceptance") or []],
         "vault": record.get("vault") or "none",
         "pinned": pinned_now,
-        "toolsOff": [
-            {"toolset": t, "label": toolset_label(t), "off": t in off_now, **({"warning": TERMINAL_WARNING} if t in read_only_off else {})}
-            for t in record.get("toolsOff") or []
-        ],
+        "toolsOff": [{"toolset": t, "label": toolset_label(t), "off": t in off_now, **notes(t)} for t in record.get("toolsOff") or []],
         "reportTo": record.get("reportTo") or "chief",
         "guards": worker_guards_on(home),
     }
@@ -514,13 +522,16 @@ def setup_view(name: str, home: Path | None = None) -> dict[str, Any] | None:
 
 def set_tool(profile: str, toolset: str, enabled: bool) -> dict[str, Any]:
     """The owner adds a left-out toolset back to a helper (or leaves it out again). Only the toolsets its pack left
-    out are offered; approvals don't change."""
+    out are offered, and a read-only helper can't have the terminal back (vault_guard blocks it anyway); approvals
+    don't change."""
     name = (profile or "").strip().lower()
     record = read_record(name)
     if not record:
         raise RolePackError("This bot has no role pack to change.")
     if toolset not in (record.get("toolsOff") or []):
         raise RolePackError("That isn't one of the tools this bot's role left out.")
+    if enabled and record.get("vault") == "read" and toolset in {str(t) for t in packs().get("readOnlyToolsOff") or []}:
+        raise RolePackError(TERMINAL_WARNING)
     home = persona.profile_home(name)
     current = [str(t) for t in sublist(subdict(_config(home), "agent"), "disabled_toolsets")]
     wanted = [t for t in current if t != toolset] if enabled else current + ([toolset] if toolset not in current else [])

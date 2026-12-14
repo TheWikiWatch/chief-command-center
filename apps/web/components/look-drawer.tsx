@@ -398,26 +398,28 @@ export function LeftOutTools({ profile, setup, onChanged }: { profile: string; s
             <span className="text-callout text-fg">
               {t.label} <span className="text-fg-3">{t.off ? "· left out" : "· added back"}</span>
             </span>
-            <button
-              type="button"
-              disabled={busy !== ""}
-              className={btn("secondary", "sm")}
-              onClick={async () => {
-                setBusy(t.toolset);
-                setError("");
-                try {
-                  const res = await fleetApi.setTool(profile, t.toolset, t.off);
-                  if (!res.ok) throw new Error(res.error || "Couldn't change it.");
-                  onChanged();
-                } catch (e) {
-                  setError(friendlyError(e, "Couldn't change it."));
-                } finally {
-                  setBusy("");
-                }
-              }}
-            >
-              {busy === t.toolset ? "Saving…" : t.off ? "Add back" : "Leave out"}
-            </button>
+            {t.locked && t.off ? null : (
+              <button
+                type="button"
+                disabled={busy !== ""}
+                className={btn("secondary", "sm")}
+                onClick={async () => {
+                  setBusy(t.toolset);
+                  setError("");
+                  try {
+                    const res = await fleetApi.setTool(profile, t.toolset, t.off);
+                    if (!res.ok) throw new Error(res.error || "Couldn't change it.");
+                    onChanged();
+                  } catch (e) {
+                    setError(friendlyError(e, "Couldn't change it."));
+                  } finally {
+                    setBusy("");
+                  }
+                }}
+              >
+                {busy === t.toolset ? "Saving…" : t.off ? "Add back" : "Leave out"}
+              </button>
+            )}
             {t.warning ? (
               <p className="flex w-full items-start gap-2 text-callout text-warn">
                 <ShieldAlertIcon size={16} className="mt-0.5 shrink-0" />
