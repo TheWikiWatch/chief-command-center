@@ -46,17 +46,25 @@ export function useReducedMotion(): boolean {
   return os;
 }
 
-// The window is in the background (another window has focus): what the document says when the first listener comes,
-// then blur and focus events. A window that opened behind another one (the updater starts the app from a background
-// process, and Windows keeps it from taking focus) never sees a blur, so the start counts too.
+// The window is in the background (another window has focus, or the page is hidden): what the document says when
+// checked or when the first listener comes, then blur, focus and visibilitychange events. A window that opened behind
+// another one (the updater starts the app from a background process, and Windows keeps it from taking focus) never
+// sees a blur, so the start counts too.
 let blurred = false;
 const blurListeners = new Set<() => void>();
 
+function computeBackground(): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.visibilityState === "hidden") return true;
+  return typeof document.hasFocus === "function" && !document.hasFocus();
+}
+
 function subscribeBlur(onChange: () => void) {
   if (!blurListeners.size && typeof window !== "undefined") {
-    if (typeof document !== "undefined" && typeof document.hasFocus === "function") blurred = !document.hasFocus();
+    blurred = computeBackground();
     window.addEventListener("blur", onBlur);
     window.addEventListener("focus", onFocus);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
   }
   blurListeners.add(onChange);
   return () => {
@@ -64,6 +72,7 @@ function subscribeBlur(onChange: () => void) {
     if (!blurListeners.size && typeof window !== "undefined") {
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onFocus);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     }
   };
 }
@@ -74,11 +83,15 @@ function setBlurred(value: boolean) {
   for (const fn of blurListeners) fn();
 }
 const onBlur = () => setBlurred(true);
-const onFocus = () => setBlurred(false);
+const onFocus = () => setBlurred(typeof document !== "undefined" && document.visibilityState === "hidden");
+const onVisibility = () => {
+  if (typeof document === "undefined") return;
+  setBlurred(document.visibilityState === "hidden" ? true : typeof document.hasFocus === "function" && !document.hasFocus());
+};
 
-/** Non-hook: the window is in the background (tracked while something listens through `subscribeBackground`). */
+/** Non-hook: the window is in the background (or the page is hidden). */
 export function inBackgroundNow(): boolean {
-  return blurred;
+  return blurListeners.size ? blurred : computeBackground();
 }
 
 /** Calls `onChange` whenever the window goes to the background or comes back to the front; returns the unsubscribe. */
@@ -91,7 +104,7 @@ export const subscribeBackground = subscribeBlur;
  */
 export function useDecorPaused(): boolean {
   const reduced = useReducedMotion();
-  const background = useSyncExternalStore(subscribeBlur, () => blurred, () => false);
+  const background = useSyncExternalStore(subscribeBlur, inBackgroundNow, () => false);
   return reduced || background;
 }
 

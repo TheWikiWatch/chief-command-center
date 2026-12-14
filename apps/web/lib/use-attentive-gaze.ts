@@ -98,6 +98,7 @@ export function useAttentiveGaze(task: () => HTMLElement | null, busy?: () => Bu
       const r = el.getBoundingClientRect();
       s.current.box = r.width ? { cx: r.left + r.width / 2, cy: r.top + r.height / 2, size: Math.max(r.width, r.height) } : null;
     },
+    () => Boolean(taskRef.current.busy?.()),
   );
 
   return { ref };

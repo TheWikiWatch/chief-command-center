@@ -495,12 +495,94 @@ class VaultGuardTests(SetupTestCase):
 
     def test_write_access_and_bots_made_before_levels_are_untouched(self):
         note = str(self.vault / "x.md")
-        for tool, args in (("write_file", {"path": note, "content": "x"}), ("terminal", {"command": "ls"}), ("execute_code", {"code": "print(1)"})):
+        samples = (
+            ("write_file", {"path": note, "content": "x"}),
+            ("terminal", {"command": "ls"}),
+            ("execute_code", {"code": "print(1)"}),
+            ("mcp__obsidian__append_note", {"filepath": "Daily.md", "content": "x"}),
+            ("other_plugin_write_note", {"title": "Daily", "body": "x"}),
+        )
+        for tool, args in samples:
             self.assertIsNone(self.ask(tool, **args), f"no record: as before ({tool})")
-        self.level("write")
-        for tool, args in (("write_file", {"path": note, "content": "x"}), ("terminal", {"command": "ls"}), ("execute_code", {"code": "print(1)"})):
-            self.assertIsNone(self.ask(tool, **args), f"write access ({tool})")
-            self.assertIsNone(vault_guard.ask_pre_tool_call(tool, args))
+        for level in ("write", "none"):
+            self.level(level)
+            for tool, args in samples:
+                self.assertIsNone(self.ask(tool, **args), f"{level} access ({tool})")
+                self.assertIsNone(vault_guard.ask_pre_tool_call(tool, args))
+
+    def test_a_read_only_helper_cant_use_mcp_or_other_plugins_tools(self):
+        self.level("read")
+        note = str(self.vault / "Work" / "x.md")
+        for tool, args in (
+            ("mcp_filesystem_write_file", {"path": note, "content": "x"}),
+            ("mcp__obsidian__append_note", {"filepath": "Daily.md", "content": "x"}),
+            ("mcp__obsidian__read_note", {"filepath": "Daily.md"}),
+            ("other_plugin_write_note", {"title": "Daily", "body": "x"}),
+            ("obsidian_sync", {}),
+            ("computer_click", {"x": 10, "y": 20}),
+            ("edit_file", {"path": note, "content": "x"}),
+        ):
+            with self.subTest(tool=tool):
+                got = self.ask(tool, **args)
+                self.assertEqual(got["action"], "block")
+                self.assertEqual(got["message"], vault_guard.EXTERNAL_TOOL_MESSAGE)
+        self.assertEqual(vault_guard.pre_tool_call("other_plugin_sync", None)["action"], "block")
+        # Even without a vault path in .env, the read-only level still blocks opaque external tools.
+        (self.home / ".env").write_text("", encoding="utf-8")
+        self.assertEqual(self.ask("mcp__obsidian__append_note", filepath="Daily.md")["action"], "block")
+
+    def test_a_read_only_helper_keeps_its_safe_builtin_tools_and_blocks_path_traps(self):
+        self.level("read")
+        note = str(self.vault / "Work" / "x.md")
+        for tool, args in (
+            ("read_file", {"path": note}),
+            ("search_files", {"path": str(self.vault), "pattern": "soil"}),
+            ("list_files", {"path": str(self.vault)}),
+            ("vision_analyze", {"path": str(self.vault / "img.png")}),
+            ("skills_list", {}),
+            ("skill_view", {"name": "researcher-runbook"}),
+            ("skill_manage", {"action": "patch", "name": "researcher-runbook"}),
+            ("memory", {"action": "add", "content": "note"}),
+            ("session_search", {"query": "soil"}),
+            ("web_search", {"query": "soil carbon"}),
+            ("web_extract", {"url": "https://example.com"}),
+            ("browser_navigate", {"url": "https://example.com"}),
+            ("kanban_update", {"task_id": "t1"}),
+            ("connectors__gmail__FETCH_EMAILS", {"q": "status"}),
+            ("cronjob_manage", {"action": "list"}),
+            ("todo_list", {}),
+            ("clarify", {"question": "Scope?"}),
+            ("delegate_task", {"prompt": "check"}),
+            ("image_generate", {"prompt": "diagram"}),
+            ("text_to_speech", {"text": "hello"}),
+        ):
+            with self.subTest(tool=tool):
+                self.assertIsNone(self.ask(tool, **args), f"built-in tool should stay allowed: {tool}")
+        # Path traps: file_path alias, file:// URI, and path-like output arguments on browser/media tools.
+        self.assertEqual(self.ask("write_file", file_path=note, content="x")["action"], "block")
+        self.assertEqual(self.ask("write_file", path=Path(note).as_uri(), content="x")["action"], "block")
+        self.assertEqual(self.ask("browser_screenshot", path=str(self.vault / "shot.png"))["action"], "block")
+        self.assertEqual(self.ask("image_generate", prompt="x", output_path=str(self.vault / "out.png"))["action"], "block")
+        self.assertEqual(self.ask("browser_screenshot", path=str(self.home / "config.yaml"))["message"], vault_guard.GUARD_MESSAGE)
+
+    def test_deferred_tool_call_cannot_smuggle_blocked_tools(self):
+        self.level("read")
+        note = str(self.vault / "Work" / "x.md")
+        self.assertIsNone(self.ask("tool_call", calls=[{"name": "read_file", "arguments": {"path": note}}, {"name": "skills_list", "arguments": {}}]))
+        self.assertIsNone(self.ask("tool_call", calls=[{"name": "read_file", "arguments": json.dumps({"path": note})}]))
+        for bad in (
+            {"calls": [{"name": "mcp__obsidian__append_note", "arguments": {"filepath": "Daily.md"}}]},
+            {"calls": [{"name": "other_plugin_write_note", "arguments": {"title": "Daily"}}]},
+            {"calls": [{"name": "write_file", "arguments": {"path": note, "content": "x"}}]},
+            {"calls": [{"name": "terminal", "arguments": {"command": "ls"}}]},
+            {"calls": [{"name": "execute_code", "arguments": {"code": "print(1)"}}]},
+            {"name": "other_plugin_write_note", "arguments": {"title": "Daily"}},
+            {"calls": [{"name": "read_file", "arguments": "{not-json"}]},
+            {"calls": "not-a-list"},
+            {},
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.ask("tool_call", **bad)["action"], "block")
 
     def test_a_level_change_is_read_without_a_restart(self):
         self.level("write")

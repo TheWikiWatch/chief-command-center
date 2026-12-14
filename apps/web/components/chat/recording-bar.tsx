@@ -4,7 +4,7 @@ import { motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 
 import { readLevel } from "@/lib/audio-level";
-import { motionReducedNow, SPRING } from "@/lib/motion";
+import { inBackgroundNow, motionReducedNow, SPRING, subscribeBackground } from "@/lib/motion";
 
 const BARS = 44;
 
@@ -32,7 +32,9 @@ export function RecordingBar({ cancelling, dragX }: { cancelling: boolean; dragX
     let raf = 0;
     let last = 0;
     const draw = (now: number) => {
-      raf = requestAnimationFrame(draw);
+      raf = 0;
+      if (inBackgroundNow() || document.visibilityState === "hidden") return;
+      schedule();
       if (now - last < 33) return; // 30fps is plenty for a waveform
       last = now;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -62,8 +64,26 @@ export function RecordingBar({ cancelling, dragX }: { cancelling: boolean; dragX
         g.fill();
       }
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    const schedule = () => {
+      if (raf || inBackgroundNow() || document.visibilityState === "hidden") return;
+      raf = requestAnimationFrame(draw);
+    };
+    const sync = () => {
+      if (inBackgroundNow() || document.visibilityState === "hidden") {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else {
+        schedule();
+      }
+    };
+    const unsub = subscribeBackground(sync);
+    schedule();
+    return () => {
+      unsub();
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, []);
 
   const mm = Math.floor(seconds / 60);

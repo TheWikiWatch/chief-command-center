@@ -1,7 +1,7 @@
 ---
 name: fleet-lessons-distill
 description: "Weekly: turn the team's week (Fleet Health report, the owner's decisions, corrections in conversations) into a few proposed improvements the owner approves or dismisses. Proposals only; never applies anything."
-version: 1.1.0
+version: 1.1.1
 author: Chief Command Center
 license: MIT
 metadata:
@@ -34,13 +34,13 @@ Write `learning/proposals.json`, replacing it:
 
 ```json
 {"items": [
-  {"id": "<yyyymmdd>-<n>", "kind": "skill|memory|revert|desk|template", "target": "<skill name, bot id, or #change id>", "scope": "<for a skill: the folder it lives in, e.g. chief or a bot id>", "change": "<the exact change, one or two lines>", "why": "<the event or number from the report>"}
+  {"id": "<yyyymmdd>-<n>", "kind": "skill|memory|revert|desk|template", "target": "<for a skill: report.json's skills[].skill path (e.g. devops/review); else bot id or #change id>", "scope": "<for a skill: report.json's skills[].scope (shared, chief, or a bot id)>", "change": "<the exact change, one or two lines>", "why": "<the event or number from the report>"}
 ]}
 ```
 
-- A `skill` proposal names the skill's `scope` (its profile, or `shared`) and its path as `target`, so the app can tell when the change was made.
+- A `skill` proposal names the exact copy: its `scope` (`shared`, `chief`, or a bot id — from `report.json`'s `skills[].scope`) and its relative path as `target` (`skills[].skill`, e.g. `devops/review`, never just the bare skill name), so the app can tell which copy changed.
 - A `template` proposal is a lesson about how new bots are set up (their SOUL template, interview or first job). It targets `fleet-builder`; base it on the helpers' rework or probation in `newHelpers`.
-- An item whose text you change gets a **new id**: the owner's decision is bound to the exact text they saw.
+- An item whose text (`kind`, `target`, `scope`, `change`, or `why`) you change gets a **new id**: the owner's decision is bound to the exact text they saw.
 
 - At most five items, the strongest first. Keep last week's undecided items that still hold (same id); drop decided ones.
 - A revert proposal for a "worse" episode targets `#<the episode's first change id>` and says how many later edits it would also undo.
