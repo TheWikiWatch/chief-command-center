@@ -16,8 +16,9 @@ export type UpdateState =
   | { status: "up-to-date"; checkedAt: number }
   | { status: "available"; checkedAt: number; release: Release }
   | { status: "downloading"; release: Release; done: number; total: number }
-  /** Backing up (when the release brings a different Hermes) or having Windows unpack it; `pct` null while unknown. */
-  | { status: "preparing"; release: Release; step: "backup" | "stage"; pct: number | null }
+  /** Backing up (when the release brings a different Hermes) or having Windows unpack it; `pct` null while unknown.
+   * `older`: going back to an older version (`current` is the running one); shells before 0.1.58 never say. */
+  | { status: "preparing"; release: Release; step: "backup" | "stage"; pct: number | null; older?: boolean; current?: string }
   /** Ready to restart into; `staged`: already unpacked, so the restart takes seconds. */
   | { status: "ready"; release: Release; file: string; staged: boolean; older?: boolean }
   | { status: "busy"; release: Release; file: string; staged: boolean; reasons: string[]; older?: boolean }
@@ -56,8 +57,11 @@ export type DesktopUpdates = {
   installVersion?: (version: string) => Promise<UpdateState>;
   /** Fetch and verify releases not kept yet for the update history; older shells lack it. */
   history?: () => Promise<{ ok: boolean; added?: number; error?: string }>;
-  /** Earlier versions whose verified package is still on this PC, and going back to one (backup first). */
-  rollbackOptions?: () => Promise<{ version: string; published: string; file: string }[]>;
+  /**
+   * Earlier versions whose verified package is still on this PC, and going back to one (backup first). `download`
+   * (0.1.58 on): the package is gone but the app can still go back to that version; it downloads the package first.
+   */
+  rollbackOptions?: () => Promise<{ version: string; published: string; file: string; download?: boolean }[]>;
   rollback?: (version: string) => Promise<UpdateState>;
   onState: (fn: (state: UpdateState) => void) => () => void;
 };

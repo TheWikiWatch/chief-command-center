@@ -5,9 +5,9 @@ import { app } from "electron";
 
 import { curatedEnv, payloadLayout } from "./env";
 import { runJsonTool, type ToolResult } from "./python";
-import { engineRunner } from "./restore";
+import { engineRunner, loggedEngine } from "./restore";
 import { sessionCookieName, sessionCookieValue } from "./session";
-import { ctx, uiUrl } from "./state";
+import { ctx, log, uiUrl } from "./state";
 
 /* The bundled runtime: environments for the children, the payload's install stamp, one-off Python tools. */
 
@@ -149,10 +149,13 @@ export function runPython(script: string, args: string[], env: Record<string, st
   return runJsonTool(payloadLayout(ctx.paths.payload).python, [script, ...args], { env, startError: "The runtime's Python couldn't start.", badAnswer: "Preparing Hermes failed." });
 }
 
-/** The backup and restore engine (backup/chief_backup) under the bundled Python. */
+/**
+ * The backup and restore engine (backup/chief_backup) under the bundled Python. A failed command is logged with where
+ * it failed (the first-start backup, going back, a restore).
+ */
 export function engine() {
   const layout = payloadLayout(ctx.paths.payload);
-  return engineRunner(layout.python, ctx.paths.backupEngine, toolEnv("web"), layout.pythonPath);
+  return loggedEngine(engineRunner(layout.python, ctx.paths.backupEngine, toolEnv("web"), layout.pythonPath), (event, fields) => log.warn(event, fields));
 }
 
 export async function preUpdateBackup(onProgress?: (fraction: number) => void): Promise<{ ok: boolean; error?: string; path?: string }> {

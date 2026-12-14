@@ -18,11 +18,14 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import zipfile
@@ -32,8 +35,16 @@ from collections.abc import Callable, Iterator
 from . import archive, crypto
 
 JOURNAL = "restore-journal.json"
+# The journal as a rollback will need it, written beside it when a restore is applied while the disk still has room:
+# rolling back then flips the state with a rename, which a full disk can't stop (the swap's own undo is renames only).
+ROLLBACK_READY = "restore-journal.rollback.json"
 _TEXT_REVIEW = ("config.yaml", "jobs.json", "cron.json")
 _NOT_BACK = "The data from before the restore couldn't all be put back yet (a file in it may be open). Nothing was deleted; the next start tries again."
+_NO_SPACE = "There isn't enough free space to put this backup in place, so nothing was changed. Free some space and try again."
+
+
+def _disk_full(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or getattr(exc, "winerror", 0) in (39, 112))
 
 
 class RestoreError(RuntimeError):
@@ -183,7 +194,7 @@ def stage(
                     except RestoreError:
                         raise
                     except Exception as exc:  # BadZipFile, zlib.error, CRC errors, OSError
-                        if isinstance(exc, OSError) and (exc.errno == 28 or getattr(exc, "winerror", 0) in (39, 112)):
+                        if _disk_full(exc):
                             raise RestoreError("There isn't enough free space to restore this backup.") from None
                         raise RestoreError("The backup is damaged; nothing was changed.") from None
                     if digest.hexdigest() != expected[arc]["sha256"]:
@@ -198,13 +209,16 @@ def stage(
             "targets": {k: str(v) for k, v in targets.items()},
             "staged": staged,
             "current_second_brain": str(current_second_brain) if current_second_brain else "",
+            "app_version": app_version,  # the app that started it: only that version's next start undoes it
             "steps": [],
         }
         _write_journal(state_dir, journal)
         return {"ok": True, "parts": parts, "targets": journal["targets"], "files": len(expected)}
-    except BaseException:
+    except BaseException as exc:
         for folder in staged.values():
             shutil.rmtree(folder, ignore_errors=True)
+        if _disk_full(exc):  # a folder or the journal, past the per-file check
+            raise RestoreError("There isn't enough free space to restore this backup.") from None
         raise
 
 
@@ -213,27 +227,52 @@ def discard_staging(state_dir: Path) -> None:
     if journal and journal.get("state") == "staged":
         for folder in journal.get("staged", {}).values():
             shutil.rmtree(folder, ignore_errors=True)
-        (state_dir / JOURNAL).unlink(missing_ok=True)
+        _forget(state_dir)
 
 
 # ---------------------------------------------------------------- apply
 
 
-def _write_journal(state_dir: Path, journal: dict) -> None:
+def _write_journal(state_dir: Path, journal: dict, name: str = JOURNAL) -> None:
     """On the drive before it returns: every rename a restore makes is written here first, so whatever moment a crash
-    or a power cut comes, the journal on disk names every folder that may have moved."""
-    tmp = state_dir / (JOURNAL + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(journal, indent=1))
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, state_dir / JOURNAL)
+    or a power cut comes, the journal on disk names every folder that may have moved. Whole or not at all: a write cut
+    short (a full disk) leaves the journal as it was and no temporary file beside it."""
+    tmp = state_dir / (name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(journal, indent=1))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, state_dir / name)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     if os.name != "nt":  # elsewhere a rename lasts only once its folder is synced; NTFS logs it before the ones after it
         folder = os.open(state_dir, os.O_RDONLY)
         try:
             os.fsync(folder)
         finally:
             os.close(folder)
+
+
+def _forget(state_dir: Path) -> None:
+    """The journal and the copy a rollback would have used: the restore is over (finished, rolled back or discarded)."""
+    for name in (JOURNAL, ROLLBACK_READY, JOURNAL + ".tmp", ROLLBACK_READY + ".tmp"):
+        (state_dir / name).unlink(missing_ok=True)
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """A config file rewritten whole or not at all: a full disk part-way leaves the old file, never half a new one."""
+    tmp = path.with_name(path.name + ".chief-restore-tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _read_journal(state_dir: Path) -> dict | None:
@@ -293,14 +332,73 @@ def _env_set(text: str, name: str, value: str) -> str:
     return "".join(lines)
 
 
-def _gateway_running(hermes_root: Path, is_alive: Callable[[int], bool]) -> bool:
+# The programs a Hermes gateway runs as (gateway.ts stillTheGateway).
+_GATEWAY_PROGRAMS = ("python.exe", "pythonw.exe", "hermes.exe")
+# A pid file is written just after its gateway starts; the slack covers a coarse clock.
+_PID_FILE_SLACK = 60.0
+
+
+def process_facts(pid: int) -> tuple[str, float] | None:
+    """A live process's program (its file name, lower case) and when it started (seconds since the epoch), or None when
+    the system won't say. Windows only (`OpenProcess` with the least access); elsewhere always None."""
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    filetime = ctypes.POINTER(wintypes.FILETIME)
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, filetime, filetime, filetime, filetime)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(32768)
+        name = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+            return None
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+            return None
+        ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime  # 100 ns since 1601
+        return ntpath.basename(name.value).lower(), (ticks - 116444736000000000) / 1e7
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def still_the_gateway(
+    pid: int,
+    written: float,
+    *,
+    is_alive: Callable[[int], bool] | None = None,
+    facts: Callable[[int], tuple[str, float] | None] | None = None,
+) -> bool:
+    """Whether the process a gateway.pid file names (written at `written`) is still that gateway. Windows reuses pids, so
+    a stale file can name an unrelated program: one that isn't Python or Hermes, or that started after the file was
+    written, isn't the gateway. When the system won't say what a live process is, it counts as the gateway: a restore
+    never runs beside a gateway that might be real."""
+    if not (is_alive or pid_alive)(pid):
+        return False
+    seen = (facts or process_facts)(pid)
+    if seen is None:
+        return True
+    program, started = seen
+    return program in _GATEWAY_PROGRAMS and started <= written + _PID_FILE_SLACK
+
+
+def _gateway_running(hermes_root: Path, is_gateway: Callable[[int, float], bool]) -> bool:
     for pid_file in list(hermes_root.glob("gateway.pid")) + list(hermes_root.glob("profiles/*/gateway.pid")):
         try:
             text = pid_file.read_text(encoding="utf-8").strip()
             pid = int(json.loads(text).get("pid") if text.startswith("{") else text)
+            written = pid_file.stat().st_mtime
         except (OSError, ValueError, TypeError, AttributeError):
             continue
-        if is_alive(pid):
+        if is_gateway(pid, written):
             return True
     return False
 
@@ -313,7 +411,7 @@ def apply(
     *,
     safety_dir: Path,
     app_version: str = "0.0.0",
-    is_alive: Callable[[int], bool] = pid_alive,
+    is_gateway: Callable[[int, float], bool] = still_the_gateway,
     hooks: dict[str, Callable[[], None]] | None = None,
     keep_local: bool = False,
 ) -> dict:
@@ -327,7 +425,7 @@ def apply(
     manifest = journal["manifest"]
     hermes_root = targets.get("hermes")
     live_root = Path(journal["live_root"]) if journal.get("live_root") else None
-    if live_root and live_root.exists() and _gateway_running(live_root, is_alive):
+    if live_root and live_root.exists() and _gateway_running(live_root, is_gateway):
         raise RestoreError("Chief is still running. Stop it before restoring.")
 
     # 1. Safety backup of everything that will be replaced (kept locally, secrets included, unencrypted, like the live data).
@@ -357,8 +455,8 @@ def apply(
     stamp = time.strftime("%Y%m%d-%H%M%S")
     journal["state"] = "swapping"
     journal["steps"] = []
-    _write_journal(state_dir, journal)
     try:
+        _write_journal(state_dir, journal)
         for key, target in targets.items():
             staged = Path(journal["staged"][key])
             previous = target.parent / f"{target.name}.before-restore-{stamp}"
@@ -375,28 +473,35 @@ def apply(
             journal["steps"].append(step)
             _write_journal(state_dir, journal)
             if step["had_old"]:
-                os.replace(target, previous)
+                _replace_patiently(target, previous)
                 step["moved_old"] = True
             if hooks and hooks.get(f"after_old:{key}"):
                 hooks[f"after_old:{key}"]()
             target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged, target)
+            _replace_patiently(staged, target)
             step["moved_new"] = True
         _write_journal(state_dir, journal)
-    except BaseException:
+
+        # 3. Carry this PC's own pieces across, remap known paths, carry secrets over, list the rest for review. Still
+        # "swapping" on disk until the end: a failure here (a full disk) rolls the whole swap back like one above.
+        _carry_machine_local(journal, lambda: _write_journal(state_dir, journal))
+        _write_journal(state_dir, journal)
+        report = _remap(journal, manifest)
+        journal["report"] = report
+        _write_journal(state_dir, {**journal, "state": "rolling-back"}, ROLLBACK_READY)
+        journal["state"] = "applied"
+        _write_journal(state_dir, journal)
+    except BaseException as exc:
+        journal["state"] = "swapping"
+        (state_dir / ROLLBACK_READY).unlink(missing_ok=True)
         if not _roll_back_steps(journal):
             raise RestoreError(_NOT_BACK) from None  # the journal on disk still says "swapping": the next start goes on
         journal["state"] = "rolled-back"
-        _write_journal(state_dir, journal)
+        with contextlib.suppress(OSError):  # a full disk: the journal still says "swapping", and recover finds it all back
+            _write_journal(state_dir, journal)
+        if _disk_full(exc):
+            raise RestoreError(_NO_SPACE) from None
         raise
-
-    # 3. Carry this PC's own pieces across, remap known paths, carry secrets over, list the rest for review.
-    _carry_machine_local(journal, lambda: _write_journal(state_dir, journal))
-    _write_journal(state_dir, journal)
-    report = _remap(journal, manifest)
-    journal["state"] = "applied"
-    journal["report"] = report
-    _write_journal(state_dir, journal)
     return {"ok": True, "parts": journal["parts"], "safety_backup": journal["safety_backup"], **report}
 
 
@@ -451,6 +556,26 @@ def _settle(journal: dict) -> None:
         target, previous = Path(step["target"]), Path(step["previous"])
         step.setdefault("had_old", bool(step.get("moved_old")) or previous.exists() or (target.exists() and not step.get("moved_new")))
         step.setdefault("aside", str(previous.with_name(previous.name.replace(".before-restore-", ".rolled-back-", 1))))
+
+
+# Windows refuses to rename a folder while another program (a virus scanner indexing a freshly unpacked backup, say)
+# has a file in it open. That passes: going back to the pre-update backup once failed with PermissionError on
+# its first try and succeeded three minutes later. The swap waits for it, about three minutes in all, before giving up.
+_RENAME_WAITS = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 30.0, 30.0, 30.0, 30.0)
+_sleep = time.sleep
+
+
+def _replace_patiently(src: Path, dst: Path) -> None:
+    """os.replace, retried while Windows says a file in the folder is in use; anything else, or still in use after
+    every wait, raises as before (and the swap rolls back)."""
+    for wait in (*_RENAME_WAITS, None):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if wait is None or not Path(src).exists() or Path(dst).exists():
+                raise
+            _sleep(wait)
 
 
 def _is_back(step: dict) -> bool:
@@ -529,7 +654,7 @@ def _remap(journal: dict, manifest: dict) -> dict:
                         text = _env_set(text, name, value)
                         changed = True
             if changed:
-                env_file.write_text(text, encoding="utf-8")
+                _write_text_atomic(env_file, text)
             final_values = _env_read(text)
             for name in manifest.get("dropped_secrets", []) if setup_restored else []:
                 if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and name not in final_values and name not in missing:
@@ -542,12 +667,12 @@ def _remap(journal: dict, manifest: dict) -> dict:
                 continue
             if old_brain and new_brain and _same(data.get("path", ""), old_brain) and not _same(old_brain, new_brain):
                 data["path"] = new_brain
-                record.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                _write_text_atomic(record, json.dumps(data, indent=2))
                 remapped.append(f"{record.relative_to(base).as_posix()}: path")
         for skill in base.glob("profiles/*/skills/note-taking/second-brain/SKILL.md"):
             text = skill.read_text(encoding="utf-8")
             if old_brain and new_brain and old_brain in text and not _same(old_brain, new_brain):
-                skill.write_text(text.replace(old_brain, new_brain), encoding="utf-8")
+                _write_text_atomic(skill, text.replace(old_brain, new_brain))
                 remapped.append(f"{skill.relative_to(base).as_posix()}: Second Brain path")
         # Anything else that still names the old locations is listed, never rewritten.
         if not setup_restored:
@@ -585,7 +710,7 @@ def finish(state_dir: Path) -> dict:
         return {"ok": True, "finished": False}
     for step in journal.get("steps", []):
         shutil.rmtree(step["previous"], ignore_errors=True)
-    (state_dir / JOURNAL).unlink(missing_ok=True)
+    _forget(state_dir)
     return {"ok": True, "finished": True}
 
 
@@ -594,32 +719,159 @@ def rollback(state_dir: Path) -> dict:
     if not journal or journal.get("state") not in ("applied", "swapping", "rolling-back"):
         return {"ok": True, "rolled_back": False}
     # Recorded first: a rollback cut short is finished by `recover` at the next start, never taken for a done restore.
-    _settle(journal)
-    journal["state"] = "rolling-back"
-    _write_journal(state_dir, journal)
+    _mark_rolling_back(state_dir, journal)
     if not _roll_back_steps(journal):
         return {"ok": False, "rolled_back": False, "error": _NOT_BACK}
-    (state_dir / JOURNAL).unlink(missing_ok=True)
+    _forget(state_dir)
     return {"ok": True, "rolled_back": True}
+
+
+def _mark_rolling_back(state_dir: Path, journal: dict) -> None:
+    """The journal on disk says "rolling-back" (or "swapping": the same to `recover`) before anything moves back, without
+    writing a byte when it can: an applied restore's copy made for this is renamed into place, and a journal that
+    already says so is left as it is. Only a journal an earlier version wrote (`_settle` adds to it) is written."""
+    was = journal.get("state")
+    settled = json.dumps(journal, sort_keys=True)
+    _settle(journal)
+    added = json.dumps(journal, sort_keys=True) != settled
+    journal["state"] = "rolling-back"
+    ready = state_dir / ROLLBACK_READY
+    if was == "applied" and not added and ready.is_file():
+        os.replace(ready, state_dir / JOURNAL)
+    elif was == "applied" or added:
+        _write_journal(state_dir, journal)
 
 
 def recover(state_dir: Path) -> dict:
     """At start-up: a restore interrupted mid-swap (or mid-rollback) is rolled back; a staged one is discarded."""
+    if state_dir.is_dir():
+        _sweep_undone(state_dir)
     journal = _read_journal(state_dir)
     if not journal:
         return {"ok": True, "action": "none"}
     state = journal.get("state")
     if state in ("swapping", "rolling-back"):
-        _settle(journal)
-        _write_journal(state_dir, journal)
+        _mark_rolling_back(state_dir, journal)
         if not _roll_back_steps(journal):
             return {"ok": False, "action": "rollback-failed", "error": _NOT_BACK}
-        (state_dir / JOURNAL).unlink(missing_ok=True)
+        _forget(state_dir)
         return {"ok": True, "action": "rolled-back"}
     if state == "staged":
         discard_staging(state_dir)
         return {"ok": True, "action": "discarded-staging"}
     if state == "applied":
         return {"ok": True, "action": "awaiting-finish"}
-    (state_dir / JOURNAL).unlink(missing_ok=True)
+    _forget(state_dir)
     return {"ok": True, "action": "cleared"}
+
+
+# ---------------------------------------------------------------- undone at the next start (engine return)
+
+UNDONE = "restore-journal.undone-"
+_UNFINISHED = ("swapping", "rolling-back", "applied")
+_DAMAGED = "An earlier attempt to go back to an older version didn't finish, and what it wrote down doesn't match what is on disk, so nothing was changed."
+_HELD = "Your data from before going back couldn't all be put back yet (a file in it may be open). Nothing was deleted; try again."
+
+
+class Damaged(RestoreError):
+    pass
+
+
+def _check_unfinished(state_dir: Path, hermes_root: Path, app_version: str) -> dict:
+    """The journal of an engine return this app version left unfinished, checked against the disk before anything moves.
+    Anything that doesn't fit exactly (another version's journal, a damaged one, folders that aren't where it says)
+    raises Damaged: the next start never guesses. apps/desktop/src/engine-return.ts `journalProblem` checks the same."""
+    try:
+        journal = json.loads((state_dir / JOURNAL).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Damaged(_DAMAGED) from None
+    if not isinstance(journal, dict):
+        raise Damaged(_DAMAGED)
+    state = journal.get("state")
+    if state in ("staged", "rolled-back"):
+        return journal
+    root = str(hermes_root)
+    name, parent = Path(root).name, str(Path(root).parent)
+    targets, staged, steps = journal.get("targets"), journal.get("staged"), journal.get("steps")
+    fits = (
+        state in _UNFINISHED
+        and journal.get("app_version") == app_version
+        and isinstance(targets, dict)
+        and list(targets) == ["hermes"]
+        and _same(str(targets["hermes"]), root)
+        and _same(str(journal.get("live_root") or ""), root)
+        and isinstance(staged, dict)
+        and set(staged) <= {"hermes"}
+        and all(_same(str(v), str(_staging_for(Path(root)))) for v in staged.values())
+        and isinstance(steps, list)
+        and len(steps) <= 1
+    )
+    if fits and state == "applied":
+        fits = (state_dir / ROLLBACK_READY).is_file()
+    for step in steps if fits and isinstance(steps, list) else []:
+        previous = str(step.get("previous", "")) if isinstance(step, dict) else ""
+        stamp = re.fullmatch(re.escape(name) + r"\.before-restore-(\d{8}-\d{6})", Path(previous).name)
+        carried = step.get("carried", []) if isinstance(step, dict) else None
+        fits = (
+            isinstance(step, dict)
+            and step.get("key") == "hermes"
+            and _same(str(step.get("target", "")), root)
+            and stamp is not None
+            and _same(str(Path(previous).parent), parent)
+            and _same(str(step.get("aside", "")), str(Path(parent) / f"{name}.rolled-back-{stamp.group(1)}"))
+            and step.get("had_old") is True
+            and isinstance(carried, list)
+            and all(isinstance(c, list) and len(c) == 2 and _under(str(c[0]), previous) and _under(str(c[1]), root) for c in carried)
+        )
+        if fits:
+            target, old, aside = Path(root), Path(previous), Path(str(step["aside"]))
+            # The data is somewhere it names, and never in all three places (that isn't a state a swap or its undo leaves).
+            fits = (target.exists() or old.exists()) and not (target.exists() and old.exists() and aside.exists())
+        if not fits:
+            break
+    if not fits:
+        raise Damaged(_DAMAGED)
+    return journal
+
+
+def undo_at_start(state_dir: Path, *, hermes_root: Path, app_version: str, check: bool = False) -> dict:
+    """At the start of the version that began an engine return it never finished (the app closed or the PC lost power
+    part-way): its data goes back exactly as it was, by renames only. Nothing is deleted here: the restored folder
+    stays beside the data as `<root>.rolled-back-<time>` and the journal as `restore-journal.undone-<time>.json`, and
+    the next `recover` (the next Go back) clears them. A journal that is staged or rolled back is left alone."""
+    if not (state_dir / JOURNAL).is_file():
+        return {"ok": True, "action": "none"}
+    journal = _check_unfinished(state_dir, hermes_root, app_version)
+    if journal.get("state") not in _UNFINISHED:
+        return {"ok": True, "action": "none", "state": journal.get("state")}
+    if check:
+        return {"ok": True, "action": "undo", "state": journal["state"]}
+    if journal["state"] == "applied":  # recorded first, by a rename: an undo cut short is never taken for a done return
+        os.replace(state_dir / ROLLBACK_READY, state_dir / JOURNAL)
+    steps = journal.get("steps", [])
+    for step in reversed(steps):
+        try:
+            _undo(step)
+        except OSError:
+            continue  # judged below, from the disk
+    if not all(_is_back(step) for step in steps):
+        return {"ok": False, "action": "held", "error": _HELD}
+    os.replace(state_dir / JOURNAL, state_dir / f"{UNDONE}{time.strftime('%Y%m%d-%H%M%S')}.json")
+    left = [p for p in [s["aside"] for s in steps] + list(journal.get("staged", {}).values()) if Path(p).exists()]
+    return {"ok": True, "action": "undone", "left": left}
+
+
+def _sweep_undone(state_dir: Path) -> None:
+    """What an undo at the start left beside the data (the restored copy, a staged folder): deleted by the next
+    `recover` once its data is verifiably back in place."""
+    for record in sorted(state_dir.glob(f"{UNDONE}*.json")):
+        try:
+            journal = json.loads(record.read_text(encoding="utf-8"))
+            steps = journal.get("steps", [])
+            if not all(Path(s["target"]).exists() for s in steps):
+                continue
+            for folder in [s["aside"] for s in steps] + list(journal.get("staged", {}).values()):
+                shutil.rmtree(folder, ignore_errors=True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        record.unlink(missing_ok=True)

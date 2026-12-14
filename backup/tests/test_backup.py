@@ -722,6 +722,63 @@ class Restore(Case):
             restore.apply(state, safety_dir=self.tmp / "safety")
         restore.discard_staging(state)
 
+    def stage_setup(self):
+        result = self.backup(parts=("setup",))
+        state = self.tmp / "state"
+        restore.stage(
+            Path(result["path"]),
+            "",
+            parts=["setup"],
+            hermes_root=self.root,
+            app_dir=None,
+            second_brain=None,
+            current_second_brain=None,
+            state_dir=state,
+            app_version="1.0.0",
+        )
+        return state
+
+    def test_a_stale_gateway_pid_whose_number_was_reused_doesnt_block_the_restore(self):
+        # The gateway stopped without removing its pid file, and Windows later gave its number to another Python: the
+        # live process (this test's) started an hour after the file was written, so it isn't that gateway.
+        pid_file = self.root / "profiles" / "chief" / "gateway.pid"
+        pid_file.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        facts = restore.process_facts(os.getpid())
+        started = facts[1] if facts else time.time()
+        os.utime(pid_file, (started - 3600, started - 3600))
+        state = self.stage_setup()
+        if facts is None:  # no process facts on this system: an alive pid still counts as the gateway (fail-safe)
+            with self.assertRaisesRegex(restore.RestoreError, "still running"):
+                restore.apply(state, safety_dir=self.tmp / "safety")
+            restore.discard_staging(state)
+            return
+        report = restore.apply(state, safety_dir=self.tmp / "safety", app_version="1.0.0")
+        self.assertTrue(report["ok"])
+
+    @unittest.skipUnless(sys.platform == "win32", "process facts are read on Windows only")
+    def test_a_stale_gateway_pid_naming_another_program_doesnt_block_the_restore(self):
+        other = subprocess.Popen(["ping", "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertEqual((restore.process_facts(other.pid) or ("",))[0], "ping.exe")
+            (self.root / "profiles" / "chief" / "gateway.pid").write_text(json.dumps({"pid": other.pid}), encoding="utf-8")
+            state = self.stage_setup()
+            self.assertTrue(restore.apply(state, safety_dir=self.tmp / "safety", app_version="1.0.0")["ok"])
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_what_counts_as_the_gateway(self):
+        alive = lambda pid: True  # noqa: E731
+        written = 1_000_000.0
+        self.assertFalse(restore.still_the_gateway(5, written, is_alive=lambda pid: False, facts=lambda pid: ("python.exe", 0.0)))
+        # Fail-safe: a live process the system won't describe counts as the gateway.
+        self.assertTrue(restore.still_the_gateway(5, written, is_alive=alive, facts=lambda pid: None))
+        self.assertTrue(restore.still_the_gateway(5, written, is_alive=alive, facts=lambda pid: ("python.exe", written - 5)))
+        self.assertTrue(restore.still_the_gateway(5, written, is_alive=alive, facts=lambda pid: ("pythonw.exe", written + 30)))
+        self.assertTrue(restore.still_the_gateway(5, written, is_alive=alive, facts=lambda pid: ("hermes.exe", written - 5)))
+        self.assertFalse(restore.still_the_gateway(5, written, is_alive=alive, facts=lambda pid: ("notepad.exe", written - 5)))
+        self.assertFalse(restore.still_the_gateway(5, written, is_alive=alive, facts=lambda pid: ("python.exe", written + 3600)))
+
     def test_a_failure_mid_swap_rolls_back(self):
         result = self.backup(parts=("setup",))
         state = self.tmp / "state"
@@ -882,6 +939,37 @@ class Restore(Case):
         self.assertEqual((self.root / "profiles" / "chief" / "SOUL.md").read_text(encoding="utf-8"), "Changed since the backup.\n")
         self.assertEqual(self.leftovers(), [])
 
+    def test_a_swap_waits_while_a_scanner_holds_the_unpacked_folder(self):
+        state = self.staged_same_pc()
+        real, waits, refused = os.replace, [], []
+
+        def busy_twice(src, dst):
+            if os.fspath(dst) == str(self.root) and len(refused) < 2:
+                refused.append(dst)
+                raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+            return real(src, dst)
+
+        with mock.patch.object(restore.os, "replace", busy_twice), mock.patch.object(restore, "_sleep", waits.append):
+            restore.apply(state, safety_dir=self.tmp / "safety", app_version="1.0.0")
+        self.assertEqual(waits, list(restore._RENAME_WAITS[:2]))
+        self.assertEqual((self.root / "profiles" / "chief" / "SOUL.md").read_text(encoding="utf-8"), "You are Chief.\n")
+
+    def test_a_swap_still_refused_after_every_wait_rolls_back(self):
+        state = self.staged_same_pc()
+        real, waits = os.replace, []
+
+        def always_busy(src, dst):  # the unpacked folder only: putting the old data back still works
+            if os.fspath(dst) == str(self.root) and ".before-restore-" not in os.fspath(src):
+                raise PermissionError(13, "in use")
+            return real(src, dst)
+
+        with mock.patch.object(restore.os, "replace", always_busy), mock.patch.object(restore, "_sleep", waits.append):
+            with self.assertRaises(PermissionError):
+                restore.apply(state, safety_dir=self.tmp / "safety", app_version="1.0.0")
+        self.assertEqual(waits, list(restore._RENAME_WAITS))
+        self.assertEqual(json.loads((state / restore.JOURNAL).read_text(encoding="utf-8"))["state"], "rolled-back")
+        self.assertEqual((self.root / "profiles" / "chief" / "SOUL.md").read_text(encoding="utf-8"), "Changed since the backup.\n")
+
     def test_a_journal_from_an_earlier_version_is_still_rolled_back(self):
         state = self.staged_same_pc()
         restore.apply(state, safety_dir=self.tmp / "safety", app_version="1.0.0")
@@ -969,6 +1057,27 @@ class CommandLine(Case):
     def test_errors_are_plain_json(self):
         code, result = self.run_cli(["backup", "--dest", str(self.dest), "--parts", "setup", "--hermes-root", str(self.tmp / "missing")])
         self.assertEqual((code, result), (1, {"ok": False, "error": "Chief's data folder wasn't found."}))
+
+    def test_an_unexpected_failure_says_where_without_paths_or_data(self):
+        # A journal that isn't an object: `recover` fails on it in a way nothing expects.
+        state = self.tmp / "state"
+        state.mkdir()
+        (state / restore.JOURNAL).write_text("[1]", encoding="utf-8")
+        code, result = self.run_cli(["recover", "--state-dir", str(state)])
+        self.assertEqual(code, 1)
+        self.assertEqual(result["error"], "Something went wrong (AttributeError).")
+        self.assertEqual(result["fault"]["type"], "AttributeError")
+        self.assertRegex(result["fault"]["at"], r"^restore\.py:\d+:recover$")
+        self.assertNotIn("in", result["fault"])
+        self.assertNotIn(str(self.tmp), json.dumps(result))
+
+    def test_a_failure_outside_the_engine_also_names_the_engine_frame(self):
+        with mock.patch.object(restore, "_read_journal", side_effect=lambda state_dir: json.loads("{")):
+            code, result = self.run_cli(["recover", "--state-dir", str(self.tmp)])
+        self.assertEqual(code, 1)
+        self.assertEqual(result["fault"]["type"], "JSONDecodeError")
+        self.assertRegex(result["fault"]["at"], r"^decoder\.py:\d+:\w+$")
+        self.assertRegex(result["fault"]["in"], r"^restore\.py:\d+:recover$")
 
     def test_a_backup_that_cant_be_made_private_says_so_by_code(self):
         # The app then makes the pre-update backup in its own data folder instead (apps/desktop runtime.ts).

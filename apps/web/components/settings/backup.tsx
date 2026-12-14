@@ -3,10 +3,11 @@
 import { useEffect, useState } from "react";
 import { RefreshCwIcon, HardDriveDownloadIcon } from "@/components/icons";
 import { BackupPanel } from "@/components/backup/backup-panel";
-import { UpdatesPanel, useUpdates } from "@/components/updates/update-card";
+import { UpdatesPanel, startGoBack, useFailedGoBack, useUpdates } from "@/components/updates/update-card";
 import { wasCancelled } from "@/lib/desktop";
 import { UpdateHistoryButton } from "@/components/updates/update-history";
-import { Group, PillButton, Row } from "@/components/ui/settings-group";
+import { Group, Row } from "@/components/ui/settings-group";
+import { btn } from "@/components/ui/button";
 import { LoadingLine } from "@/components/ui/surface";
 
 /* Settings → Backup & updates. */
@@ -26,36 +27,71 @@ export function UpdatesGroup() {
 
 /**
  * "Go back to X.Y.Z": the previous version, when its package is still on this PC (the app keeps the installed
- * version's package until the next update). It installs like an update: backup first, then Chief restarts.
+ * version's package until the next update), or when the app can still go back to it across a Hermes upgrade and
+ * downloads its package first (`download`, 0.1.58 on). It installs like an update: backup first, then Chief restarts. A go-back
+ * that fails says why here, once (the Updates line and the floating card stay out of it), and Try again goes back again.
  */
 function GoBackRow() {
-  const { api } = useUpdates();
+  const { api, state } = useUpdates();
   const [version, setVersion] = useState("");
+  const [download, setDownload] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const failed = useFailedGoBack(api, state);
   useEffect(() => {
-    void api?.rollbackOptions?.().then((options) => setVersion(options[0]?.version || ""), () => undefined);
+    void api?.rollbackOptions?.().then(
+      (options) => {
+        setVersion(options[0]?.version || "");
+        setDownload(!!options[0]?.download);
+      },
+      () => undefined,
+    );
   }, [api]);
-  if (!api?.rollback || !version) return null;
+  // An error only the answer carried (one the shell didn't make the state) lasts until the next state.
+  const [shown, setShown] = useState(state);
+  if (shown !== state) {
+    setShown(state);
+    if (error) setError("");
+  }
+  const target = failed || version;
+  if (!api?.rollback || !target) return null;
+  const why = (failed && state?.status === "error" ? state.error : "") || error;
   return (
     <Row
-      label={`Go back to ${version}`}
-      hint={error || "If this version misbehaves, the previous one is still on this PC. Your setup is backed up first, and Chief restarts."}
+      label={download && target === version ? `Go back to ${target} · downloads first` : `Go back to ${target}`}
+      hint={
+        why ? (
+          <span role="alert" className="text-danger">
+            {why}
+          </span>
+        ) : download && target === version ? (
+          "If this version misbehaves, the app can go back to the previous one. It downloads that version first, then backs up your setup, and Chief restarts."
+        ) : (
+          "If this version misbehaves, the previous one is still on this PC. Your setup is backed up first, and Chief restarts."
+        )
+      }
     >
       <div className="mt-2 flex gap-2">
         {/* The app's own dialog asks before going back (a page can't downgrade the app by itself). */}
-        <PillButton
+        <button
+          type="button"
           disabled={busy}
+          className={btn("secondary", "md")}
           onClick={() => {
             setBusy(true);
             setError("");
-            void api.rollback!(version)
-              .then((state) => !wasCancelled(state) && state.status === "error" && setError(state.error))
+            startGoBack(target);
+            void api.rollback!(target)
+              .then((result) => {
+                if (wasCancelled(result)) return startGoBack("");
+                if (result.status === "error") setError(result.error);
+              })
+              .catch((e: unknown) => setError(e instanceof Error ? e.message : "Couldn't go back."))
               .finally(() => setBusy(false));
           }}
         >
-          {busy ? "Going back…" : "Go back…"}
-        </PillButton>
+          {busy ? "Going back…" : why ? "Try again" : "Go back…"}
+        </button>
       </div>
     </Row>
   );
@@ -71,7 +107,7 @@ export function BackupGroup() {
       title="Backup & restore"
       hint="Your setup and Second Brain, to a folder you choose."
       action={
-        <button type="button" onClick={() => setOpen((v) => !v)} className="press min-h-9 rounded-full border border-line-2 px-3 text-callout text-fg-2 hover:text-fg [@media(hover:none)]:min-h-11">
+        <button type="button" onClick={() => setOpen((v) => !v)} className="press min-h-11 rounded-full border border-line-2 px-3 text-callout text-fg-2 hover:text-fg">
           {open ? "Close" : "Open"}
         </button>
       }
