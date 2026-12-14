@@ -209,6 +209,7 @@ def stage(
             "targets": {k: str(v) for k, v in targets.items()},
             "staged": staged,
             "current_second_brain": str(current_second_brain) if current_second_brain else "",
+            "app_version": app_version,  # the app that started it: only that version's next start undoes it
             "steps": [],
         }
         _write_journal(state_dir, journal)
@@ -743,6 +744,8 @@ def _mark_rolling_back(state_dir: Path, journal: dict) -> None:
 
 def recover(state_dir: Path) -> dict:
     """At start-up: a restore interrupted mid-swap (or mid-rollback) is rolled back; a staged one is discarded."""
+    if state_dir.is_dir():
+        _sweep_undone(state_dir)
     journal = _read_journal(state_dir)
     if not journal:
         return {"ok": True, "action": "none"}
@@ -760,3 +763,115 @@ def recover(state_dir: Path) -> dict:
         return {"ok": True, "action": "awaiting-finish"}
     _forget(state_dir)
     return {"ok": True, "action": "cleared"}
+
+
+# ---------------------------------------------------------------- undone at the next start (engine return)
+
+UNDONE = "restore-journal.undone-"
+_UNFINISHED = ("swapping", "rolling-back", "applied")
+_DAMAGED = "An earlier attempt to go back to an older version didn't finish, and what it wrote down doesn't match what is on disk, so nothing was changed."
+_HELD = "Your data from before going back couldn't all be put back yet (a file in it may be open). Nothing was deleted; try again."
+
+
+class Damaged(RestoreError):
+    pass
+
+
+def _check_unfinished(state_dir: Path, hermes_root: Path, app_version: str) -> dict:
+    """The journal of an engine return this app version left unfinished, checked against the disk before anything moves.
+    Anything that doesn't fit exactly (another version's journal, a damaged one, folders that aren't where it says)
+    raises Damaged: the next start never guesses. apps/desktop/src/engine-return.ts `journalProblem` checks the same."""
+    try:
+        journal = json.loads((state_dir / JOURNAL).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Damaged(_DAMAGED) from None
+    if not isinstance(journal, dict):
+        raise Damaged(_DAMAGED)
+    state = journal.get("state")
+    if state in ("staged", "rolled-back"):
+        return journal
+    root = str(hermes_root)
+    name, parent = Path(root).name, str(Path(root).parent)
+    targets, staged, steps = journal.get("targets"), journal.get("staged"), journal.get("steps")
+    fits = (
+        state in _UNFINISHED
+        and journal.get("app_version") == app_version
+        and isinstance(targets, dict)
+        and list(targets) == ["hermes"]
+        and _same(str(targets["hermes"]), root)
+        and _same(str(journal.get("live_root") or ""), root)
+        and isinstance(staged, dict)
+        and set(staged) <= {"hermes"}
+        and all(_same(str(v), str(_staging_for(Path(root)))) for v in staged.values())
+        and isinstance(steps, list)
+        and len(steps) <= 1
+    )
+    if fits and state == "applied":
+        fits = (state_dir / ROLLBACK_READY).is_file()
+    for step in steps if fits and isinstance(steps, list) else []:
+        previous = str(step.get("previous", "")) if isinstance(step, dict) else ""
+        stamp = re.fullmatch(re.escape(name) + r"\.before-restore-(\d{8}-\d{6})", Path(previous).name)
+        carried = step.get("carried", []) if isinstance(step, dict) else None
+        fits = (
+            isinstance(step, dict)
+            and step.get("key") == "hermes"
+            and _same(str(step.get("target", "")), root)
+            and stamp is not None
+            and _same(str(Path(previous).parent), parent)
+            and _same(str(step.get("aside", "")), str(Path(parent) / f"{name}.rolled-back-{stamp.group(1)}"))
+            and step.get("had_old") is True
+            and isinstance(carried, list)
+            and all(isinstance(c, list) and len(c) == 2 and _under(str(c[0]), previous) and _under(str(c[1]), root) for c in carried)
+        )
+        if fits:
+            target, old, aside = Path(root), Path(previous), Path(str(step["aside"]))
+            # The data is somewhere it names, and never in all three places (that isn't a state a swap or its undo leaves).
+            fits = (target.exists() or old.exists()) and not (target.exists() and old.exists() and aside.exists())
+        if not fits:
+            break
+    if not fits:
+        raise Damaged(_DAMAGED)
+    return journal
+
+
+def undo_at_start(state_dir: Path, *, hermes_root: Path, app_version: str, check: bool = False) -> dict:
+    """At the start of the version that began an engine return it never finished (the app closed or the PC lost power
+    part-way): its data goes back exactly as it was, by renames only. Nothing is deleted here: the restored folder
+    stays beside the data as `<root>.rolled-back-<time>` and the journal as `restore-journal.undone-<time>.json`, and
+    the next `recover` (the next Go back) clears them. A journal that is staged or rolled back is left alone."""
+    if not (state_dir / JOURNAL).is_file():
+        return {"ok": True, "action": "none"}
+    journal = _check_unfinished(state_dir, hermes_root, app_version)
+    if journal.get("state") not in _UNFINISHED:
+        return {"ok": True, "action": "none", "state": journal.get("state")}
+    if check:
+        return {"ok": True, "action": "undo", "state": journal["state"]}
+    if journal["state"] == "applied":  # recorded first, by a rename: an undo cut short is never taken for a done return
+        os.replace(state_dir / ROLLBACK_READY, state_dir / JOURNAL)
+    steps = journal.get("steps", [])
+    for step in reversed(steps):
+        try:
+            _undo(step)
+        except OSError:
+            continue  # judged below, from the disk
+    if not all(_is_back(step) for step in steps):
+        return {"ok": False, "action": "held", "error": _HELD}
+    os.replace(state_dir / JOURNAL, state_dir / f"{UNDONE}{time.strftime('%Y%m%d-%H%M%S')}.json")
+    left = [p for p in [s["aside"] for s in steps] + list(journal.get("staged", {}).values()) if Path(p).exists()]
+    return {"ok": True, "action": "undone", "left": left}
+
+
+def _sweep_undone(state_dir: Path) -> None:
+    """What an undo at the start left beside the data (the restored copy, a staged folder): deleted by the next
+    `recover` once its data is verifiably back in place."""
+    for record in sorted(state_dir.glob(f"{UNDONE}*.json")):
+        try:
+            journal = json.loads(record.read_text(encoding="utf-8"))
+            steps = journal.get("steps", [])
+            if not all(Path(s["target"]).exists() for s in steps):
+                continue
+            for folder in [s["aside"] for s in steps] + list(journal.get("staged", {}).values()):
+                shutil.rmtree(folder, ignore_errors=True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        record.unlink(missing_ok=True)

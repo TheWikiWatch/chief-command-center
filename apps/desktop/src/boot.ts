@@ -4,7 +4,7 @@
  *
  * - One boot at a time: Retry while a boot is running joins it.
  * - What an earlier run left running on this data folder is ended before the ports are chosen.
- * - An interrupted restore is recovered only when its journal exists.
+ * - An interrupted restore is recovered only when its journal exists; an unfinished go-back (engine-return.ts) first.
  * - Provisioning is skipped when nothing it depends on changed since it last succeeded and the profile's copy of the
  *   bridge plugin is still the app's.
  * - The dashboard server starts beside Chief's gateway rather than after it.
@@ -23,6 +23,11 @@ export type BootDeps = {
   /** Ends the gateway and dashboard server an earlier run of this app left on this data folder, and waits for their ports. */
   endLeftovers: () => Promise<void>;
   choosePorts: () => Promise<void>;
+  /**
+   * An engine return this version began and never finished (engine-return.ts): its data goes back before anything
+   * else touches the Hermes root. Null when there was none; a failure stops the boot with its plain sentence.
+   */
+  recoverReturn?: () => Promise<{ ok: boolean; note?: string; error?: string } | null>;
   restoreJournalExists: () => boolean;
   recover: () => Promise<{ ok: boolean; action?: string; error?: string }>;
   provisionKey: () => string;
@@ -142,6 +147,10 @@ export function createBoot(deps: BootDeps) {
     if (newer) return fail("prepare", newer);
     await deps.endLeftovers();
     await deps.choosePorts();
+    const returned = deps.recoverReturn ? await deps.recoverReturn() : null;
+    // Never provision, migrate or start Chief on a folder an unfinished return left half swapped.
+    if (returned && !returned.ok) return fail("prepare", returned.error || "Going back to an earlier version didn't finish. Try again.", "engine-return recovery");
+    if (returned?.note) step("prepare", "working", returned.note);
     if (deps.restoreJournalExists()) {
       const recovered = await deps.recover();
       if (recovered.ok && recovered.action === "rolled-back") step("prepare", "working", "An interrupted restore was undone.");

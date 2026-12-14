@@ -33,7 +33,7 @@ import { cacheRelease, readReleases, recordInstall } from "./release-history";
 import { RELEASE_KEYS } from "./release-key";
 import { builtInFeed, builtInReportEmail, effectiveFeed, folderSource, githubSource, parseGithub } from "./release-source";
 import { backupsDir, engine, envFor, hermesCommit, hermesUpstream, logLine, preUpdateBackup, provisionKey, runPython, toolEnv } from "./runtime";
-import { applyEngineReturn, readEngineReturn, recordEngineReturn, returnFor } from "./engine-return";
+import { applyEngineReturn, finishReturnAtStart, readEngineReturn, recordEngineReturn, RETURN_DAMAGED, returnFor, settleReturnAtStart } from "./engine-return";
 import { bridgeToken, legacyTokenFiles, readUpdateKey, rotateBridgeToken } from "./secrets";
 import { assistantName, bootSteps, ctx, hiddenLaunch, log, setStep, uiOrigin, uiUrl } from "./state";
 import { CHECKED_RELEASE, Store } from "./store";
@@ -178,6 +178,19 @@ async function decideGateway(): Promise<"own" | "external" | "quit"> {
   return "own";
 }
 
+/** The Hermes root the settings name, read before the store reads them (only an unfinished go-back asks). */
+function hermesRootOnDisk(): string {
+  for (const name of ["desktop.json", "desktop.json.bak"]) {
+    try {
+      const raw = JSON.parse(readFileSync(path.join(ctx.paths.appDir, name), "utf8")) as { hermesRoot?: unknown };
+      return typeof raw.hermesRoot === "string" && raw.hermesRoot ? raw.hermesRoot : path.join(ctx.paths.data, "hermes");
+    } catch {
+      /* the next one, as the store does */
+    }
+  }
+  return path.join(ctx.paths.data, "hermes");
+}
+
 // Preserve the adopted installation on this specific signed bridge-only release.
 function guardedStart() {
   return ctx.store.startup53 === "protected";
@@ -248,6 +261,16 @@ const boot = createBoot({
     if (![bridge, ui].every(p => Number.isInteger(p) && p > 0 && p < 65536) ||
         gatewayOwner(ctx.hermesRoot, "").state !== "none" || alive(ctx.gateway) || alive(ctx.web) ||
         !(await isFree(bridge)) || !(await isFree(ui))) throw new Error("The existing app must shut down completely.");
+  },
+  recoverReturn: async () => {
+    const decision = ctx.returnAtStart;
+    if (decision.action === "none") return null;
+    const done = await finishReturnAtStart(ctx.paths.appDir, decision, app.getVersion(), ctx.hermesRoot, engine());
+    if (done?.ok) {
+      log.info("engine-return.undone-at-start", { to: decision.action === "undo" ? decision.to : "" });
+      ctx.returnAtStart = { action: "none" };
+    } else log.warn("engine-return.unfinished", { decision: decision.action, ...(decision.action === "blocked" ? { reason: decision.reason } : {}), error: done?.error });
+    return done;
   },
   restoreJournalExists: () => existsSync(path.join(ctx.paths.appDir, "restore", "restore-journal.json")),
   recover: () => guardedStart() ? Promise.resolve({ ok: false, action: "blocked", error: "Finish the earlier restore first." }) : engine()(["recover", "--state-dir", path.join(ctx.paths.appDir, "restore")]) as Promise<{ ok: boolean; action?: string }>,
@@ -350,6 +373,8 @@ async function runBoot() {
     attempts: () => ctx.store.value.bootAttempts,
     healthyVersion: () => ctx.store.value.healthyVersion,
     saveAttempts: (bootAttempts, healthy) => {
+      // An unfinished go-back that can't be undone safely: the settings stay exactly as they are on disk.
+      if (ctx.returnAtStart.action === "blocked") return;
       if (!guardedStart() && !(healthy && deferInstall)) return ctx.store.save({
         bootAttempts, ...(healthy ? { healthyVersion: version } : {}),
         ...(app.isPackaged && version === CHECKED_RELEASE ? { setup53: "standard" as const } : {}),
@@ -447,7 +472,15 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
   app.setAppUserModelId("org.chiefcommandcenter.desktop");
   app.whenReady().then(async () => {
     ctx.paths = resolvePaths({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath(), env: process.env });
+    // A go-back this version began and never finished: its settings go back before the store reads them (the data
+    // follows in boot, before anything touches the Hermes root). With no journal: one existence check, nothing else.
+    try {
+      ctx.returnAtStart = settleReturnAtStart(ctx.paths.appDir, app.getVersion(), hermesRootOnDisk);
+    } catch (e) {
+      ctx.returnAtStart = { action: "blocked", error: RETURN_DAMAGED, reason: e instanceof Error ? e.message : String(e) };
+    }
     ctx.store = new Store(ctx.paths.appDir, app.isPackaged && app.getVersion() === CHECKED_RELEASE);
+    if (ctx.returnAtStart.action !== "none") log.warn("engine-return.at-start", { ...ctx.returnAtStart });
     if (ctx.store.startup53 === "blocked") {
       dialog.showErrorBox("Command Center needs its original settings",
         "The saved installation or its update history could not be verified. Restore the matching desktop settings before reopening. No profile was provisioned.");

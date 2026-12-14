@@ -86,6 +86,7 @@ import { folderSource } from "../src/release-source";
 import { applyEngineReturn, desktopFor, readEngineReturn, recordEngineReturn, stateDirFor } from "../src/engine-return";
 import { engineRunner, type EngineRunner } from "../src/restore";
 import { DISK_FULL, HANDOFF_DISK_FULL, packageName, Updater, type Release, type UpdaterDeps } from "../src/updater";
+import { SITECUSTOMIZE } from "./engine-shim";
 
 const root = mkdtempSync(path.join(tmpdir(), "chief-disk-full-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -217,46 +218,6 @@ describe("the 0.1.56 package download fills the disk", () => {
 const repo = path.resolve(__dirname, "../../..");
 const python = process.env.CHIEF_TEST_PYTHON || "python";
 const hasPython = spawnSync(python, ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"]).status === 0;
-
-/** Makes every write of the engine's process fail with ENOSPC once CHIEF_TEST_DISK_FULL bytes are down (test only). */
-const SITECUSTOMIZE = `
-import builtins, errno, io, os
-_left = os.environ.get("CHIEF_TEST_DISK_FULL")
-if _left is not None:
-    _room = [int(_left)]
-    _open = io.open
-
-    class _Filling:
-        def __init__(self, handle):
-            self._handle = handle
-
-        def write(self, data):
-            if len(data) > _room[0]:
-                if _room[0]:
-                    self._handle.write(data[: _room[0]])
-                _room[0] = 0
-                raise OSError(errno.ENOSPC, "No space left on device")
-            _room[0] -= len(data)
-            return self._handle.write(data)
-
-        def __getattr__(self, name):
-            return getattr(self._handle, name)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            self._handle.close()
-
-        def __iter__(self):
-            return iter(self._handle)
-
-    def _filling_open(file, mode="r", *args, **kwargs):
-        handle = _open(file, mode, *args, **kwargs)
-        return _Filling(handle) if any(c in mode for c in "wax+") else handle
-
-    builtins.open = io.open = _filling_open
-`;
 
 describe.skipIf(!hasPython)("going back with the real engine on a disk that fills up", () => {
   const backupDir = path.join(repo, "backup");

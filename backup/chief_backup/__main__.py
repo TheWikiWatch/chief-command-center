@@ -10,6 +10,7 @@ A passphrase is read from stdin (`--passphrase-stdin`), never from the command l
                                    [--second-brain TARGET] [--current-second-brain CUR] [--app-version V] [--passphrase-stdin]
     python -m chief_backup apply   --state-dir D --safety-dir S [--app-version V]
     python -m chief_backup finish | rollback | recover --state-dir D
+    python -m chief_backup undo    --state-dir D --hermes-root R --app-version V [--check]
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ def fault(exc: BaseException) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="chief_backup")
-    parser.add_argument("command", choices=["backup", "list", "inspect", "stage", "apply", "finish", "rollback", "recover"])
+    parser.add_argument("command", choices=["backup", "list", "inspect", "stage", "apply", "finish", "rollback", "recover", "undo"])
     for name in (
         "--dest",
         "--parts",
@@ -102,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     # Only for going back to the engine before an update on this PC: carry the folders a backup leaves out (uploads,
     # caches, logs, npm installs) from the setup being replaced into the restored one.
     parser.add_argument("--keep-local", action="store_true")
+    # `undo`: only check whether there is an unfinished engine return to undo, and that its journal fits the disk.
+    parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
     parts = [p.strip() for p in (args.parts or "").split(",") if p.strip()]
     version = args.app_version or "0.0.0"
@@ -145,8 +148,12 @@ def main(argv: list[str] | None = None) -> int:
             result = restore.finish(Path(args.state_dir))
         elif args.command == "rollback":
             result = restore.rollback(Path(args.state_dir))
+        elif args.command == "undo":
+            result = restore.undo_at_start(Path(args.state_dir), hermes_root=Path(args.hermes_root or ""), app_version=version, check=args.check)
         else:
             result = restore.recover(Path(args.state_dir))
+    except restore.Damaged as exc:
+        result = {"ok": False, "error": str(exc), "code": "damaged"}
     except archive.NotPrivate as exc:
         result = {"ok": False, "error": str(exc), "code": "not-private"}
     except (archive.BackupError, restore.RestoreError, crypto.CorruptBackup) as exc:

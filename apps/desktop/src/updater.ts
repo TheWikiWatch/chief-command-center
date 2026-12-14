@@ -654,15 +654,17 @@ export class Updater {
       result = { ok: false, error: (e as NodeJS.ErrnoException)?.code === "ENOSPC" ? HANDOFF_DISK_FULL : e instanceof Error ? e.message : String(e) };
     }
     if (!result.ok) {
-      let note = "";
       if (returned?.ok) {
         const undone = await returned.undo().catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
         const safety = returned.safetyBackup ? ` (${path.basename(returned.safetyBackup)}, in the backups folder)` : "";
-        if (!undone.ok) note = ` Your newer data is in the safety backup${safety}; putting it back failed (${undone.error || "unknown error"}).`;
+        if (!undone.ok) {
+          // Never start Chief on a folder only partly put back: the next start of the app finishes it (engine-return.ts).
+          return this.set({ status: "error", release, error: `${result.error || "Windows couldn't install the update."} Your newer data is in the safety backup${safety}; putting it back isn't finished (${undone.error || "unknown error"}). Restart Chief Command Center to finish it.` });
+        }
       }
       this.set({ status: "restarting", release, step: "Starting Chief again…" });
       await this.deps.startChief?.().catch(() => undefined);
-      return this.set({ status: "error", release, error: (result.error || "Windows couldn't install the update. The current version is still installed.") + note });
+      return this.set({ status: "error", release, error: result.error || "Windows couldn't install the update. The current version is still installed." });
     }
     if (returned?.ok) await returned.commit().catch(() => undefined);
     return this.set({ status: "restarting", release, step: result.via === "helper" ? "Updating…" : "Installing… it reopens by itself in about a minute." });

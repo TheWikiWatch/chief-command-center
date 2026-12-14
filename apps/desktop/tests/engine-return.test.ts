@@ -292,8 +292,8 @@ describe("going back to a version on a different Hermes", () => {
     expect(states.find((s) => s.status === "preparing")).toMatchObject({ step: "backup", older: true, current: "0.1.57" });
   });
 
-  it("names the safety backup when the newer data couldn't be put back", async () => {
-    const { updater } = make({
+  it("names the safety backup when the newer data couldn't be put back, and leaves Chief stopped", async () => {
+    const { updater, log } = make({
       handOff: async () => ({ ok: false, error: "Windows said no." }),
       returnData: async () => ({
         ok: true,
@@ -304,8 +304,9 @@ describe("going back to a version on a different Hermes", () => {
     });
     expect(await updater.rollback("0.1.56")).toMatchObject({
       status: "error",
-      error: "Windows said no. Your newer data is in the safety backup (Chief backup (safety) 1.chiefbackup, in the backups folder); putting it back failed (a file is open).",
+      error: "Windows said no. Your newer data is in the safety backup (Chief backup (safety) 1.chiefbackup, in the backups folder); putting it back isn't finished (a file is open). Restart Chief Command Center to finish it.",
     });
+    expect(log).toEqual(["backup", "stop"]); // never started on a folder only partly put back
   });
 
   it("undoes it and starts this version again when Windows refuses the package", async () => {
@@ -479,6 +480,14 @@ describe("the app's wiring of going back (main.ts)", () => {
 
   it("keeps the package the record goes back to, and offers it, while returnFor matches", () => {
     expect(main).toMatch(/returnVersion: \(\) => \{[\s\S]*?readEngineReturn\(ctx\.paths\.appDir\)[\s\S]*?returnFor\(ctx\.paths\.appDir, record\.from, hermesCommit\(\)\) \? record\.from : ""/);
+  });
+
+  it("settles an unfinished go-back before the store reads the settings, and boot puts the data back first", () => {
+    expect(main.indexOf("settleReturnAtStart(ctx.paths.appDir, app.getVersion(), hermesRootOnDisk)")).toBeGreaterThan(-1);
+    expect(main.indexOf("settleReturnAtStart(ctx.paths.appDir")).toBeLessThan(main.indexOf("ctx.store = new Store("));
+    expect(main).toMatch(/recoverReturn: async \(\) => \{[\s\S]*?finishReturnAtStart\(ctx\.paths\.appDir, decision, app\.getVersion\(\), ctx\.hermesRoot, engine\(\)\)/);
+    // A start that can't undo it safely leaves the settings on disk exactly as they are.
+    expect(main).toMatch(/saveAttempts: \(bootAttempts, healthy\) => \{\s*\/\/[^\n]*\n\s*if \(ctx\.returnAtStart\.action === "blocked"\) return;/);
   });
 
   it("logs where the safety backup is once the older version has the package", () => {

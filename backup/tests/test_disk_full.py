@@ -399,6 +399,58 @@ class DiskFullGoingBack(unittest.TestCase):
             self.assertEqual(run("finish", "--state-dir", str(pc / "state")), {"ok": True, "finished": True})
         self.assert_end(pc, "older")
 
+    # ------------------------------------------------------------ `undo`: the next start of the version that began it
+
+    def test_an_applied_return_is_undone_by_renames_and_the_next_recover_clears_what_it_left(self):
+        pc = self.pc()
+        self.assertEqual(self.go_back(pc), "applied")
+        state, root = str(pc / "state"), str(pc / "hermes")
+        args = ("undo", "--state-dir", state, "--hermes-root", root, "--app-version", "0.1.58")
+        self.assertEqual(run(*args, "--check"), {"ok": True, "action": "undo", "state": "applied"})
+        removed: list[str] = []
+        with (
+            mock.patch.object(restore.shutil, "rmtree", lambda p, **k: removed.append(str(p))),
+            mock.patch.object(Path, "unlink", lambda p, **k: removed.append(str(p))),
+        ):
+            answer = run(*args)
+        self.assertEqual(removed, [])  # nothing deleted at the start
+        self.assertEqual(answer["action"], "undone")
+        self.assertEqual(tree(pc / "hermes"), self.ref_new)
+        (aside,) = answer["left"]
+        self.assertTrue(Path(aside).is_dir() and ".rolled-back-" in aside)  # beside the data, under a clear name
+        self.assertEqual([p.name.startswith(restore.UNDONE) for p in (pc / "state").iterdir()], [True])
+        self.assertEqual(run(*args), {"ok": True, "action": "none"})  # done: the next start does nothing
+        self.assertEqual(run("recover", "--state-dir", state), {"ok": True, "action": "none"})
+        self.assertFalse(Path(aside).exists())
+        self.assertEqual(list((pc / "state").iterdir()), [])
+        self.assertEqual(tree(pc / "hermes"), self.ref_new)
+
+    def test_a_journal_that_doesnt_fit_is_refused_and_nothing_moves(self):
+        for change in (
+            lambda j: j.pop("app_version"),
+            lambda j: j.update(app_version="0.1.57"),
+            lambda j: j.update(targets={"hermes": "elsewhere"}),
+            lambda j: j["steps"][0].update(aside="elsewhere"),
+            lambda j: j["steps"][0].update(had_old=False),
+            lambda j: j.update(state="half-done"),
+        ):
+            pc = self.pc()
+            self.assertEqual(self.go_back(pc), "applied")
+            journal = pc / "state" / restore.JOURNAL
+            data = json.loads(journal.read_text(encoding="utf-8"))
+            change(data)
+            journal.write_text(json.dumps(data), encoding="utf-8")
+            before = tree(pc)
+            answer = run("undo", "--state-dir", str(pc / "state"), "--hermes-root", str(pc / "hermes"), "--app-version", "0.1.58")
+            self.assertEqual(answer, {"ok": False, "error": restore._DAMAGED, "code": "damaged"})
+            self.assertEqual(tree(pc), before)
+        pc = self.pc()
+        self.assertEqual(self.go_back(pc), "applied")
+        (pc / "state" / restore.JOURNAL).write_text('{"state": "app', encoding="utf-8")
+        before = tree(pc)
+        self.assertEqual(run("undo", "--state-dir", str(pc / "state"), "--hermes-root", str(pc / "hermes"), "--app-version", "0.1.58")["code"], "damaged")
+        self.assertEqual(tree(pc), before)
+
 
 if __name__ == "__main__":
     unittest.main()

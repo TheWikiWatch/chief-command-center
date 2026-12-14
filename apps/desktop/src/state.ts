@@ -1,5 +1,6 @@
 import type { BrowserWindow, Tray } from "electron";
 
+import type { ReturnAtStart } from "./engine-return";
 import type { DesktopAction } from "./guards";
 import { originOf } from "./guards";
 import { Logger } from "./logger";
@@ -42,6 +43,8 @@ export const ctx = {
   reportEmail: "",
   /** The version this start replaced, when it is the first start after an update ("" otherwise). */
   updatedFrom: "",
+  /** What this start does about a go-back this version began and never finished (engine-return.ts settleReturnAtStart). */
+  returnAtStart: { action: "none" } as ReturnAtStart,
   /** The earlier version the boot page offers to go back to, after this version failed to start twice. */
   rollbackOffer: "",
   /** A jump-list action from the launch that started the app, until the dashboard takes it. */
