@@ -124,5 +124,8 @@
   "vaultReadSkills": [
     "obsidian-find",
     "obsidian-recap"
+  ],
+  "readOnlyToolsOff": [
+    "terminal"
   ]
 }

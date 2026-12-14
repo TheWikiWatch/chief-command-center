@@ -6,7 +6,7 @@ import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Streamdown } from "streamdown";
 
 import { BotFace, faceProps } from "@/components/bot-face";
-import { PencilIcon, UserMinusIcon } from "@/components/icons";
+import { PencilIcon, ShieldAlertIcon, UserMinusIcon } from "@/components/icons";
 import { AppearanceEditor } from "@/components/look/appearance-editor";
 import { PetSprite } from "@/components/look/pet-sprite";
 import { PersonaEditor } from "@/components/persona/persona-editor";
@@ -394,7 +394,7 @@ export function LeftOutTools({ profile, setup, onChanged }: { profile: string; s
       <h3 className="mb-2 text-callout font-medium text-fg-2">Left out for its role</h3>
       <ul className="space-y-1.5">
         {setup.toolsOff.map((t) => (
-          <li key={t.toolset} className="flex items-center justify-between gap-3 rounded-card border border-line bg-card px-3 py-2">
+          <li key={t.toolset} className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-card px-3 py-2">
             <span className="text-callout text-fg">
               {t.label} <span className="text-fg-3">{t.off ? "· left out" : "· added back"}</span>
             </span>
@@ -418,6 +418,12 @@ export function LeftOutTools({ profile, setup, onChanged }: { profile: string; s
             >
               {busy === t.toolset ? "Saving…" : t.off ? "Add back" : "Leave out"}
             </button>
+            {t.warning ? (
+              <p className="flex w-full items-start gap-2 text-callout text-warn">
+                <ShieldAlertIcon size={16} className="mt-0.5 shrink-0" />
+                <span>{t.warning}</span>
+              </p>
+            ) : null}
           </li>
         ))}
       </ul>

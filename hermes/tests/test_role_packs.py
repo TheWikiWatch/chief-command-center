@@ -172,7 +172,8 @@ class SetupTests(SetupTestCase):
         self.assertEqual(got["pinned"], ["researcher-runbook"])
         self.assertTrue(self.usage["researcher-runbook"]["pinned"])
         self.assertEqual(self.config["curator"], {"archive_after_days": 90})
-        self.assertEqual(self.config["agent"]["disabled_toolsets"], ["computer_use", "image_gen", "tts", "cronjob"])
+        # Read-only Second Brain: the terminal is left out too (vault_guard can't see a shell's writes).
+        self.assertEqual(self.config["agent"]["disabled_toolsets"], ["computer_use", "image_gen", "tts", "cronjob", "terminal"])
         self.assertEqual(self.config["plugins"]["enabled"], ["chief-dashboard-bridge"])
         self.assertEqual(self.config["plugins"]["entries"]["chief-dashboard-bridge"]["settings"], {"mode": "worker"})
         self.assertFalse(self.config["plugins"]["entries"]["chief-dashboard-bridge"]["allow_tool_override"])
@@ -181,7 +182,17 @@ class SetupTests(SetupTestCase):
         self.assertTrue(role_packs.worker_guards_on(self.home))
         self.assertEqual(got["vault"], "none", "no Second Brain set up: nothing shared")
         self.assertIn("skills/helper-role/researcher-runbook/SKILL.md", got["written"]["files"])
-        self.assertEqual(got["written"]["config"]["agent.disabled_toolsets"], ["computer_use", "image_gen", "tts", "cronjob"])
+        self.assertEqual(got["written"]["config"]["agent.disabled_toolsets"], ["computer_use", "image_gen", "tts", "cronjob", "terminal"])
+
+    def test_only_a_read_only_helper_starts_without_the_terminal(self):
+        researcher, writer = role_packs.pack("researcher"), role_packs.pack("writer")
+        self.assertEqual(role_packs.tools_off(researcher, "read"), [*researcher["toolsOff"], "terminal"])
+        self.assertEqual(role_packs.tools_off(researcher, "write"), researcher["toolsOff"], "a write tick keeps the role's preset")
+        self.assertEqual(role_packs.tools_off(role_packs.pack("builder"), "none"), role_packs.pack("builder")["toolsOff"])
+        self.assertEqual(role_packs.tools_off(writer, "read").count("terminal"), 1)
+        for role_type in role_packs.role_types():
+            role = role_packs.pack(role_type)
+            self.assertIn("terminal", role_packs.tools_off(role, "read"), role_type)
 
     def test_a_routine_only_for_roles_that_have_one(self):
         second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
@@ -261,6 +272,11 @@ class ProbationTests(SetupTestCase):
         view = role_packs.setup_view("ada", self.home)
         self.assertEqual(view["roleType"], "researcher")
         self.assertEqual(view["toolsOff"], [{"toolset": "tts", "label": "speech", "off": False}])
+        role_packs.write_record({**role_packs.read_record("ada"), "toolsOff": ["tts", "terminal"]})
+        terminal = role_packs.setup_view("ada", self.home)["toolsOff"][1]
+        self.assertEqual(terminal["warning"], "With the terminal, this helper can change files in your Second Brain.")
+        role_packs.write_record({**role_packs.read_record("ada"), "vault": "write"})
+        self.assertNotIn("warning", role_packs.setup_view("ada", self.home)["toolsOff"][1], "write access already says so")
         self.assertEqual(view["acceptance"], ["a", "b"])
         self.assertIsNone(role_packs.setup_view("vega"))
         self.assertIsNone(role_packs.read_record("../ada"))

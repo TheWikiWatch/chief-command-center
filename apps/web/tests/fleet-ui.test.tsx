@@ -433,6 +433,14 @@ it("a role-pack helper's drawer shows its birth and adds a left-out tool back", 
   expect(permittedOperation("bridge", "POST", ["fleet", "guards"])).toBe(true);
 });
 
+it("adding the terminal back to a read-only helper says plainly what it allows", () => {
+  const warning = "With the terminal, this helper can change files in your Second Brain.";
+  const setup: HelperSetup = { ...SETUP, toolsOff: [...SETUP.toolsOff, { toolset: "terminal", label: "the terminal", off: true, warning }] };
+  render(<LeftOutTools profile="ada" setup={setup} onChanged={vi.fn()} />);
+  expect(screen.getAllByText(warning)).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Add back" })).toHaveLength(2);
+});
+
 it("an existing helper's guards are the owner's choice", async () => {
   const changed = vi.fn();
   const calls = route({ "fleet/guards": () => ({ ok: true, guards: true }) });

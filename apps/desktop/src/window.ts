@@ -118,6 +118,7 @@ export function openInBrowser() {
 const RELOADS = 3;
 const RELOAD_WINDOW_MS = 5 * 60_000;
 const reloads: number[] = [];
+let accessibilityLogged = false;
 
 /** Follow the app's look: Electron's own theme (dialogs, "system", the boot page), the window's background and
  * title-bar symbols. */
@@ -176,6 +177,14 @@ export function createWindow() {
     const detail = "The window kept stopping. Try again. If it keeps happening, press Save diagnostics and send the file to whoever helps you with the app.";
     void showBootPage(ctx.steps.map((s) => (s.id === "web" ? { ...s, state: "error", detail } : s)));
   });
+  // Diagnostics for a window tools can't read (fleet-review uia findings): a renderer that stops answering, and when
+  // Chromium's accessibility support turns on or off (a screen reader or a tool that reads windows).
+  window.webContents.on("unresponsive", () => log.warn("window.unresponsive"));
+  window.webContents.on("responsive", () => log.info("window.responsive"));
+  if (!accessibilityLogged) {
+    accessibilityLogged = true;
+    app.on("accessibility-support-changed", (_event, enabled) => log.info("window.accessibility", { enabled }));
+  }
   window.on("focus", () => ctx.window?.flashFrame(false));
   window.on("close", (event) => {
     if (ctx.quitting) return;

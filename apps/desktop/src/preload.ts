@@ -72,6 +72,12 @@ contextBridge.exposeInMainWorld("chiefDesktop", {
   },
 });
 
+// The page's visibility, logged as `window.visibility` (ipc.ts): hidden while the window is visible but covered means
+// Chromium parked the renderer. The dashboard's pages only (the boot page's channels are its own).
+if (location.protocol !== "chief-boot:" && typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => void ipcRenderer.invoke("desktop:visibility", document.visibilityState).catch(() => undefined));
+}
+
 // The boot screen (static/boot.html) only: no other page gets these, and their channels answer only it (ipc.ts). Its
 // address is guards.ts BOOT_URL, spelt out because a sandboxed preload can't require the app's own modules.
 const bootPage = location.protocol === "chief-boot:" && location.host === "app" && location.pathname === "/boot.html";

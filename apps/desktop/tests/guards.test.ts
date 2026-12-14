@@ -119,6 +119,21 @@ describe("the boot page's API", () => {
     }
     vi.unstubAllGlobals();
   });
+
+  it("the dashboard's pages report their visibility for the log; the boot page doesn't", async () => {
+    for (const [page, listens] of [
+      [BOOT, false],
+      ["http://127.0.0.1:3000/", true],
+    ] as const) {
+      const listened: string[] = [];
+      vi.resetModules();
+      vi.stubGlobal("location", new URL(page));
+      vi.stubGlobal("document", { addEventListener: (type: string) => listened.push(type), visibilityState: "visible" });
+      await import("../src/preload");
+      expect(listened.includes("visibilitychange"), page).toBe(listens);
+    }
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("navigation", () => {

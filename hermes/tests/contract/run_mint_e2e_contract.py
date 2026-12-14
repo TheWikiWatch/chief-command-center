@@ -295,7 +295,7 @@ def phase_mint() -> None:
             f"Use for: {args['use_for']}",
             "Not for: anything another desk owns",
             fleet.VAULT_SHEET[level],
-            "Tools left out: " + ", ".join(role_packs.toolset_label(t) for t in pack["toolsOff"]),
+            "Tools left out: " + ", ".join(role_packs.toolset_label(t) for t in role_packs.tools_off(pack, level)),
             "Its scheduled results: to the chief, who checks them; failures straight to you",
             f"First job: {args['first_task']}",
             "Done when 2: every claim or change has its evidence",
@@ -372,6 +372,12 @@ def phase_mint() -> None:
         (peek.get("setup") or {}).get("vault") == "write" and (peek.get("setup") or {}).get("guards") is True,
         peek.get("setup"),
     )
+    read_only = {t["toolset"]: t for t in ((data.profile_peek(HELPER["researcher"]).get("setup") or {}).get("toolsOff") or [])}
+    check(
+        "adding the terminal back to a read-only helper warns as plainly as the write tick",
+        (read_only.get("terminal") or {}).get("warning") == role_packs.TERMINAL_WARNING,
+        read_only,
+    )
     save_state(cards=cards)
 
 
@@ -410,6 +416,14 @@ def phase_helper(role: str) -> None:
     enabled = _get_platform_tools(config, "cli")
     check(f"{role}: the tools its role never uses are left out", not (set(pack["toolsOff"]) & enabled), sorted(enabled))
     check(f"{role}: it keeps its working tools", {"file", "skills", "memory"} <= enabled, sorted(enabled))
+    record = json.loads((hermes_root() / "fleet" / "records" / f"{home.name}.json").read_text(encoding="utf-8"))
+    if level == "read":
+        # Its file tools can't write into the Second Brain (vault_guard); the terminal could, so it starts without it.
+        check(f"{role}: read-only Second Brain, so no terminal", "terminal" not in enabled and "terminal" in record.get("toolsOff", []), sorted(enabled))
+    else:
+        check(f"{role}: its role's preset as it is (no read-only extras)", record.get("toolsOff") == pack["toolsOff"], record.get("toolsOff"))
+        if "terminal" not in pack["toolsOff"]:
+            check(f"{role}: keeps the terminal its role uses", "terminal" in enabled, sorted(enabled))
     # Pins, locks and the curator window.
     from agent.curator import get_archive_after_days
     from tools.skill_usage import get_record

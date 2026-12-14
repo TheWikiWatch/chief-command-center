@@ -6,7 +6,7 @@ import { useEffect, type ReactNode } from "react";
 import { useAppLook } from "@/lib/app-look";
 import { fx, unlockFx } from "@/lib/fx";
 import { UI_SCALE, useFxPrefs } from "@/lib/fx-prefs";
-import { useReducedMotion } from "@/lib/motion";
+import { useDecorPaused, useReducedMotion } from "@/lib/motion";
 import { useWindowControlsGap } from "@/lib/window-controls";
 
 /** Applies the app's look and the motion, ambient and interface-size preferences to the whole document. */
@@ -17,6 +17,7 @@ export function FxRoot({ children }: { children: ReactNode }) {
   // The desktop app's window buttons: headers in the top-right corner keep clear of them (lib/window-controls.ts).
   useWindowControlsGap();
   const reduced = useReducedMotion();
+  const decorPaused = useDecorPaused();
 
   useEffect(() => {
     const root = document.documentElement;
@@ -25,6 +26,13 @@ export function FxRoot({ children }: { children: ReactNode }) {
     root.dataset.ambient = prefs.ambient;
     root.style.setProperty("--ui-scale", String(UI_SCALE[prefs.uiScale]));
   }, [prefs.motion, prefs.ambient, prefs.uiScale]);
+
+  // The decorative animations hold still while motion is reduced or the window is in the background (globals.css).
+  useEffect(() => {
+    const root = document.documentElement;
+    if (decorPaused) root.dataset.decor = "paused";
+    else delete root.dataset.decor;
+  }, [decorPaused]);
 
   // Audio may only start after a gesture; taps get their (default off) tick and haptic.
   useEffect(() => {

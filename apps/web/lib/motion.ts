@@ -46,6 +46,45 @@ export function useReducedMotion(): boolean {
   return os;
 }
 
+// The window is in the background (another window has focus). Tracked from blur and focus events only, so a page
+// that never saw one counts as in front.
+let blurred = false;
+const blurListeners = new Set<() => void>();
+
+function subscribeBlur(onChange: () => void) {
+  if (!blurListeners.size && typeof window !== "undefined") {
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+  }
+  blurListeners.add(onChange);
+  return () => {
+    blurListeners.delete(onChange);
+    if (!blurListeners.size && typeof window !== "undefined") {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+    }
+  };
+}
+
+function setBlurred(value: boolean) {
+  if (blurred === value) return;
+  blurred = value;
+  for (const fn of blurListeners) fn();
+}
+const onBlur = () => setBlurred(true);
+const onFocus = () => setBlurred(false);
+
+/**
+ * True while the decorative animations (the chat aurora, the starfield, the shimmer) should hold still: motion is
+ * reduced, or the window is in the background. Chief keeps drawing while its window is covered (the desktop app turns
+ * Chromium's occlusion parking off), so this keeps that cheap; functional motion (faces, progress) is unaffected.
+ */
+export function useDecorPaused(): boolean {
+  const reduced = useReducedMotion();
+  const background = useSyncExternalStore(subscribeBlur, () => blurred, () => false);
+  return reduced || background;
+}
+
 /** Non-hook check for animation loops that run outside React. */
 export function motionReducedNow(): boolean {
   if (typeof document === "undefined") return false;

@@ -607,7 +607,7 @@ def _mint_sheet(args: dict[str, Any]) -> list[str]:
         return ["Role type: ? (the mint will refuse it)"]
     given = args.get("acceptance")
     checks = [c for c in (given if isinstance(given, list) else []) if str(c).strip()]
-    off = [role_packs.toolset_label(t) for t in role.get("toolsOff") or []]
+    off = [role_packs.toolset_label(t) for t in role_packs.tools_off(role, level)]
     lines = [
         f"Role type: {role['label']} (skills: {', '.join(role.get('skills') or [])}, kept for good)",
         f"Use for: {_one_line(args.get('use_for'), 200) or '?'}",

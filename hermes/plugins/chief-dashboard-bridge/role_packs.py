@@ -84,6 +84,20 @@ def toolset_label(name: str) -> str:
     return str(subdict(packs(), "toolsetLabels").get(name) or name)
 
 
+# A read-only helper's file tools can't write into the Second Brain (vault_guard.py), but its terminal could: the
+# terminal is left out of every read-only preset, and adding it back says so plainly (the drawer).
+TERMINAL_WARNING = "With the terminal, this helper can change files in your Second Brain."
+
+
+def tools_off(role: dict[str, Any], level: str) -> list[str]:
+    """The toolsets a new helper starts without: its role's preset, plus the terminal when its Second Brain access is
+    read only (`readOnlyToolsOff`). A helper the owner ticked for write access keeps its role's preset as it is."""
+    off = [str(t) for t in role.get("toolsOff") or []]
+    if level == "read":
+        off += [str(t) for t in packs().get("readOnlyToolsOff") or [] if str(t) not in off]
+    return off
+
+
 def vault_for(role: dict[str, Any], asked: str | None) -> str:
     """The Second Brain level a new helper gets: the pack's, unless the owner's approval sheet says otherwise."""
     level = str(asked or "").strip().lower() or str(role.get("vault") or "read")
@@ -366,7 +380,7 @@ def setup(home: Path, plan: dict[str, Any]) -> dict[str, Any]:
     days = int(subdict(packs(), "curator").get("archive_after_days") or 90)
     _save(home, "curator.archive_after_days", days)
     written["config"]["curator.archive_after_days"] = days
-    off = [str(t) for t in role.get("toolsOff") or []]
+    off = tools_off(role, plan["vault"])
     if off:
         _save(home, "agent.disabled_toolsets", off)
         written["config"]["agent.disabled_toolsets"] = off
@@ -478,6 +492,8 @@ def setup_view(name: str, home: Path | None = None) -> dict[str, Any] | None:
         usage = {}
     pinned_now = sorted(n for n, rec in usage.items() if isinstance(rec, dict) and rec.get("pinned"))
     card = subdict(record, "firstCard")
+    # Read-only Second Brain: adding the terminal back gives it a way to change notes, said as plainly as the write tick.
+    read_only_off = {str(t) for t in packs().get("readOnlyToolsOff") or []} if record.get("vault") == "read" else set()
     return {
         "roleType": record.get("roleType") or "",
         "roleLabel": record.get("roleLabel") or "",
@@ -487,7 +503,10 @@ def setup_view(name: str, home: Path | None = None) -> dict[str, Any] | None:
         "acceptance": [str(c) for c in record.get("acceptance") or []],
         "vault": record.get("vault") or "none",
         "pinned": pinned_now,
-        "toolsOff": [{"toolset": t, "label": toolset_label(t), "off": t in off_now} for t in record.get("toolsOff") or []],
+        "toolsOff": [
+            {"toolset": t, "label": toolset_label(t), "off": t in off_now, **({"warning": TERMINAL_WARNING} if t in read_only_off else {})}
+            for t in record.get("toolsOff") or []
+        ],
         "reportTo": record.get("reportTo") or "chief",
         "guards": worker_guards_on(home),
     }

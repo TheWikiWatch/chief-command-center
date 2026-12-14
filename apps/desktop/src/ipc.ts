@@ -285,6 +285,8 @@ export function registerIpc(boot: { run: () => Promise<unknown> }) {
     await ctx.web.start();
     return engineState();
   });
+  // The page's visibility (preload.ts), for the log: "hidden" while the window is covered means Chromium parked it.
+  handle("desktop:visibility", (state) => void log.info("window.visibility", { state: state === "visible" ? "visible" : "hidden" }));
   // The dashboard asks once its shell has mounted: an action from the launch that started the app.
   handle("desktop:takeAction", () => {
     const action = ctx.pendingAction;
