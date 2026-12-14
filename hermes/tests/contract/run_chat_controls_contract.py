@@ -96,6 +96,9 @@ def main() -> int:
             "soul = 'You are Sam, a researcher.\\n\\n' + ''.join(f'## {h}\\nx\\n\\n' for h in ('Job', 'Hard constraints', 'Reporting and hand-off', 'What you are not', 'When you disagree'))\n"
             "m = fleet.mint('research-desk', 'Sam', 'Researcher', 'Finds sources.', soul, owner_signed=True, role_type='researcher', use_for='questions that need sources',\n"
             "               not_for='drafting posts', acceptance=['every claim has a source', 'fits one screen'], first_task='Find three sources on one question.')\n"
+            # The helper's first card is archived: left on the board, the gateway's kanban dispatcher would spawn its
+            # worker in the middle of the timing checks below (this contract is about chat controls, not first cards).
+            "fleet.role_packs.archive_card((m.get('firstCard') or {}).get('id') or '')\n"
             "print(r, m.get('ok')); sys.exit(0 if r.get('ok') and m.get('ok') else 1)\n"
         )
         ok, out = compat.run(
