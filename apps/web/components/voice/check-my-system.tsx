@@ -8,6 +8,7 @@ import { detach, meterStream, readLevel } from "@/lib/audio-level";
 import { speakText, transcribeAudio } from "@/lib/bridge";
 import { useAssistantName } from "@/lib/identity";
 import { loadMicDevice, micConstraints, micProblem, saveMicDevice, saveVoiceCheck, type MicProblem, type VoiceCheckResult } from "@/lib/mic-device";
+import { inBackgroundNow, subscribeBackground } from "@/lib/motion";
 import { blobToDataUrl, pickRecorderMime, playableAudioUrl } from "@/lib/voice-client";
 import { megabytes, speechModel, type SpeechModelStatus } from "@/lib/voice-model-client";
 import { field } from "@/components/ui/field";
@@ -52,6 +53,7 @@ export function CheckMySystem({
   const [declined, setDeclined] = useState(false);
   const stream = useRef<MediaStream | null>(null);
   const raf = useRef(0);
+  const unsubBg = useRef<(() => void) | null>(null);
   const report = useRef(onResult);
   report.current = onResult;
 
@@ -65,7 +67,10 @@ export function CheckMySystem({
   }, []);
 
   const stopMic = useCallback(() => {
+    unsubBg.current?.();
+    unsubBg.current = null;
     cancelAnimationFrame(raf.current);
+    raf.current = 0;
     detach("mic");
     stream.current?.getTracks().forEach((t) => t.stop());
     stream.current = null;
@@ -108,6 +113,8 @@ export function CheckMySystem({
       const started = performance.now();
       let loudest = 0;
       const tick = () => {
+        raf.current = 0;
+        if (inBackgroundNow() || document.visibilityState === "hidden") return;
         const now = readLevel("mic");
         loudest = Math.max(loudest, now);
         setLevel(now);
@@ -116,9 +123,23 @@ export function CheckMySystem({
         } else if (performance.now() - started > silenceMs) {
           setMic("silent");
         }
+        schedule();
+      };
+      const schedule = () => {
+        if (raf.current || !stream.current || inBackgroundNow() || document.visibilityState === "hidden") return;
         raf.current = requestAnimationFrame(tick);
       };
-      raf.current = requestAnimationFrame(tick);
+      unsubBg.current = subscribeBackground(() => {
+        if (inBackgroundNow() || document.visibilityState === "hidden") {
+          if (raf.current) {
+            cancelAnimationFrame(raf.current);
+            raf.current = 0;
+          }
+        } else {
+          schedule();
+        }
+      });
+      schedule();
     } catch (e) {
       stopMic();
       setMic(micProblem(e));

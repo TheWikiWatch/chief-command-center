@@ -624,6 +624,155 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(changed["status"], "open")
         self.assertNotIn("editVersion", changed)
 
+    def test_skill_proposals_target_only_their_exact_copy(self):
+        L = self.ledger
+        chief_copy = self.hermes / "profiles" / "chief" / "skills" / "devops" / "review" / "SKILL.md"
+        shared_copy = self.hermes / "skills" / "devops" / "review" / "SKILL.md"
+        for copy, text in ((chief_copy, "chief v1\n"), (shared_copy, "shared v1\n")):
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text(text, encoding="utf-8")
+        L.snapshot()
+
+        out = Path(os.environ["CHIEF_LEARNING_DIR"])
+        proposals = [
+            {"id": "20260901-1", "kind": "skill", "scope": "ada", "target": "devops/review", "change": "tighten ada"},
+            {"id": "20260901-2", "kind": "skill", "scope": "shared", "target": "devops/review", "change": "tighten shared"},
+            {"id": "20260901-3", "kind": "skill", "target": "devops/review", "change": "ambiguous unscoped"},
+        ]
+        decided_at = time.time() - 60
+        decisions = {p["id"]: {"decision": "approve", "at": decided_at, "proposalHash": L.proposal_hash(p)} for p in proposals}
+        (out / "proposals.json").write_text(json.dumps({"items": proposals}), encoding="utf-8")
+        (out / "decisions.json").write_text(json.dumps({"items": decisions}), encoding="utf-8")
+
+        # Editing chief's copy must not match ada's, shared's, or the unscoped proposal.
+        chief_copy.write_text("chief v2\n", encoding="utf-8")
+        L.snapshot()
+        items = {p["id"]: p for p in L.report()["proposals"]}
+        for pid in ("20260901-1", "20260901-2", "20260901-3"):
+            self.assertNotIn("editVersion", items[pid])
+
+        # Editing shared's copy matches only the shared proposal.
+        shared_copy.write_text("shared v2\n", encoding="utf-8")
+        L.snapshot()
+        items = {p["id"]: p for p in L.report()["proposals"]}
+        self.assertNotIn("editVersion", items["20260901-1"])
+        self.assertIsNotNone(items["20260901-2"].get("editVersion"))
+        self.assertNotIn("editVersion", items["20260901-3"])
+
+        # Editing ada's copy matches only ada's proposal; missing scope never matches.
+        self.skill.write_text("v1\nada v2\n", encoding="utf-8")
+        L.snapshot()
+        items = {p["id"]: p for p in L.report()["proposals"]}
+        self.assertIsNotNone(items["20260901-1"].get("editVersion"))
+        self.assertIsNotNone(items["20260901-2"].get("editVersion"))
+        self.assertNotIn("editVersion", items["20260901-3"], "missing scope must never match a skill copy")
+
+    def test_editing_any_proposal_field_requires_a_new_id(self):
+        L = self.ledger
+        L.snapshot()
+        out = Path(os.environ["CHIEF_LEARNING_DIR"])
+        base = {
+            "id": "20260901-1",
+            "kind": "skill",
+            "scope": "ada",
+            "target": "devops/review",
+            "change": "split it",
+            "why": "rework",
+        }
+        decided_at = time.time() - 60
+        decisions = {base["id"]: {"decision": "approve", "at": decided_at, "proposalHash": L.proposal_hash(base)}}
+        (out / "decisions.json").write_text(json.dumps({"items": decisions}), encoding="utf-8")
+        self.skill.write_text("v1\nsplit\n", encoding="utf-8")
+        L.snapshot()
+
+        # Re-emitting the exact same proposal keeps the decision and observed edit intact.
+        (out / "proposals.json").write_text(json.dumps({"items": [base]}), encoding="utf-8")
+        [same] = L.report()["proposals"]
+        self.assertEqual(same["status"], "sent to the chief")
+        self.assertIsNotNone(same.get("editVersion"))
+        self.assertNotIn("decisionConflict", same)
+
+        # Mutating any reviewed field while reusing the same ID must flag a conflict and drop edit observation.
+        mutations = (
+            {"kind": "memory"},
+            {"target": "devops/other"},
+            {"scope": "chief"},
+            {"change": "rewrite it completely"},
+            {"why": "different reason"},
+            {"scope": False},
+            {"why": []},
+        )
+        for patch_fields in mutations:
+            mutated = {**base, **patch_fields}
+            if isinstance(patch_fields.get("scope"), bool) or isinstance(patch_fields.get("why"), list):
+                self.assertIsNone(L.proposal_hash(mutated))
+            (out / "proposals.json").write_text(json.dumps({"items": [mutated]}), encoding="utf-8")
+            [row] = L.report()["proposals"]
+            self.assertTrue(row.get("decisionConflict"), f"expected conflict for mutation {patch_fields}")
+            self.assertEqual(row["status"], "open")
+            self.assertNotIn("editVersion", row)
+
+        # Giving the edited text a new ID opens it cleanly without conflict while the original stays resolved.
+        revised = {**base, "id": "20260902-1", "change": "rewrite it completely"}
+        (out / "proposals.json").write_text(json.dumps({"items": [base, revised]}), encoding="utf-8")
+        by_id = {p["id"]: p for p in L.report()["proposals"]}
+        self.assertEqual(by_id[base["id"]]["status"], "sent to the chief")
+        self.assertNotIn("decisionConflict", by_id[base["id"]])
+        self.assertEqual(by_id[revised["id"]]["status"], "open")
+        self.assertNotIn("decisionConflict", by_id[revised["id"]])
+
+        # Duplicate proposal IDs must conflict on both rows even when one matches the recorded hash.
+        (out / "proposals.json").write_text(json.dumps({"items": [base, {**base, "change": "second copy"}]}), encoding="utf-8")
+        dups = L.report()["proposals"]
+        self.assertEqual(len(dups), 2)
+        self.assertTrue(all(p.get("decisionConflict") and p["status"] == "open" for p in dups))
+
+    def test_existing_approved_proposals_and_retired_legacy_decisions_coexist(self):
+        L = self.ledger
+        L.snapshot()
+        out = Path(os.environ["CHIEF_LEARNING_DIR"])
+        legacy_id_prop = {
+            "id": "20260901-1",
+            "kind": "skill",
+            "scope": "ada",
+            "target": "devops/review",
+            "change": "trim checklist",
+        }
+        hashed_id_prop = {
+            "id": "20260901-a1b2c3d4",
+            "kind": "skill",
+            "scope": "ada",
+            "target": "devops/review",
+            "change": "add verification step",
+        }
+        unhashed_current = {
+            "id": "20260901-9",
+            "kind": "memory",
+            "target": "ada",
+            "change": "drop stale note",
+        }
+        decided_at = time.time() - 60
+        decisions = {
+            "20260801-1": {"decision": "approve", "at": decided_at - 86400},  # retired legacy entry without hash
+            "20260801-2": {"decision": "dismiss", "at": decided_at - 86400},
+            legacy_id_prop["id"]: {"decision": "approve", "at": decided_at, "proposalHash": L.proposal_hash(legacy_id_prop)},
+            hashed_id_prop["id"]: {"decision": "approve", "at": decided_at, "proposalHash": L.proposal_hash(hashed_id_prop)},
+            unhashed_current["id"]: {"decision": "approve", "at": decided_at},  # unhashed decision on live item
+        }
+        (out / "proposals.json").write_text(json.dumps({"items": [legacy_id_prop, hashed_id_prop, unhashed_current]}), encoding="utf-8")
+        (out / "decisions.json").write_text(json.dumps({"items": decisions}), encoding="utf-8")
+        self.skill.write_text("v1\ntrimmed\n", encoding="utf-8")
+        L.snapshot()
+
+        by_id = {p["id"]: p for p in L.report()["proposals"]}
+        for pid in (legacy_id_prop["id"], hashed_id_prop["id"]):
+            self.assertEqual(by_id[pid]["status"], "sent to the chief")
+            self.assertIsNotNone(by_id[pid].get("editVersion"))
+            self.assertIsNotNone(by_id[pid].get("date"))
+            self.assertNotIn("decisionConflict", by_id[pid])
+        self.assertTrue(by_id[unhashed_current["id"]]["decisionConflict"])
+        self.assertEqual(by_id[unhashed_current["id"]]["status"], "open")
+
     def test_diff_from_shows_the_net_change_of_several_edits(self):
         import contextlib
         import io

@@ -32,6 +32,9 @@ export function FxRoot({ children }: { children: ReactNode }) {
     const root = document.documentElement;
     if (decorPaused) root.dataset.decor = "paused";
     else delete root.dataset.decor;
+    return () => {
+      delete root.dataset.decor;
+    };
   }, [decorPaused]);
 
   // Audio may only start after a gesture; taps get their (default off) tick and haptic.

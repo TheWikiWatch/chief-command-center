@@ -1073,6 +1073,18 @@ def proposal_date(p: dict) -> float | None:
         return None
 
 
+def proposal_hash(p: dict) -> str | None:
+    """SHA-256 of a proposal's reviewed fields; matches apps/web/lib/server/fleet.ts proposalDigest."""
+    fields = [p.get(k) for k in ("id", "kind", "target", "change")] + [
+        "" if p.get("scope") is None else p.get("scope"),
+        "" if p.get("why") is None else p.get("why"),
+    ]
+    if not all(isinstance(field, str) for field in fields):
+        return None
+    body = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
 def decided_proposals(conn: sqlite3.Connection, now: float) -> list[dict]:
     """Keep the decision, a later edit and a reviewed adoption distinct."""
     made = decisions()
@@ -1085,13 +1097,8 @@ def decided_proposals(conn: sqlite3.Connection, now: float) -> list[dict]:
         item.update(status="open", date=proposal_date(p))
         d = made.get(str(p["id"]))
         if d:
-            fields = [p.get(k) for k in ("id", "kind", "target", "change")] + [p.get("scope") or "", p.get("why") or ""]
-            body = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
-            if (
-                not all(isinstance(field, str) for field in fields)
-                or ids.count(str(p["id"])) != 1
-                or d.get("proposalHash") != hashlib.sha256(body.encode()).hexdigest()
-            ):
+            digest = proposal_hash(p)
+            if digest is None or ids.count(str(p["id"])) != 1 or d.get("proposalHash") != digest:
                 item["decisionConflict"] = True
                 d = None
         if d:

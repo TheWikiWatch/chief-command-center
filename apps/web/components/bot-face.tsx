@@ -761,6 +761,7 @@ function BlobFace({
   return (
     <div
       ref={box}
+      data-face-busy={BUSY_MOODS.has(mood) ? "true" : undefined}
       style={{ width: size, height: size, flexShrink: 0, filter: mood === "asleep" ? "saturate(0.5) brightness(0.8)" : undefined }}
       className="relative overflow-visible"
     >

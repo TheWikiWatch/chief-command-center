@@ -65,6 +65,7 @@ export function AnimatedBeam({ containerRef, fromRef, toRef, curvature = 40, onc
     head.current.setAttribute("cy", pt.y.toFixed(1));
     core.current?.setAttribute("cx", pt.x.toFixed(1));
     core.current?.setAttribute("cy", pt.y.toFixed(1));
+    core.current?.setAttribute("r", (2.5 + 0.3 * Math.sin(t * ((Math.PI * 2) / 0.9))).toFixed(2));
     svg.current?.setAttribute("opacity", fade.toFixed(2));
   });
 
@@ -79,9 +80,7 @@ export function AnimatedBeam({ containerRef, fromRef, toRef, curvature = 40, onc
       <path ref={base} fill="none" stroke={color} strokeOpacity={0.14} strokeWidth={1.5} />
       <path ref={trail} fill="none" stroke={color} strokeWidth={2.5} strokeLinecap="round" strokeOpacity={0.9} />
       <circle ref={head} r={6} fill={color} opacity={0.45} filter={`url(#${id}-glow)`} />
-      <circle ref={core} r={2.4} fill="#fff" opacity={0.95}>
-        <animate attributeName="r" values="2.2;2.8;2.2" dur="0.9s" repeatCount="indefinite" />
-      </circle>
+      <circle ref={core} r={2.4} fill="#fff" opacity={0.95} />
     </svg>
   );
 }

@@ -25,7 +25,7 @@ const entries = new Set<Entry>();
 let raf = 0;
 let origin = 0;
 let last = 0;
-let wired = false;
+let unwire: (() => void) | null = null;
 
 function anyBusy() {
   for (const e of entries) if (e.visible && e.busy?.()) return true;
@@ -40,20 +40,23 @@ function frameBudget() {
 
 /** The clock's current time (seconds), the same `t` the next frame gets: for drawing a pose outside the loop. */
 export function clockTime(): number {
-  wire();
-  return typeof performance === "undefined" ? 0 : (performance.now() - origin) / 1000;
+  if (typeof performance === "undefined") return 0;
+  if (!origin) origin = performance.now();
+  return (performance.now() - origin) / 1000;
 }
 
 function loop(now: number) {
   raf = 0;
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  const bg = inBackgroundNow();
+  if (bg && !anyBusy()) return;
   schedule();
   const budget = frameBudget();
   if (budget && now - last < budget) return;
   last = now;
   const t = (now - origin) / 1000;
   for (const entry of entries) {
-    if (!entry.visible || !entry.measure) continue;
+    if (!entry.visible || !entry.measure || (bg && !entry.busy?.())) continue;
     try {
       entry.measure();
     } catch {
@@ -61,7 +64,7 @@ function loop(now: number) {
     }
   }
   for (const entry of entries) {
-    if (!entry.visible) continue;
+    if (!entry.visible || (bg && !entry.busy?.())) continue;
     try {
       entry.update(t);
     } catch {
@@ -79,14 +82,19 @@ function schedule() {
 }
 
 function wire() {
-  if (wired || typeof document === "undefined") return;
-  wired = true;
-  origin = performance.now();
-  document.addEventListener("visibilitychange", () => {
+  if (unwire || typeof document === "undefined") return;
+  if (!origin && typeof performance !== "undefined") origin = performance.now();
+  const onVis = () => {
     if (document.visibilityState === "visible") schedule();
-  });
+  };
+  document.addEventListener("visibilitychange", onVis);
   // Back in front: start again (a face going busy in the background wakes it through kickFaceClock).
-  subscribeBackground(() => schedule());
+  const unsubBg = subscribeBackground(() => schedule());
+  unwire = () => {
+    document.removeEventListener("visibilitychange", onVis);
+    unsubBg();
+    unwire = null;
+  };
 }
 
 /** Number of registered faces (tests, and the roster-churn leak check). */
@@ -133,9 +141,12 @@ export function useFaceClock(el: React.RefObject<Element | null>, update: FaceUp
     return () => {
       io?.disconnect();
       entries.delete(entry);
-      if (!entries.size && raf) {
-        cancelAnimationFrame(raf);
-        raf = 0;
+      if (!entries.size) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        unwire?.();
       }
     };
   }, [el, enabled, measures]);

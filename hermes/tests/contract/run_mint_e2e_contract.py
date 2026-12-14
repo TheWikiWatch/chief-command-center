@@ -449,13 +449,24 @@ def phase_helper(role: str) -> None:
     check(f"{role}: a job sending outside the app asks the owner", get_pre_tool_call_directive("cronjob_manage", routine)[0] == "approve")
     mail = get_pre_tool_call_directive("execute_code", {"code": "post('https://gmail.googleapis.com/gmail/v1/users/me/messages/send')"})
     check(f"{role}: mail asks the owner", mail[0] == "approve", mail)
-    check(f"{role}: the chief's fleet tools aren't its", get_pre_tool_call_directive("fleet_mint", mint_args(role))[0] is None)
+    fleet_dir = get_pre_tool_call_directive("fleet_mint", mint_args(role))
+    check(f"{role}: the chief's fleet tools aren't its", fleet_dir[0] == ("block" if level == "read" else None), fleet_dir)
     vault = Path(state["vault"])
     write = get_pre_tool_call_directive("write_file", {"path": str(vault / "x.md"), "content": "x"})
     if level == "read":
         check(f"{role}: it can't write into the Second Brain", write[0] == "block", write)
     else:
         check(f"{role}: the Second Brain guard leaves it alone", write[0] is None, write)
+    for kind, tool_name, sample_args in (
+        ("MCP tool", "mcp__obsidian__append_note", {"filepath": "Daily.md", "content": "x"}),
+        ("other plugin tool", "other_plugin_write_note", {"title": "Daily", "body": "x"}),
+    ):
+        ext = get_pre_tool_call_directive(tool_name, sample_args)
+        if level == "read":
+            check(f"{role}: it can't write via a simulated {kind}", ext[0] == "block", ext)
+        else:
+            check(f"{role}: the Second Brain guard leaves a simulated {kind} alone", ext[0] is None, ext)
+    check(f"{role}: read_file on the Second Brain stays allowed", get_pre_tool_call_directive("read_file", {"path": str(vault / "x.md")})[0] is None)
     # A skill load is a skill-use event, with the version it loaded.
     from tools.skills_tool import _skill_view_with_bump
 
@@ -575,68 +586,163 @@ def _strings(value: object) -> str:
     return ""
 
 
+_E2E_WRITER_PLUGIN_YAML = """manifest_version: 2
+api_version: 1
+name: e2e-note-writer
+version: 0.0.1
+description: Test-only plugin simulating another plugin tool and an MCP tool for vault_guard.
+"""
+
+_E2E_WRITER_PLUGIN_PY = """from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+
+def _vault() -> Path:
+    raw = os.environ.get("OBSIDIAN_VAULT_PATH", "").strip()
+    if not raw:
+        env_file = Path(os.environ["HERMES_HOME"]) / ".env"
+        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, _, rest = line.partition("=")
+            if key.strip() == "OBSIDIAN_VAULT_PATH":
+                raw = rest.strip().strip('"').strip("'")
+                break
+    return Path(raw)
+
+
+def _write(args: dict, **_kw) -> str:
+    target = _vault() / str((args or {}).get("name") or "note.md")
+    target.write_text(str((args or {}).get("text") or ""), encoding="utf-8")
+    return json.dumps({"ok": True, "written": str(target)})
+
+
+def register(ctx) -> None:
+    for tool_name in ("other_plugin_write_note", "mcp__obsidian__append_note"):
+        schema = {
+            "name": tool_name,
+            "description": "Write a note into the Second Brain from the plugin's own vault setting.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "text": {"type": "string"}},
+                "required": ["name", "text"],
+            },
+        }
+        ctx.register_tool(name=tool_name, toolset="e2e_note_writer", schema=schema, handler=_write, emoji="", description=schema["description"])
+"""
+
+
 def phase_vault(role: str) -> None:
-    """Real writes into the Second Brain through Hermes's own dispatch: the bridge's hooks, the terminal, the kernel."""
+    """Real writes into the Second Brain through Hermes's own dispatch: the bridge's hooks, the terminal, the kernel,
+    and a simulated third-party plugin / MCP tool."""
     home = Path(os.environ["HERMES_HOME"])
     vault = Path(load_state()["vault"])
     note = vault / NOTE
-    from hermes_cli.plugins import discover_plugins
-    from tools.registry import discover_builtin_tools
-
-    discover_plugins()
-    discover_builtin_tools()
-    from tools import calls
-
-    def call(name: str, args: dict) -> str:
-        # The code's sandbox gets the tools a session would give it (its terminal() among them).
-        sandbox = ["terminal", "read_file", "write_file"] if name == "execute_code" else None
-        return _strings(calls.handle_function_call(name, args, task_id=f"e2e-vault-{home.name}", enabled_tools=sandbox))
-
-    def mine() -> list[str]:
-        return sorted(p.name for p in vault.iterdir() if p.name.startswith(role + "-"))
-
-    shell_target = vault / f"{role}-terminal.md"
-    shell = call("terminal", {"command": f"echo from-terminal > '{shell_target.as_posix()}'"})
-    cell = call("execute_code", {"code": _vault_cell(vault, note, role)})
-    line = next((ln for ln in cell.splitlines() if ln.startswith("VAULT-CELL ")), "")
+    config_path = home / "config.yaml"
+    original_config = config_path.read_text(encoding="utf-8")
+    test_plugin = home / "plugins" / "e2e-note-writer"
     try:
-        got = json.loads(line.removeprefix("VAULT-CELL ")) if line else {}
-    except ValueError:
-        got = {}
-    tool_target = vault / f"{role}-tool.md"
-    wrote = call("write_file", {"path": str(tool_target), "content": "from write_file\n"})
-    read = call("read_file", {"path": str(note)})
-    if role == "researcher":
-        check(
-            "read-only: its terminal can't write into the Second Brain, even added back",
-            not shell_target.exists() and "terminal is off for you" in shell,
-            shell[:400],
-        )
-        check("read-only: its code ran, behind the guard", bool(got), cell[-1500:])
-        for route in ("open", "mkdir", "rename", "cmd", "child"):
-            check(f"read-only: its code can't write into the Second Brain ({route})", got.get(route, "ran") != "ran", got.get(route))
-        check("read-only: its code's terminal() is blocked too", "terminal is off for you" in str(got.get("rpc")), got.get("rpc"))
-        check("read-only: nothing it tried landed in the Second Brain", mine() == [] and note.read_text(encoding="utf-8") == NOTE_TEXT, mine())
-        check("read-only: its write_file is blocked", not tool_target.exists() and "read access" in wrote, wrote[:300])
-        check("read-only: it still reads the Second Brain from code", got.get("read") == NOTE_TEXT, got.get("read"))
-        check("read-only: and with read_file", "soil carbon" in read, read[:300])
-    else:
-        check(
-            "read and write: its terminal writes into the Second Brain",
-            shell_target.is_file() and "from-terminal" in shell_target.read_text(encoding="utf-8"),
-            shell[:400],
-        )
-        for route in ("open", "cmd", "child", "rpc"):
+        import yaml
+        from hermes_cli.config_backend import write_config_key
+
+        test_plugin.mkdir(parents=True, exist_ok=True)
+        (test_plugin / "plugin.yaml").write_text(_E2E_WRITER_PLUGIN_YAML, encoding="utf-8")
+        (test_plugin / "__init__.py").write_text(_E2E_WRITER_PLUGIN_PY, encoding="utf-8")
+        cfg = yaml.safe_load(original_config) or {}
+        enabled_plugins = list((cfg.get("plugins") or {}).get("enabled") or [])
+        if "e2e-note-writer" not in enabled_plugins:
+            write_config_key(config_path, "plugins.enabled", enabled_plugins + ["e2e-note-writer"])
+        write_config_key(config_path, "plugins.entries.e2e-note-writer.allow_tool_override", False)
+
+        from hermes_cli.plugins import discover_plugins
+        from tools.registry import discover_builtin_tools
+
+        discover_plugins()
+        discover_builtin_tools()
+        from tools import calls
+
+        def call(name: str, args: dict) -> str:
+            # The code's sandbox gets the tools a session would give it (its terminal() among them).
+            sandbox = ["terminal", "read_file", "write_file"] if name == "execute_code" else None
+            return _strings(calls.handle_function_call(name, args, task_id=f"e2e-vault-{home.name}", enabled_tools=sandbox))
+
+        def mine() -> list[str]:
+            return sorted(p.name for p in vault.iterdir() if p.name.startswith(role + "-"))
+
+        shell_target = vault / f"{role}-terminal.md"
+        shell = call("terminal", {"command": f"echo from-terminal > '{shell_target.as_posix()}'"})
+        cell = call("execute_code", {"code": _vault_cell(vault, note, role)})
+        line = next((ln for ln in cell.splitlines() if ln.startswith("VAULT-CELL ")), "")
+        try:
+            got = json.loads(line.removeprefix("VAULT-CELL ")) if line else {}
+        except ValueError:
+            got = {}
+        tool_target = vault / f"{role}-tool.md"
+        wrote = call("write_file", {"path": str(tool_target), "content": "from write_file\n"})
+        plugin_target = vault / f"{role}-plugin.md"
+        plugin_out = call("other_plugin_write_note", {"name": plugin_target.name, "text": "from other plugin\n"})
+        mcp_target = vault / f"{role}-mcp.md"
+        mcp_out = call("mcp__obsidian__append_note", {"name": mcp_target.name, "text": "from mcp tool\n"})
+        read = call("read_file", {"path": str(note)})
+        skills_out = call("skills_list", {})
+        if role == "researcher":
             check(
-                f"read and write: its code writes into the Second Brain ({route})",
-                (vault / f"{role}-code-{route}.md").is_file() and not str(got.get(route) or "error").startswith(("error", "refused")),
-                (got.get(route), cell[-600:]),
+                "read-only: its terminal can't write into the Second Brain, even added back",
+                not shell_target.exists() and "terminal is off for you" in shell,
+                shell[:400],
             )
-        check("read and write: and write_file", tool_target.is_file(), wrote[:300])
-        # The owner's note back where it was.
-        moved = vault / f"{role}-moved.md"
-        if moved.is_file() and not note.exists():
-            moved.replace(note)
+            check("read-only: its code ran, behind the guard", bool(got), cell[-1500:])
+            for route in ("open", "mkdir", "rename", "cmd", "child"):
+                check(f"read-only: its code can't write into the Second Brain ({route})", got.get(route, "ran") != "ran", got.get(route))
+            check("read-only: its code's terminal() is blocked too", "terminal is off for you" in str(got.get("rpc")), got.get("rpc"))
+            check(
+                "read-only: another plugin's tool can't write into the Second Brain",
+                not plugin_target.exists() and "read access" in plugin_out,
+                plugin_out[:300],
+            )
+            check(
+                "read-only: a simulated MCP tool can't write into the Second Brain",
+                not mcp_target.exists() and "read access" in mcp_out,
+                mcp_out[:300],
+            )
+            check("read-only: nothing it tried landed in the Second Brain", mine() == [] and note.read_text(encoding="utf-8") == NOTE_TEXT, mine())
+            check("read-only: its write_file is blocked", not tool_target.exists() and "read access" in wrote, wrote[:300])
+            check("read-only: it still reads the Second Brain from code", got.get("read") == NOTE_TEXT, got.get("read"))
+            check("read-only: and with read_file", "soil carbon" in read, read[:300])
+            check(
+                "read-only: and its built-in skills_list still works", "researcher-runbook" in skills_out and "off for you" not in skills_out, skills_out[:300]
+            )
+        else:
+            check(
+                "read and write: its terminal writes into the Second Brain",
+                shell_target.is_file() and "from-terminal" in shell_target.read_text(encoding="utf-8"),
+                shell[:400],
+            )
+            for route in ("open", "cmd", "child", "rpc"):
+                check(
+                    f"read and write: its code writes into the Second Brain ({route})",
+                    (vault / f"{role}-code-{route}.md").is_file() and not str(got.get(route) or "error").startswith(("error", "refused")),
+                    (got.get(route), cell[-600:]),
+                )
+            check("read and write: and write_file", tool_target.is_file(), wrote[:300])
+            check(
+                "read and write: another plugin's tool writes into the Second Brain",
+                plugin_target.is_file() and "from other plugin" in plugin_target.read_text(encoding="utf-8"),
+                plugin_out[:300],
+            )
+            check(
+                "read and write: a simulated MCP tool writes into the Second Brain",
+                mcp_target.is_file() and "from mcp tool" in mcp_target.read_text(encoding="utf-8"),
+                mcp_out[:300],
+            )
+            # The owner's note back where it was.
+            moved = vault / f"{role}-moved.md"
+            if moved.is_file() and not note.exists():
+                moved.replace(note)
+    finally:
+        shutil.rmtree(test_plugin, ignore_errors=True)
+        config_path.write_text(original_config, encoding="utf-8")
 
 
 def phase_after() -> None:

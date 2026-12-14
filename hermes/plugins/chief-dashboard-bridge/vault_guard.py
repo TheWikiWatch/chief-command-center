@@ -16,6 +16,11 @@ could write, judged by where a write lands rather than by what a command says:
   while reads still work; an audit hook explains a refused Python write. Saving goes through `write_file()`, which
   the file-tool rule above checks. Where the kernel isn't a local one on Windows, the owner is asked first as well
   (`ask_pre_tool_call`).
+- **MCP and other plugins' tools.** A third-party plugin runs in Hermes's own Medium-integrity process and an MCP
+  server runs outside Chief's integrity guard, and either can write to the Second Brain from its own configuration
+  without ever putting a vault path in its arguments. For a read-only helper, only known safe built-in Hermes tools
+  (and Nous Connectors, which are remote cloud APIs guarded by `mail_guard.py`) pass through; MCP tools (`mcp_*`),
+  other plugins' tools, computer control, and unknown tools are blocked, including inside deferred `tool_call` batches.
 
 It only ever blocks, rewrites a read-only helper's code cell, or asks the owner; it never approves anything. A helper
 with write access, or one made before levels (no mint record), is not affected.
@@ -25,9 +30,12 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import logging
 import os
 import re
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +44,46 @@ logger = logging.getLogger("chief-dashboard-bridge")
 WRITE_TOOLS = ("write_file", "patch")
 SHELL_TOOLS = ("terminal", "process_manage")
 CODE_TOOL = "execute_code"
+DEFERRED_CALL_TOOL = "tool_call"
+# Known built-in Hermes tools that don't write to the Second Brain or this guard (or are already guarded by
+# routines.py / mail_guard.py). Anything outside WRITE_TOOLS, SHELL_TOOLS, CODE_TOOL, DEFERRED_CALL_TOOL and these
+# sets — MCP tools (`mcp_*`), other plugins' tools, computer control, and unknown tools — is blocked for a read-only
+# helper because Chief can't verify where it writes.
+SAFE_TOOLS = frozenset(
+    {
+        "read_file",
+        "search_files",
+        "list_files",
+        "web_search",
+        "web_extract",
+        "skills_list",
+        "skill_view",
+        "skill_manage",
+        "memory",
+        "session_search",
+        "todo",
+        "todo_list",
+        "clarify",
+        "tool_search",
+        "tool_describe",
+        "send_message",
+        "mixture_of_agents",
+        "delegate_task",
+        "vision_analyze",
+        "image_generate",
+        "text_to_speech",
+        "transcribe_audio",
+        "speech_to_text",
+        "cronjob_manage",
+        "schedule_cronjob",
+        "list_cronjobs",
+        "remove_cronjob",
+    }
+)
+SAFE_PREFIXES = ("browser_", "kanban_", "connectors__")
+_PATH_CHECKED_SAFE_TOOLS = frozenset({"image_generate", "text_to_speech"})
+_PATH_CHECKED_SAFE_PREFIXES = ("browser_",)
+_PATH_ARG_KEYS = frozenset({"path", "file_path", "output_path", "save_path", "dest", "destination", "target", "output"})
 PLUGIN_NAME = "chief-dashboard-bridge"
 CODE_GUARD = Path(__file__).resolve().parent / "code_guard.py"
 MESSAGE = (
@@ -47,6 +95,11 @@ TERMINAL_MESSAGE = (
     "You have read access to the owner's Second Brain, not write access, and a terminal command could change notes "
     "there, so the terminal is off for you. Read with read_file or search_files (code you run with execute_code can "
     "read files too, but not write them), and put what you found in your hand-off."
+)
+EXTERNAL_TOOL_MESSAGE = (
+    "You have read access to the owner's Second Brain, not write access, and Chief can't verify that MCP or other "
+    "plugins' tools won't change notes there, so this tool is off for you. Use your built-in read tools "
+    "(read_file, search_files, or read-only execute_code) and put what you found in your hand-off."
 )
 ASK_MESSAGE = "This helper can only read your Second Brain, but this code runs where Chief can't make it read-only, so it could change your notes. Allow it?"
 _V4A_PATH = re.compile(r"^\*\*\*\s+(?:Add|Update|Delete)\s+File:\s*(.+?)\s*$", re.M)
@@ -128,6 +181,12 @@ def _inside(target: str, folder: Path) -> bool:
     raw = str(target or "").strip().strip('"').strip("'")
     if not raw:
         return False
+    if raw.lower().startswith("file://"):
+        parsed = urllib.parse.urlsplit(raw)
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            raw = f"//{parsed.netloc}{urllib.request.url2pathname(parsed.path)}"
+        else:
+            raw = urllib.request.url2pathname(parsed.path)
     try:
         path = Path(os.path.expanduser(raw))
         if not path.is_absolute():
@@ -142,11 +201,96 @@ def _inside(target: str, folder: Path) -> bool:
 
 
 def paths_of(tool_name: str, args: dict[str, Any]) -> list[str]:
-    out = [str(args.get("path") or "")]
+    out = [str(args.get("path") or ""), str(args.get("file_path") or "")]
     if tool_name == "patch":
         text = str(args.get("patch") or "")
         out += _V4A_PATH.findall(text) + _V4A_MOVE.findall(text)
     return [p for p in out if p]
+
+
+def _named_paths(value: Any, depth: int = 0) -> list[str]:
+    if depth > 6:
+        return []
+    out: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(item, str) and str(key).strip().lower() in _PATH_ARG_KEYS:
+                if item.strip():
+                    out.append(item)
+            elif isinstance(item, (dict, list, tuple)):
+                out.extend(_named_paths(item, depth + 1))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, (dict, list, tuple)):
+                out.extend(_named_paths(item, depth + 1))
+    return out
+
+
+def _block_paths(paths: list[str]) -> dict[str, Any] | None:
+    if not paths:
+        return None
+    vault = read_only_vault()
+    if vault is not None and any(_inside(p, vault) for p in paths):
+        return {"action": "block", "message": MESSAGE}
+    guards = guard_paths()
+    if guards and any(_inside(p, g) for p in paths for g in guards):
+        return {"action": "block", "message": GUARD_MESSAGE}
+    return None
+
+
+def _is_safe_builtin(tool_name: str) -> bool:
+    return tool_name in SAFE_TOOLS or any(tool_name.startswith(prefix) for prefix in SAFE_PREFIXES)
+
+
+def _check_deferred_call(args: Any, depth: int) -> dict[str, Any] | None:
+    if depth >= 3 or not isinstance(args, dict):
+        return {"action": "block", "message": EXTERNAL_TOOL_MESSAGE}
+    raw_calls = args.get("calls")
+    if isinstance(raw_calls, list):
+        items = raw_calls
+    elif isinstance(args.get("name"), str) and args["name"].strip():
+        items = [{"name": args["name"], "arguments": args.get("arguments")}]
+    else:
+        return {"action": "block", "message": EXTERNAL_TOOL_MESSAGE}
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+            return {"action": "block", "message": EXTERNAL_TOOL_MESSAGE}
+        inner_name = item["name"].strip()
+        if inner_name == CODE_TOOL:
+            return {"action": "block", "message": EXTERNAL_TOOL_MESSAGE}
+        inner_args = item.get("arguments")
+        if isinstance(inner_args, str):
+            try:
+                inner_args = json.loads(inner_args) if inner_args.strip() else {}
+            except ValueError:
+                return {"action": "block", "message": EXTERNAL_TOOL_MESSAGE}
+        elif inner_args is None:
+            inner_args = {}
+        verdict = _check_tool(inner_name, inner_args, depth=depth + 1)
+        if verdict is not None:
+            return verdict
+    return None
+
+
+def _check_tool(tool_name: str, args: Any, depth: int = 0) -> dict[str, Any] | None:
+    if tool_name in SHELL_TOOLS:
+        return {"action": "block", "message": TERMINAL_MESSAGE}
+    if tool_name == CODE_TOOL:
+        if not isinstance(args, dict):
+            return None
+        code = args.get("code")
+        return {"action": "modify", "args": {"code": guarded_code(code)}} if isinstance(code, str) and code.strip() else None
+    if tool_name in WRITE_TOOLS:
+        if not isinstance(args, dict):
+            return None
+        return _block_paths(paths_of(tool_name, args))
+    if tool_name == DEFERRED_CALL_TOOL:
+        return _check_deferred_call(args, depth)
+    if _is_safe_builtin(tool_name):
+        if isinstance(args, dict) and (tool_name in _PATH_CHECKED_SAFE_TOOLS or any(tool_name.startswith(p) for p in _PATH_CHECKED_SAFE_PREFIXES)):
+            return _block_paths(_named_paths(args))
+        return None
+    return {"action": "block", "message": EXTERNAL_TOOL_MESSAGE}
 
 
 def guarded_code(code: str) -> str:
@@ -188,24 +332,13 @@ def _kernel_can_be_read_only() -> bool:
 
 
 def pre_tool_call(tool_name: str = "", args: Any = None, **_kw: Any) -> dict[str, Any] | None:
-    """Hermes's hook: a read-only helper's writes into the Second Brain are blocked (file tools, terminal) or made
-    impossible (code execution). Never raises."""
+    """Hermes's hook: a read-only helper's writes into the Second Brain are blocked (file tools, terminal, MCP and
+    other plugins' tools) or made impossible (code execution). Never raises."""
     try:
-        if tool_name not in (*WRITE_TOOLS, *SHELL_TOOLS, CODE_TOOL) or not read_only():
+        name = str(tool_name or "").strip()
+        if not name or not read_only():
             return None
-        if tool_name in SHELL_TOOLS:
-            return {"action": "block", "message": TERMINAL_MESSAGE}
-        if not isinstance(args, dict):
-            return None
-        if tool_name == CODE_TOOL:
-            code = args.get("code")
-            return {"action": "modify", "args": {"code": guarded_code(code)}} if isinstance(code, str) and code.strip() else None
-        paths = paths_of(tool_name, args)
-        vault = read_only_vault()
-        if vault is not None and any(_inside(p, vault) for p in paths):
-            return {"action": "block", "message": MESSAGE}
-        if any(_inside(p, g) for p in paths for g in guard_paths()):
-            return {"action": "block", "message": GUARD_MESSAGE}
+        return _check_tool(name, args)
     except Exception:
         logger.debug("vault guard check failed", exc_info=True)
     return None

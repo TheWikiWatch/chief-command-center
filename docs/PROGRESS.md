@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-14 · Unreleased (Batch 2)
+
+Extended the read-only Second Brain write guard (`vault_guard.py`) to block MCP tools (`mcp_*`), other plugins' tools, computer control, and unknown tools for read-only helpers, including inside deferred `tool_call` batches, while keeping built-in read/working tools working and leaving write-enabled, no-vault, chief, and older helpers untouched. Documented the threat model and remaining limits in `docs/PLAN-2026-12-14-read-only-plugin-guard.md`.
+
+Closed the remaining background animation leaks so an unfocused or hidden Chief window stays truly idle: idle Blobatar faces, companion pet sprites, presence halos/rings (including while waiting on an approval), chat and fleet Tailwind pulse/ping/spin indicators, the streaming cursor blink, beam core pulses, and voice/mic meters now all hold still in the background and resume on focus, while busy faces (thinking, working, speaking, listening, celebrating) keep moving and idle faces no longer piggyback on a busy neighbour's frames. Added static and runtime tests guarding every infinite CSS animation, imported face animation, Tailwind `animate-*` class, SVG `<animate>`, and `requestAnimationFrame` site in the web app.
+
+Tightened Fleet Health proposal scoping and hash checks: `fleet-lessons-distill` now explicitly specifies `skills[].scope` (`shared`, `chief`, or helper id) and full relative `skills[].skill` paths in its output schema, `learning_ledger.py` extracts `proposal_hash()` matching `apps/web/lib/server/fleet.ts` strictly on non-string `scope`/`why` values, and unit tests lock down multi-copy skill isolation, field-mutation ID invalidation, duplicate-ID conflicts, and coexistence with existing and retired legacy decisions.
+
 ## 2026-12-14 · Unreleased (Batch 1)
 
 Tidied Settings → Backup & updates → Updates: on a normal install it now shows only the update status row, Get updates ready in the background, and Early updates. Update source and Update key sit behind a closed Advanced fold that appears only when a key is still saved or a custom update source is set, so existing installs keep working and can still remove an old key or return to the default source.
