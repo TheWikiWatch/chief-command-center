@@ -61,6 +61,8 @@ This app never calls it. To stop its own gateway, it writes Hermes's own planned
 
 Quit asks "Chief is busy: Wait / Quit now" (a native dialog) while a turn is still ending, and the chief's words show before its turn ends. The Electron smoke test (`scripts/smoke-electron.mjs`) answers that dialog "Wait for Chief" before quitting; without it, the quit timed out whenever the timing landed in that moment. On a timeout it ends the whole process tree, or the throwaway gateway keeps running and its folder stays locked.
 
+After a clean quit, the throwaway gateway can still hold a cache lock or write a log for a few seconds, so deleting the smoke test's work folder failed with EBUSY or ENOTEMPTY and failed the release over cleanup alone. The smoke test now waits (Node's own retries, about 14 s) and only reports a folder it still can't remove.
+
 The gateway's `gateway.pid` appears a few seconds after `/health` answers, so a stop right after start must wait for it. A test that stops its own gateway should check that a live install on the same PC is unaffected: its `gateway-starts.log` line count doesn't change.
 
 

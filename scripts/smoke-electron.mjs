@@ -192,6 +192,17 @@ async function main() {
   return ok;
 }
 
+// The throwaway gateway can still be finishing its last writes (a cache lock, a log) for a few seconds after the app
+// has quit: wait for it (Node retries busy or not-empty folders with a growing delay, about 14 s in all). A folder that
+// still can't be removed is reported, not fatal: the app's own checks above already passed or failed.
+function removeWork() {
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+  } catch (error) {
+    console.log(`     (the throwaway folder couldn't be removed: ${error?.code ?? error}; delete it later: ${work})`);
+  }
+}
+
 let passed = false;
 try {
   passed = await main();
@@ -200,7 +211,7 @@ try {
 } finally {
   // The throwaway Hermes home put its bin folder on the user PATH (scripts/user-path.mjs): take it out again.
   dropUserPathUnder(work);
-  if (!flag("--keep") && !option("--work")) rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  if (!flag("--keep") && !option("--work")) removeWork();
 }
 console.log(passed && results.every((r) => r.ok) ? "\nsmoke passed" : `\nsmoke FAILED (${results.filter((r) => !r.ok).length})`);
 process.exit(passed && results.every((r) => r.ok) ? 0 : 1);
