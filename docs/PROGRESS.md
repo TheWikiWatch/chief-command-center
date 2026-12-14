@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-14 · 0.1.61
+
+Chief costs next to nothing while its window is in the background, and tools that look at the window from the background see it. Chief kept drawing about 60 frames a second behind other windows: the team's light rays (a full-pane shader), the faces' blinking and the team's slow orbit, and the chief's orbiting dots, which spin even when they're hidden. Measured on a throwaway copy on the Fleet view, the window in the background took about a third of a CPU core in the GPU process and a quarter in the page; now both are near zero (0.001 and 0.003 of a core), and the page uses about 45 MB less memory. All of it holds still while another window is in front, and starts again when Chief comes back to the front; a face that is busy (thinking, working, speaking) keeps moving. A window that opened behind another one (as after an update) counts as in the background from the start.
+
+On Windows, Chromium now draws into the window itself instead of DirectComposition, so a program that captures the window the classic way gets the page rather than a black rectangle. Frame pacing, idle CPU and memory measured the same, and the window controls and resizing draw as before. Tools that read the window through UI Automation already could: the page's tree is built the first time one asks, and it is there about half a second later. Any action such a tool takes in the window (pressing a button, choosing a tab) brings Chief to the front, as Chromium focuses what it presses.
+
+The fleet-builder skill no longer tells the chief that the owner can add any tool back in a new helper's drawer: a read-only helper can't get the terminal back.
+
 ## 2026-12-14 · 0.1.60
 
 Helpers set to read-only can no longer change your Second Brain, even from the terminal or by running code. Until now only their file tools were stopped there; a read-only helper started without the terminal, but once the terminal was added back, or with code execution (researchers and operators keep it), nothing stopped a write. Now:

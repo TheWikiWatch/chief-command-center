@@ -458,6 +458,8 @@ body {
   height: calc(var(--s) * 1.72);
   animation: pr-spin var(--orbit) linear infinite;
   opacity: 0;
+  /* Shown only while celebrating (below): an invisible spin still costs a frame 60 times a second. */
+  animation-play-state: paused;
   transition: opacity 500ms var(--ease-enter);
 }
 
@@ -566,6 +568,7 @@ body {
 
 .presence[data-mood="celebrating"] .pr-orbit {
   opacity: 1;
+  animation-play-state: running;
   --orbit: 1.6s;
 }
 
