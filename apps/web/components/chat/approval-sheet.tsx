@@ -62,6 +62,12 @@ export function ApprovalSheet({
             {action ? (
               <div className="rounded-card border border-warn/25 bg-canvas">
                 <p className="max-h-64 overflow-auto px-3 py-2.5 text-callout whitespace-pre-wrap text-fg">{revealCommand(action.text).text}</p>
+                {action.writesNotes ? (
+                  <p className="flex items-start gap-2 border-t border-warn/25 px-3 py-2.5 text-callout text-warn">
+                    <ShieldAlertIcon size={16} className="mt-0.5 shrink-0" />
+                    <span>This bot can change notes in your Second Brain. Approve only if that is its job.</span>
+                  </p>
+                ) : null}
               </div>
             ) : mail && !mail.exact ? null : (
               <ExactCommand label={mail ? "Exact call" : "Command"} command={mail ? mail.exact : approval.command || "Pending command"} />

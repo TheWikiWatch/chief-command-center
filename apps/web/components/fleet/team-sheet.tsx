@@ -162,7 +162,7 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
         </h3>
         <p className="text-callout text-fg-3">
           Describe the recurring work. {assistant} will ask a few questions and show you a draft before creating the bot.
-          New bots can inherit your model provider access and shared Second Brain. Their requests may use paid credits.
+          New bots can inherit your model provider access, and can read your Second Brain (writing to it only if you tick it when you approve). Their requests may use paid credits.
         </p>
         <label htmlFor={fieldId} className="sr-only">
           What should the new specialist do?
@@ -181,7 +181,7 @@ export function TeamBody({ onAskChief }: { onAskChief: (text: string) => Promise
           onClick={async () => {
             setAsking(true);
             try {
-              await onAskChief(`I'd like a new specialist for this. ${need.trim()}\n\nPlease use your fleet-builder skill. Interview me, then show me the draft SOUL, provider, possible costs and shared Second Brain access for approval before you mint anything.`);
+              await onAskChief(`I'd like a new specialist for this. ${need.trim()}\n\nPlease use your fleet-builder skill. Interview me (role type, what it's for and not for, how we'll know its work is done, its first job), then show me the draft SOUL, provider, possible costs and its Second Brain access for approval before you mint anything.`);
               setNeed("");
             } catch (e) {
               setNote({ tone: "error", text: friendlyError(e, `Couldn't reach ${assistant}.`) });

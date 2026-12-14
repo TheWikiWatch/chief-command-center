@@ -581,6 +581,16 @@ def build(bridge) -> list[Route]:
         Route(P, "/fleet/retire", lambda r: _guarded(lambda: fleet.retire(r.b("profile"), owner_confirmed=True)), **A),
         Route(P, "/fleet/restore", lambda r: _guarded(lambda: fleet.restore(r.b("archive_id"))), **A),
         Route(P, "/fleet/archive/remove", lambda r: _guarded(lambda: fleet.remove_archive(r.b("archive_id"))), **A),
+        # A role-pack helper's drawer: add back a tool its role left out (or leave it out again); approvals don't change.
+        Route(
+            P,
+            "/fleet/tools",
+            lambda r: _guarded(lambda: fleet.role_packs.set_tool(profile(r), r.b("toolset"), r.body.get("on") is True)),
+            limit=4 * KB,
+            **A,
+        ),
+        # An existing helper opts in to the app's mail and routine guards in its own runs (worker mode).
+        Route(P, "/fleet/guards", lambda r: _guarded(lambda: fleet.role_packs.turn_on_guards(profile(r))), limit=4 * KB, **A),
         # Usage, settings, about
         Route(G, "/usage", lambda r: _guarded(lambda: usage.summary(r.q("period", "month")))),
         Route(P, "/usage/budget", lambda r: _guarded(lambda: usage.set_budget(r.body.get("monthly"))), **A),

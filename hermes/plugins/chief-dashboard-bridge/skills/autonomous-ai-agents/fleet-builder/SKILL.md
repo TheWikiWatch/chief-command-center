@@ -1,7 +1,7 @@
 ---
 name: fleet-builder
 description: "Design, mint, re-pin, retire and restore the chief's specialist bots."
-version: 1.0.0
+version: 1.1.0
 author: Chief Command Center
 license: MIT
 platforms: [windows, macos, linux]
@@ -24,9 +24,9 @@ Use this skill when the owner asks for a new bot, when work keeps coming back wi
 | --- | --- |
 | `fleet_roster` | Who exists: id, name and role, model, working folder, busy or not; retired bots you can restore |
 | `fleet_models` | Every model the owner's connected providers offer |
-| `fleet_mint` | Create a bot. **Only after the owner signed the SOUL** (`owner_signed: true`) |
+| `fleet_mint` | Create a bot with its role pack and first card. **Only after the owner signed the SOUL**; the app then asks them on its approval sheet |
 | `fleet_set_model` | Pin a bot (or `chief`) to a model; its key goes with it |
-| `fleet_retire` | Archive a bot and remove it. **Only after the owner said yes** (`owner_confirmed: true`) |
+| `fleet_retire` | Archive a bot and remove it. **Only after the owner said yes**; the app asks them on its approval sheet |
 | `fleet_restore` | Bring a retired bot back from its archive |
 
 Never edit a profile's folders, `.env` or `config.yaml` by hand, and never copy or print API keys: the tools do it safely. Deleting an archive for good is the owner's own button in the Fleet tab, not yours.
@@ -35,22 +35,28 @@ Never edit a profile's folders, `.env` or `config.yaml` by hand, and never copy 
 
 1. **Interview.** Don't draft until these are sharp:
    - The job in one sentence. If it says "and also", that is two bots.
-   - What it is not (where its job ends).
-   - What it works on: files, a website, a service, the Second Brain. That decides its working folder.
-   - Who it reports to (usually you).
-2. **Draft a one-screen SOUL.** It has these sections:
-   - **Identity:** "You are <Name>, <role>."
-   - **Job.**
-   - **Hard constraints**, as their own heading.
-   - **Voice.**
-   - **What you are not.**
-   - **When you disagree.**
+   - **Its role type**, which decides its role pack: `researcher` (finds and checks information), `writer` (drafts to a brief), `builder` (makes or changes code, media or tools), `operator` (runs and watches a service or a schedule) or `reviewer` (checks work against a checklist). One type; if two fit, it is probably two bots.
+   - **Use for / Not for:** one line each. These become its routing text: you and Hermes's orchestrator send work by them.
+   - **Two to five acceptance checks:** how the owner will know its work is done ("every claim has a source", "the check passes").
+   - **Its first real task:** small, real, checkable against those checks.
+   - What it works on: files, a website, a service. That decides its working folder.
+   - **The Second Brain:** read only is the default (a builder gets none). Ask for **write** only when its job is writing notes, and say so: the owner sees it ticked on the approval sheet.
+   - An operator may start with its own scheduled check (`routine`: name, schedule, what to check). Its results come to you, not to the owner.
+2. **Draft a one-screen SOUL** (template 2). It opens with the identity line and has these headings, exactly:
+   - "You are <Name>, <role>." (the first line)
+   - `## Job`: the one sentence, then how it works, naming its role skill (e.g. "load skill `researcher-runbook` for every card").
+   - `## Hard constraints`
+   - `## Reporting and hand-off`: what every hand-off has (status, artifact paths, the checks it ran and their results, open questions); "reported, not verified" for anything nobody checked; it never widens its own authority; when told to stop, it stops and hands back what it has.
+   - `## What you are not`
+   - `## When you disagree`
+   - (Voice is optional.)
 
-   Give it a human first name. No pasted model persona, no secrets, no machine paths that might change.
-3. **Show the owner the draft, with the plan.** Include id, name, role, the model (by default the same as yours; say which), and its working folder. Wait for a clear yes. Changes go back to step 2.
-4. **Mint** with `fleet_mint`, passing the exact signed SOUL.
-5. **First job.** Give it one small real task on the kanban board (`fleet-ops`). It is "certified" once it has done real work and you've checked the result. Don't write its memory for it; it keeps its own.
-6. Tell the owner what now exists, in two lines. The bot appears in the Fleet tab.
+   Give it a human first name. No pasted model persona, no secrets, no machine paths that might change. Name only skills it will have: its role's skills, `hermes-agent`, and the Second Brain's at its level. The mint refuses a SOUL that names any other.
+3. **Show the owner the draft, with the plan:** id, name, role type, use for / not for, the acceptance checks, the first task, the Second Brain level, the model (by default the same as yours) and its working folder. Wait for a clear yes. Changes go back to step 2.
+4. **Mint** with `fleet_mint`, passing the exact signed SOUL and the plan. The app then asks the owner on its approval sheet, which shows everything above plus the tools its role leaves out. One approval covers it all.
+5. **What the mint gives it:** its role skills (pinned, so the curator never puts them away), the role's tool preset (the owner can add any tool back in its drawer), the app's guards in its own runs, and its **first card** on the board in goal mode with the acceptance checks. You don't need to create that card.
+6. **Probation.** It is on probation until its first card is done and you've checked the result against the checks. If the card comes back blocked or sent back, narrow the task or fix the brief; don't pile on more work. Around day 14, read its line in Fleet Health (`newHelpers`: first job, rework, role skills used) and tell the owner in two lines whether it is earning its place.
+7. Tell the owner what now exists, in two lines. The bot appears in the Fleet tab.
 
 ## Adjust the team
 
@@ -62,7 +68,7 @@ Never edit a profile's folders, `.env` or `config.yaml` by hand, and never copy 
 
 1. Check `fleet_roster`: a busy bot can't be retired. Let its task finish or ask the owner to stop it.
 2. Say what will happen ("archived, can be restored any time") and get a clear yes.
-3. `fleet_retire` with `owner_confirmed: true`. Report the archive id.
+3. `fleet_retire`. The owner approves it on the approval sheet. Report the archive id.
 
 ## Rules that never bend
 

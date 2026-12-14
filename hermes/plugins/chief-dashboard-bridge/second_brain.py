@@ -613,11 +613,14 @@ def _owner_skill(home: Path, name: str, ours: Path) -> bool:
     return False
 
 
-def install_skill(home: Path, vault: Path, fmt: str | None = None, rules: str | None = None, extras: bool | None = None) -> Path:
+def install_skill(
+    home: Path, vault: Path, fmt: str | None = None, rules: str | None = None, extras: bool | None = None, writes: bool = True
+) -> Path:
     """The `second-brain` skill (the folder, its rules file, its critical facts, which skill does what) and the
     `second-brain-writes` write gate, in the variant for the folder's format, rendered for this folder. The wiki
     format also gets its routines' skills (drop folder, morning brief, Current Analysis), unless the folder has its
-    own rules (and so, likely, its own versions of them) and none of the app's routines is on: `extras`."""
+    own rules (and so, likely, its own versions of them) and none of the app's routines is on: `extras`. A helper
+    with read access only (`writes=False`) gets the `second-brain` skill alone."""
     if fmt is None or rules is None:
         found_fmt, found_rules = _layout_of(home, vault)
         fmt, rules = fmt or found_fmt, rules or found_rules
@@ -633,10 +636,12 @@ def install_skill(home: Path, vault: Path, fmt: str | None = None, rules: str | 
         if not _owner_skill(home, target.parent.name, target):
             _write_generated(home, target, _mark_generated(render(source)))
 
-    skill, writes = SKILL_SOURCES[fmt]
+    skill, gate = SKILL_SOURCES[fmt]
     dest = _skill_path(home)
     put(dest, skill)
-    put(home / "skills" / WRITES_DIR[0] / WRITES_DIR[1] / "SKILL.md", writes)
+    if not writes:
+        return dest
+    put(home / "skills" / WRITES_DIR[0] / WRITES_DIR[1] / "SKILL.md", gate)
     if extras is None:
         state = _read_state(home)
         extras = not (state.get("own_rules") and state.get("routines_off"))
@@ -708,31 +713,135 @@ def protect_instructions(home: Path) -> None:
         logger.warning("Second Brain: couldn't protect the facts and rules files from unasked edits", exc_info=True)
 
 
-def share_with(bot_home: Path, profile: str = "chief") -> bool:
-    """Give a bot the owner's Second Brain the way the chief has it: the `second-brain` skill (auto-loaded)
-    and the write gate, rendered for the same folder; the folder paths; and the chief's copy of the toolkit
-    through Hermes's `skills.external_dirs`. False when no Second Brain is set up yet."""
-    home = _profile_home(profile)
+def _skill_name(skill_md: Path) -> str:
+    try:
+        head = skill_md.read_text(encoding="utf-8", errors="replace")[:2000]
+    except OSError:
+        return skill_md.parent.name
+    match = re.search(r"^name:\s*['\"]?([^'\"\n]+?)['\"]?\s*$", head, re.M)
+    return match.group(1).strip() if match else skill_md.parent.name
+
+
+def toolkit_skills(profile: str = "chief") -> dict[str, Path]:
+    """The toolkit's skills by name: {name: its folder} (the chief's copy, or an adopted install's own)."""
+    try:
+        root = toolkit_dir(_profile_home(profile))
+    except SecondBrainError:
+        return {}
+    out: dict[str, Path] = {}
+    if root.is_dir():
+        for skill_md in sorted(root.rglob("SKILL.md")):
+            if any(part in {"references", "scripts", "__pycache__"} for part in skill_md.relative_to(root).parts):
+                continue
+            out.setdefault(_skill_name(skill_md), skill_md.parent)
+    return out
+
+
+def _read_level_names() -> list[str]:
+    from . import role_packs
+
+    return list(role_packs.packs().get("vaultReadSkills") or [])
+
+
+def shared_skill_names(level: str | None, *, toolkit_only: bool = False, profile: str = "chief") -> list[str]:
+    """The Second Brain skills a helper at this level has: the toolkit's (read: the read-side ones; write: all of
+    them) plus, unless `toolkit_only`, the app's own rendered skills. Empty when no Second Brain is set up."""
+    if level not in ("read", "write"):
+        return []
+    try:
+        home = _profile_home(profile)
+    except SecondBrainError:
+        return []
     vault = _env_paths(home).get("OBSIDIAN_VAULT_PATH") or ""
-    if not vault or not Path(vault).is_dir() or Path(bot_home).resolve() == home.resolve():
+    if not vault or not Path(vault).is_dir():
+        return []
+    shared = toolkit_skills(profile)
+    names = sorted(shared) if level == "write" else [n for n in _read_level_names() if n in shared]
+    if toolkit_only:
+        return names
+    own = [SKILL_DIR[1]] if level == "read" else [SKILL_DIR[1], WRITES_DIR[1]]
+    if level == "write" and _layout_of(home, Path(vault))[0] == "wiki":
+        own += list(WIKI_SKILLS)
+    return own + names
+
+
+def helper_files(level: str) -> list[str]:
+    """The files `share_with` writes into a helper at this level, relative to its profile (for its mint record)."""
+    files = [".env", f"skills/{SKILL_DIR[0]}/{SKILL_DIR[1]}/SKILL.md", "skills/.chief-generated.json"]
+    if level == "write":
+        files.append(f"skills/{WRITES_DIR[0]}/{WRITES_DIR[1]}/SKILL.md")
+    return files
+
+
+def _under(entry: str, root: Path) -> bool:
+    try:
+        path = Path(str(entry)).resolve(strict=False)
+    except OSError:
+        return False
+    return path == root or root in path.parents
+
+
+def _lock_shared(bot_home: Path, names: list[str]) -> None:
+    """Lock the chief's shared skills in the helper's own record: Hermes then refuses every agent write to them in the
+    helper's runs (its background review included), so one helper can't rewrite them for the chief and the team. The
+    chief's own record isn't touched."""
+    try:
+        from tools.skill_usage import get_record, set_locked
+
+        with persona.profile_scope(bot_home):
+            for name in names:
+                if not get_record(name).get("locked"):
+                    set_locked(name, True)
+    except Exception:
+        logger.warning("Second Brain: couldn't lock the shared skills for %s", Path(bot_home).name, exc_info=True)
+
+
+def share_with(bot_home: Path, profile: str = "chief", level: str | None = None) -> bool:
+    """Give a bot the owner's Second Brain. False when no Second Brain is set up yet (or the level is `none`).
+
+    A helper minted with a role pack has a level in its mint record (`level` overrides it): `read` gets the
+    `second-brain` skill (auto-loaded) and the toolkit's read-side skills, `write` adds the `second-brain-writes` gate
+    and the rest of the toolkit. Each shared skill is its own `skills.external_dirs` entry (never the whole toolkit),
+    and locked in the helper's scope. A bot made before levels keeps what it always had: the skill, the write gate and
+    the chief's whole toolkit."""
+    home = _profile_home(profile)
+    bot_home = Path(bot_home)
+    if level is None:
+        from . import role_packs
+
+        level = role_packs.vault_level(bot_home)
+    if level == "none":
+        return False
+    vault = _env_paths(home).get("OBSIDIAN_VAULT_PATH") or ""
+    if not vault or not Path(vault).is_dir() or bot_home.resolve() == home.resolve():
         return False
     from cli import save_config_value
     from hermes_cli.config import load_config, save_env_value
 
-    bot_home = Path(bot_home)
     fmt, rules = _layout_of(home, Path(vault))
+    shared = toolkit_skills(profile)
+    names = shared_skill_names(level, toolkit_only=True, profile=profile) if level else []
     with persona.profile_scope(bot_home):
         save_env_value("OBSIDIAN_VAULT_PATH", vault)
         skills = (load_config() or {}).get("skills")
         skills = skills if isinstance(skills, dict) else {}
-        toolkit = str(home / "skills" / TOOLKIT)
-        external = list(skills.get("external_dirs") or [])
-        if toolkit not in external:
-            save_config_value("skills.external_dirs", external + [toolkit])
+        external = [str(e) for e in skills.get("external_dirs") or []]
+        if level is None:
+            toolkit = str(home / "skills" / TOOLKIT)
+            if toolkit not in external:
+                save_config_value("skills.external_dirs", external + [toolkit])
+        else:
+            root = toolkit_dir(home).resolve(strict=False)
+            kept = [e for e in external if not _under(e, root)]
+            wanted = kept + [str(shared[n]) for n in names]
+            if wanted != external:
+                save_config_value("skills.external_dirs", wanted)
     _wiki_path(bot_home, Path(vault), fmt)
-    install_skill(bot_home, Path(vault), fmt, rules)
+    install_skill(bot_home, Path(vault), fmt, rules, extras=None if level != "read" else False, writes=level != "read")
     _auto_load(bot_home)
     protect_instructions(bot_home)
+    if level:
+        _lock_shared(bot_home, names)
     return True
 
 
