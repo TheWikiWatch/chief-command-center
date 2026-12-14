@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
-import { motionReducedNow } from "@/lib/motion";
+import { inBackgroundNow, motionReducedNow, subscribeBackground } from "@/lib/motion";
 
 /**
  * One requestAnimationFrame loop for every face on screen (VISUAL-OVERHAUL §4.1).
@@ -10,6 +10,9 @@ import { motionReducedNow } from "@/lib/motion";
  * so animation never causes a React render. The loop stops when nothing is visible,
  * the page is hidden, or motion is reduced; on coarse-pointer devices it runs at 30fps, and at 60 while a face on
  * screen is busy (thinking, working, speaking): its motion is the one being watched, and 30fps makes it read as jerky.
+ * While the window is in the background it also stops unless a face on screen is busy, like the decorative
+ * animations (lib/motion.ts): the desktop app keeps drawing a covered window, and an idle face's blink and the team's
+ * slow orbit cost a frame (and a layout) 60 times a second there. It starts again when the window comes to the front.
  * Each frame runs every `measure` (layout reads) before any `update` (DOM writes), so faces
  * that need their screen position cost one layout per frame, not one per face.
  */
@@ -24,11 +27,15 @@ let origin = 0;
 let last = 0;
 let wired = false;
 
+function anyBusy() {
+  for (const e of entries) if (e.visible && e.busy?.()) return true;
+  return false;
+}
+
 function frameBudget() {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return 0;
   if (!window.matchMedia("(pointer: coarse)").matches) return 0;
-  for (const e of entries) if (e.visible && e.busy?.()) return 0;
-  return 33;
+  return anyBusy() ? 0 : 33;
 }
 
 /** The clock's current time (seconds), the same `t` the next frame gets: for drawing a pose outside the loop. */
@@ -67,6 +74,7 @@ function schedule() {
   if (raf || typeof window === "undefined" || typeof requestAnimationFrame !== "function") return;
   if (!entries.size || motionReducedNow()) return;
   if (![...entries].some((e) => e.visible)) return;
+  if (inBackgroundNow() && !anyBusy()) return;
   raf = requestAnimationFrame(loop);
 }
 
@@ -77,6 +85,8 @@ function wire() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") schedule();
   });
+  // Back in front: start again (a face going busy in the background wakes it through kickFaceClock).
+  subscribeBackground(() => schedule());
 }
 
 /** Number of registered faces (tests, and the roster-churn leak check). */

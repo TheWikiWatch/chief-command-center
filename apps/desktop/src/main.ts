@@ -426,7 +426,8 @@ function onSupervisorEvent(name: "gateway" | "web", e: SupervisorEvent) {
 /* ------------------------------------------------------------------ start */
 
 registerBootScheme(protocol);
-// Windows: keep drawing while the window is covered or the display is off (chromium-switches.ts). Before ready.
+// Windows: keep drawing while the window is covered or the display is off, into the window itself so every capture
+// path sees it (chromium-switches.ts). Before ready.
 applyChromiumSwitches(app.commandLine);
 // Crash dumps stay on this PC (the diagnostics bundle collects them); nothing is uploaded.
 crashReporter.start({ uploadToServer: false });

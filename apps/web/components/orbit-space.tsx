@@ -3,13 +3,17 @@
 import { GodRays } from "@paper-design/shaders-react";
 
 import { CANVAS, raysPalette } from "@/lib/color";
+import { useDecorPaused } from "@/lib/motion";
 
 /**
  * Desktop orbit backdrop: a single GodRays shader (VISUAL-OVERHAUL §4.4, §7 budget of one WebGL
  * context). The canvas starfield layers on top; reduced motion gets a static starry gradient.
- * The rays are in the chief's own color.
+ * The rays are in the chief's own color. They hold still while the window is in the background (speed 0 stops the
+ * shader's frame loop; lib/motion.ts): a full-pane shader drawing 60 times a second was most of a covered window's
+ * GPU time.
  */
 export function OrbitSpace({ reduced, color }: { reduced: boolean; color?: string }) {
+  const paused = useDecorPaused();
   const layer = { width: "100%", height: "100%", pointerEvents: "none" } as const;
 
   if (reduced) {
@@ -28,7 +32,7 @@ export function OrbitSpace({ reduced, color }: { reduced: boolean; color?: strin
           colorBack={CANVAS}
           colorBloom={rays.bloom}
           colors={rays.colors}
-          speed={0.1}
+          speed={paused ? 0 : 0.1}
           intensity={0.38}
           density={0.55}
           spotty={0.32}

@@ -46,13 +46,15 @@ export function useReducedMotion(): boolean {
   return os;
 }
 
-// The window is in the background (another window has focus). Tracked from blur and focus events only, so a page
-// that never saw one counts as in front.
+// The window is in the background (another window has focus): what the document says when the first listener comes,
+// then blur and focus events. A window that opened behind another one (the updater starts the app from a background
+// process, and Windows keeps it from taking focus) never sees a blur, so the start counts too.
 let blurred = false;
 const blurListeners = new Set<() => void>();
 
 function subscribeBlur(onChange: () => void) {
   if (!blurListeners.size && typeof window !== "undefined") {
+    if (typeof document !== "undefined" && typeof document.hasFocus === "function") blurred = !document.hasFocus();
     window.addEventListener("blur", onBlur);
     window.addEventListener("focus", onFocus);
   }
@@ -73,6 +75,14 @@ function setBlurred(value: boolean) {
 }
 const onBlur = () => setBlurred(true);
 const onFocus = () => setBlurred(false);
+
+/** Non-hook: the window is in the background (tracked while something listens through `subscribeBackground`). */
+export function inBackgroundNow(): boolean {
+  return blurred;
+}
+
+/** Calls `onChange` whenever the window goes to the background or comes back to the front; returns the unsubscribe. */
+export const subscribeBackground = subscribeBlur;
 
 /**
  * True while the decorative animations (the chat aurora, the starfield, the shimmer) should hold still: motion is

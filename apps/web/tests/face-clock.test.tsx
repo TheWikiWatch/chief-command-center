@@ -45,6 +45,32 @@ it("animates faces without a single React commit per frame", () => {
   expect(body.getAttribute("transform")).not.toBe(before);
 });
 
+it("holds an idle face still while the window is in the background, and starts again in front", () => {
+  render(<BotFace name="ada" profileId="ada" shape="triangle" size={48} />);
+  act(() => runFrames(3));
+  expect(frames.length).toBe(1);
+  act(() => void window.dispatchEvent(new Event("blur")));
+  // The frame already asked for runs once; nothing is asked for after it.
+  act(() => runFrames(2));
+  expect(frames.length).toBe(0);
+  act(() => void window.dispatchEvent(new Event("focus")));
+  expect(frames.length).toBe(1);
+});
+
+it("keeps a busy face moving in the background", () => {
+  try {
+    render(<BotFace name="cody" profileId="cody" shape="triangle" size={48} ring="working" />);
+    act(() => void window.dispatchEvent(new Event("blur")));
+    const body = document.querySelector("svg g") as SVGGElement;
+    const before = body.getAttribute("transform");
+    act(() => runFrames(30));
+    expect(frames.length).toBe(1);
+    expect(body.getAttribute("transform")).not.toBe(before);
+  } finally {
+    act(() => void window.dispatchEvent(new Event("focus")));
+  }
+});
+
 it("registers and unregisters faces as bots come and go (no leaks)", () => {
   const ids = (n: number) => Array.from({ length: n }, (_, i) => `bot-${i}`);
   const view = render(<>{ids(3).map((id) => <BotFace key={id} name={id} profileId={id} size={32} />)}</>);
