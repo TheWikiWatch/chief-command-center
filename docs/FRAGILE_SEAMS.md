@@ -43,6 +43,8 @@
 | Kanban connect | `connect` lives in `hermes_cli.kanban_db_connect` in 1.0.3, not `hermes_cli.kanban_db` (which only re-exports `init_db`); the first card is made through it | `hermes_api.CAPABILITIES["role packs"]`, `run_mint_e2e_contract.py` |
 | Worker-mode plugin copy | A helper's `plugins/chief-dashboard-bridge` is a copy; provisioning re-syncs it only when its config says `mode: worker`, and never copies `.token` | `test_provision_toolkit.py` (`HelperTendingTests`), `test_role_packs.py` |
 | Helper results | A role-pack helper's in-app routine results go to `<root>/fleet/inbox/` and reach the owner only through the chief's wake-gated `Fleet: helper results` job; its failures go straight to the owner's chat. An adopted install arms that job only with its first role-pack helper (minting arms it) | `test_routines.py` (relay), `test_role_packs.py` (`HelperResultsTests`), `run_mint_e2e_contract.py` |
+| Updates card Advanced fold | The desktop shell exposes `updates:feedStatus` alongside `updates:feed` so the page can tell a custom source from the build's built-in default (older shells fall back to treating empty or folder sources as custom); saved keys are never deleted automatically | `update-card.test.tsx`, `update-from-behind.test.tsx`, `release-source.test.ts` |
+| Bundled vault templates & Folder Maps | Every folder named in the PARA/Wiki Folder Maps must exist in its template manifest, and `install_bundled_skills` updates only unedited copies matching `.chief-bundled.json` | `test_provision_toolkit.py` (`BundledVaultTemplateTests`, `BundledSkillsInstallTests`) |
 
 ## Commands
 

@@ -6,6 +6,8 @@ Every page in this wiki, with a one-line summary. The chief keeps this current.
 
 ## Concepts
 
+## Decisions
+
 ## Comparisons
 
 ## Queries

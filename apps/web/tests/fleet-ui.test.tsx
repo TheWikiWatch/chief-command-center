@@ -415,7 +415,9 @@ const SETUP: HelperSetup = {
 it("a role-pack helper's drawer shows its birth and adds a left-out tool back", async () => {
   render(<BirthFacts setup={SETUP} />);
   expect(screen.getByText("Researcher")).toBeTruthy();
-  expect(screen.getByText("In progress · Find three sources")).toBeTruthy();
+  expect(screen.getByText(new Date(SETUP.bornAt! * 1000).toLocaleDateString())).toBeTruthy();
+  expect(screen.getByText("First job pending")).toBeTruthy();
+  expect(screen.getByText("Find three sources")).toBeTruthy();
   expect(screen.getByText("Read only")).toBeTruthy();
   expect(screen.getByText("To the chief; failures to you")).toBeTruthy();
   expect(screen.getByText("every claim has a source")).toBeTruthy();

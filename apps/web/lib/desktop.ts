@@ -46,6 +46,8 @@ export type DesktopUpdates = {
   setOptions?: (options: Partial<UpdateOptions>) => Promise<UpdateState>;
   skip: (version: string) => Promise<UpdateState>;
   feed: () => Promise<string>;
+  /** The effective source, whether it differs from the build's default, and the built-in default ("" when none); older shells lack it. */
+  feedStatus?: () => Promise<{ feed: string; custom: boolean; defaultFeed: string }>;
   setFeed: (folder: string) => Promise<UpdateState>;
   /** A private GitHub release repository's read-only key (sealed by the shell); older shells lack these. */
   hasKey?: () => Promise<boolean>;

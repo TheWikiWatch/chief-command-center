@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
-import { CircleAlertIcon, CircleCheckIcon, DownloadIcon } from "@/components/icons";
+import { ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, DownloadIcon } from "@/components/icons";
 import { SwitchRow } from "@/components/settings/shared";
 import { desktop, wasCancelled, type UpdateOptions, type UpdateState } from "@/lib/desktop";
 import { useAssistantName } from "@/lib/identity";
@@ -310,7 +310,7 @@ function Progress({ label, pct, detail }: { label: string; pct: number | null; d
 /** `github:owner/repo` or a github.com URL: a release repository (public, or private and read with a key). */
 export const isGithubFeed = (feed: string) => /^(github:|https:\/\/github\.com\/)[\w-]+\/[\w.-]+/.test(feed.trim());
 
-/** Settings → Updates: where updates come from (a release folder, or a GitHub release repository and, if it is private, its key), and the card. */
+/** Settings → Updates: status/update row, background prepare, and early updates. Source and key sit behind a closed Advanced fold only when a key is saved or the source isn't the default. */
 export function UpdatesPanel() {
   const assistant = useAssistantName();
   const { api, options: loaded } = useUpdates();
@@ -324,25 +324,60 @@ export function UpdatesPanel() {
   };
   const [feed, setFeed] = useState("");
   const [saved, setSaved] = useState("");
+  const [customFeed, setCustomFeed] = useState(false);
+  const [defaultFeed, setDefaultFeed] = useState("");
   const [hasKey, setHasKey] = useState(false);
   const [keyRefused, setKeyRefused] = useState(false);
   const [key, setKey] = useState("");
   const [feedError, setFeedError] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   useEffect(() => {
-    void api?.feed().then((f) => {
-      setFeed(f);
-      setSaved(f);
-    });
-    void api?.hasKey?.().then(setHasKey);
-    void api?.keyStatus?.().then((s) => setKeyRefused(s.refused));
+    if (!api) return;
+    let alive = true;
+    if (api.feedStatus) {
+      void api
+        .feedStatus()
+        .then((s) => {
+          if (!alive) return;
+          setFeed(s.feed);
+          setSaved(s.feed);
+          setCustomFeed(s.custom);
+          setDefaultFeed(s.defaultFeed);
+        })
+        .catch(() => undefined);
+    } else {
+      void api
+        .feed()
+        .then((f) => {
+          if (!alive) return;
+          setFeed(f);
+          setSaved(f);
+          // Older shells don't report whether the source is built in; release builds always ship a GitHub feed,
+          // so an empty source or a local folder is always non-default.
+          setCustomFeed(!f.trim() || !isGithubFeed(f));
+        })
+        .catch(() => undefined);
+    }
+    void api.hasKey?.().then((v) => alive && setHasKey(v)).catch(() => undefined);
+    void api.keyStatus?.()
+      .then((s) => {
+        if (!alive) return;
+        setHasKey(s.saved);
+        setKeyRefused(s.refused);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
   }, [api]);
   if (!api) return null;
   const github = isGithubFeed(saved);
+  const showAdvanced = hasKey || keyRefused || customFeed;
   return (
     <div className="space-y-3">
       <UpdateCard />
       {options && api.setOptions ? (
-        <div className="-mx-3 divide-y divide-line-1 border-y border-line-1">
+        <div className={`-mx-3 divide-y divide-line-1 border-t border-line-1 ${showAdvanced ? "border-b" : ""}`}>
           <SwitchRow
             label="Get updates ready in the background"
             hint={`A new version downloads and gets ready while ${assistant} works. Restarting into it is always your click.`}
@@ -357,84 +392,117 @@ export function UpdatesPanel() {
           />
         </div>
       ) : null}
-      <div className="text-callout text-fg-2">
-        <label htmlFor="update-feed">Update source</label>
-        <div className="mt-1.5 flex gap-2">
-          <input
-            id="update-feed"
-            value={feed}
-            onChange={(e) => setFeed(e.target.value)}
-            spellCheck={false}
-            placeholder="github:owner/repo, or a folder"
-            className={field({ mono: true, extra: "min-w-0 flex-1 py-2" })}
-          />
-          {feed.trim() !== saved ? (
-            <Button
-              onClick={async () => {
-                setFeedError("");
-                try {
-                  // The app's own dialog asks before the source changes; a no leaves it as it was.
-                  if (!wasCancelled(await api.setFeed(feed.trim()))) setSaved(feed.trim());
-                } catch (e) {
-                  // The shell refuses network shares and anything that isn't a repository or a local folder.
-                  const text = e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "";
-                  setFeedError(text || "That update source isn't allowed.");
-                }
-              }}
-            >
-              Save
-            </Button>
-          ) : null}
-        </div>
-        {feedError ? <p role="alert" className="mt-1 text-caption text-danger">{feedError}</p> : null}
-        <p className="mt-1 text-caption text-fg-3">Only releases signed by this app&apos;s publisher are offered, and nothing installs without your click.</p>
-      </div>
-      {github && api.setKey ? (
-        <div className="text-callout text-fg-2">
-          <label htmlFor="update-key">Update key (only for a private release repository)</label>
-          <div className="mt-1.5 flex gap-2">
-            <input
-              id="update-key"
-              type="password"
-              autoComplete="off"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              spellCheck={false}
-              placeholder={hasKey ? "A key is saved; paste a new one to replace it" : "Not needed for a public release repository"}
-              className={field({ mono: true, extra: "min-w-0 flex-1 py-2" })}
-            />
-            {key.trim() ? (
-              <Button
-                onClick={async () => {
-                  await api.setKey!(key.trim());
-                  setKey("");
-                  setHasKey(true);
-                }}
-              >
-                Save key
-              </Button>
-            ) : null}
-          </div>
-          <p className="mt-1 text-caption text-fg-3">
-            {hasKey ? "Saved and protected by Windows for your account. " : ""}A key only lets this app read new releases from a private repository; a public one needs none.
-          </p>
-          {hasKey && keyRefused ? (
-            <p role="status" className="mt-1.5 text-caption text-warn">
-              GitHub no longer accepts the saved key, and this release repository doesn&apos;t need one. Updates work without it; remove it to tidy up.
-            </p>
-          ) : null}
-          {hasKey && api.setKey ? (
-            <div className="mt-2">
-              <Button
-                subtle
-                onClick={async () => {
-                  await api.setKey!("");
-                  setHasKey(false);
-                  setKeyRefused(false);
-                }}
-              >
-                Remove key
-              </Button>
+      {showAdvanced ? (
+        <div>
+          <button
+            type="button"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((v) => !v)}
+            className="press flex min-h-11 items-center gap-1.5 text-callout text-fg-3 hover:text-fg"
+          >
+            <ChevronDownIcon className={`size-4 transition-transform duration-fast ${advancedOpen ? "" : "-rotate-90"}`} />
+            Advanced
+          </button>
+          {advancedOpen ? (
+            <div className="mt-2 space-y-3">
+              <div className="text-callout text-fg-2">
+                <label htmlFor="update-feed">Update source</label>
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    id="update-feed"
+                    value={feed}
+                    onChange={(e) => setFeed(e.target.value)}
+                    spellCheck={false}
+                    placeholder="github:owner/repo, or a folder"
+                    className={field({ mono: true, extra: "min-w-0 flex-1 py-2" })}
+                  />
+                  {feed.trim() !== saved ? (
+                    <Button
+                      onClick={async () => {
+                        setFeedError("");
+                        try {
+                          // The app's own dialog asks before the source changes; a no leaves it as it was.
+                          if (!wasCancelled(await api.setFeed(feed.trim()))) {
+                            if (api.feedStatus) {
+                              const next = await api.feedStatus();
+                              setFeed(next.feed);
+                              setSaved(next.feed);
+                              setCustomFeed(next.custom);
+                              setDefaultFeed(next.defaultFeed);
+                            } else {
+                              const next = feed.trim();
+                              setSaved(next);
+                              setCustomFeed(!next || !isGithubFeed(next));
+                            }
+                          }
+                        } catch (e) {
+                          // The shell refuses network shares and anything that isn't a repository or a local folder.
+                          const text = e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "";
+                          setFeedError(text || "That update source isn't allowed.");
+                        }
+                      }}
+                    >
+                      Save
+                    </Button>
+                  ) : null}
+                </div>
+                {feedError ? <p role="alert" className="mt-1 text-caption text-danger">{feedError}</p> : null}
+                <p className="mt-1 text-caption text-fg-3">
+                  Only releases signed by this app&apos;s publisher are offered, and nothing installs without your click.
+                  {customFeed && defaultFeed ? " Clear and save to return to the default update source." : ""}
+                </p>
+              </div>
+              {(github || hasKey || keyRefused) && api.setKey ? (
+                <div className="text-callout text-fg-2">
+                  <label htmlFor="update-key">Update key (only for a private release repository)</label>
+                  <div className="mt-1.5 flex gap-2">
+                    <input
+                      id="update-key"
+                      type="password"
+                      autoComplete="off"
+                      value={key}
+                      onChange={(e) => setKey(e.target.value)}
+                      spellCheck={false}
+                      placeholder={hasKey ? "A key is saved; paste a new one to replace it" : "Not needed for a public release repository"}
+                      className={field({ mono: true, extra: "min-w-0 flex-1 py-2" })}
+                    />
+                    {key.trim() ? (
+                      <Button
+                        onClick={async () => {
+                          await api.setKey!(key.trim());
+                          setKey("");
+                          setHasKey(true);
+                          setKeyRefused(false);
+                        }}
+                      >
+                        Save key
+                      </Button>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 text-caption text-fg-3">
+                    {hasKey ? "Saved and protected by Windows for your account. " : ""}A key only lets this app read new releases from a private repository; a public one needs none.
+                  </p>
+                  {hasKey && keyRefused ? (
+                    <p role="status" className="mt-1.5 text-caption text-warn">
+                      GitHub no longer accepts the saved key, and this release repository doesn&apos;t need one. Updates work without it; remove it to tidy up.
+                    </p>
+                  ) : null}
+                  {hasKey && api.setKey ? (
+                    <div className="mt-2">
+                      <Button
+                        subtle
+                        onClick={async () => {
+                          await api.setKey!("");
+                          setHasKey(false);
+                          setKeyRefused(false);
+                        }}
+                      >
+                        Remove key
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>

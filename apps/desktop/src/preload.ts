@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld("chiefDesktop", {
     setOptions: (options: { prepare?: boolean; early?: boolean }) => ipcRenderer.invoke("updates:setOptions", options),
     skip: (version: string) => ipcRenderer.invoke("updates:skip", version),
     feed: () => ipcRenderer.invoke("updates:feed"),
+    feedStatus: () => ipcRenderer.invoke("updates:feedStatus"),
     setFeed: (folder: string) => ipcRenderer.invoke("updates:setFeed", folder),
     hasKey: () => ipcRenderer.invoke("updates:hasKey"),
     keyStatus: () => ipcRenderer.invoke("updates:keyStatus"),
