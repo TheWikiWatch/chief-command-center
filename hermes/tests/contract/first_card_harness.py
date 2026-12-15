@@ -103,9 +103,10 @@ def _build_complete_tool_call(direct_tools: set[str], summary: str = HANDOFF_SUM
 class _QuietServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    block_on_close = False
 
     def handle_error(self, request: Any, client_address: Any) -> None:
-        if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+        if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, TimeoutError)):
             return
         super().handle_error(request, client_address)
 
@@ -133,6 +134,8 @@ class LoopbackCardModel:
         owner = self
 
         class _Handler(BaseHTTPRequestHandler):
+            timeout = 10.0
+
             def log_message(self, *args: Any) -> None:
                 pass
 
@@ -192,7 +195,11 @@ class LoopbackCardModel:
                     return
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length > 0 else b"{}"
-                req = json.loads(raw or b"{}")
+                try:
+                    req = json.loads(raw or b"{}")
+                except ValueError:
+                    self.send_error(400)
+                    return
                 messages = req.get("messages") or []
                 stream = bool(req.get("stream"))
                 direct_tools = _direct_tool_names(req.get("tools"))
@@ -230,18 +237,38 @@ class LoopbackCardModel:
 
         self._server = _QuietServer(("127.0.0.1", 0), _Handler)
         self.port = int(self._server.server_address[1])
-        self._thread = threading.Thread(target=self._server.serve_forever, name="compat-loopback-card-model", daemon=True)
-        self._thread.start()
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.1},
+            name="compat-loopback-card-model",
+            daemon=True,
+        )
+        try:
+            self._thread.start()
+        except Exception:
+            with contextlib.suppress(OSError):
+                self._server.server_close()
+            self._server = None
+            self._thread = None
+            raise
         return self
 
     def stop(self) -> None:
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
-        if self._thread is not None:
-            self._thread.join(timeout=5)
-            self._thread = None
+        server = self._server
+        thread = self._thread
+        self._server = None
+        self._thread = None
+        if server is not None:
+            try:
+                if thread is not None and thread.is_alive():
+                    stopper = threading.Thread(target=server.shutdown, name="compat-loopback-card-model-stop", daemon=True)
+                    stopper.start()
+                    stopper.join(timeout=5.0)
+            finally:
+                with contextlib.suppress(OSError):
+                    server.server_close()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
 
     def __enter__(self) -> LoopbackCardModel:
         return self.start()
@@ -339,17 +366,18 @@ def pid_alive(pid: int) -> bool:
             import ctypes
             from ctypes import wintypes
 
+            invalid_handle = ctypes.c_void_p(-1).value
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            kernel32.OpenProcess.restype = wintypes.HANDLE
-            kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, wintypes.DWORD]
             kernel32.WaitForSingleObject.restype = wintypes.DWORD
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
             kernel32.CloseHandle.restype = wintypes.BOOL
             process_query_limited_information, synchronize = 0x1000, 0x100000
             wait_timeout, error_access_denied = 0x00000102, 5
             handle = kernel32.OpenProcess(process_query_limited_information | synchronize, False, pid)
-            if not handle:
+            if not handle or handle == invalid_handle:
                 return ctypes.get_last_error() == error_access_denied
             try:
                 return kernel32.WaitForSingleObject(handle, 0) == wait_timeout
@@ -420,12 +448,12 @@ def _win32_descendant_pids(root_pid: int) -> list[int]:
         invalid_handle = ctypes.c_void_p(-1).value
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+        kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        kernel32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessEntry32W)]
         kernel32.Process32FirstW.restype = wintypes.BOOL
-        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+        kernel32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessEntry32W)]
         kernel32.Process32NextW.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         kernel32.CloseHandle.restype = wintypes.BOOL
 
         snap = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
@@ -435,8 +463,11 @@ def _win32_descendant_pids(root_pid: int) -> list[int]:
         try:
             entry = _ProcessEntry32W()
             entry.dwSize = ctypes.sizeof(entry)
+            deadline = time.monotonic() + 5.0
+            seen_entries = 0
             ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
-            while ok:
+            while ok and seen_entries < 100_000 and time.monotonic() < deadline:
+                seen_entries += 1
                 children_by_parent.setdefault(int(entry.th32ParentProcessID), []).append(int(entry.th32ProcessID))
                 ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
         finally:
@@ -466,16 +497,17 @@ def _win32_terminate_pid(pid: int) -> bool:
         import ctypes
         from ctypes import wintypes
 
+        invalid_handle = ctypes.c_void_p(-1).value
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, wintypes.UINT]
         kernel32.TerminateProcess.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         kernel32.CloseHandle.restype = wintypes.BOOL
         process_terminate, synchronize = 0x0001, 0x100000
         handle = kernel32.OpenProcess(process_terminate | synchronize, False, pid)
-        if not handle:
+        if not handle or handle == invalid_handle:
             return False
         try:
             return bool(kernel32.TerminateProcess(handle, 1))
@@ -485,11 +517,22 @@ def _win32_terminate_pid(pid: int) -> bool:
         return False
 
 
+def _close_proc_streams(proc: Any) -> None:
+    if proc is None:
+        return
+    for attr in ("stdin", "stdout", "stderr"):
+        stream = getattr(proc, attr, None)
+        if stream is not None:
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+
+
 def stop_pid(pid: int, *, proc: Any = None, timeout: float = 10.0) -> bool:
     """Terminate one owned process strictly by PID (never global stop) and verify it exits."""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid == os.getpid():
         return True
     if _proc_exited(pid, proc):
+        _close_proc_streams(proc)
         return True
     descendants = _win32_descendant_pids(pid) if os.name == "nt" else []
     if os.name == "nt":
@@ -500,6 +543,10 @@ def stop_pid(pid: int, *, proc: Any = None, timeout: float = 10.0) -> bool:
                 proc.kill()
         if not _proc_exited(pid, proc):
             _win32_terminate_pid(pid)
+        extra_descendants = [p for p in _win32_descendant_pids(pid) if p not in descendants]
+        for child_pid in extra_descendants:
+            _win32_terminate_pid(child_pid)
+        descendants.extend(extra_descendants)
     else:
         if proc is not None:
             with contextlib.suppress(OSError):
@@ -518,8 +565,57 @@ def stop_pid(pid: int, *, proc: Any = None, timeout: float = 10.0) -> bool:
     if proc is not None:
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             proc.wait(timeout=min(timeout, 5.0))
+        _close_proc_streams(proc)
     check_pids = [pid, *descendants]
     return not wait_for_pids_exit(check_pids, procs={pid: proc} if proc is not None else None, timeout=timeout, poll_interval=0.1)
+
+
+def run_bounded_subprocess(
+    cmd: list[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    cwd: str | Path | None = None,
+    timeout: float = 30.0,
+    stdout_path: Path | None = None,
+    stderr_path: Path | None = None,
+) -> tuple[int | None, bool]:
+    """Run *cmd* with zero inherited stdio/pipes and a hard bounded wait; returns ``(returncode, timed_out)``.
+
+    Redirects stdin to ``DEVNULL``, stdout/stderr to explicit files (closed in parent immediately after ``Popen``)
+    or ``DEVNULL``, passes ``close_fds=True`` and ``CREATE_NO_WINDOW`` on Windows, and on ``TimeoutExpired``
+    force-stops the child and any Windows descendants via ``stop_pid`` with a bounded wait.
+    """
+    kwargs: dict[str, Any] = {
+        "env": dict(env) if env is not None else None,
+        "cwd": str(cwd) if cwd is not None else None,
+        "stdin": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with contextlib.ExitStack() as stack:
+        if stdout_path is not None:
+            stdout_path.parent.mkdir(parents=True, exist_ok=True)
+            kwargs["stdout"] = stack.enter_context(open(stdout_path, "w", encoding="utf-8"))
+        else:
+            kwargs["stdout"] = subprocess.DEVNULL
+        if stderr_path is not None:
+            stderr_path.parent.mkdir(parents=True, exist_ok=True)
+            kwargs["stderr"] = stack.enter_context(open(stderr_path, "w", encoding="utf-8"))
+        else:
+            kwargs["stderr"] = subprocess.DEVNULL
+        proc = subprocess.Popen(cmd, **kwargs)
+    try:
+        try:
+            rc = proc.wait(timeout=timeout)
+            return rc, False
+        except subprocess.TimeoutExpired:
+            stop_pid(proc.pid, proc=proc, timeout=10.0)
+            return proc.poll(), True
+    finally:
+        if proc.poll() is None:
+            stop_pid(proc.pid, proc=proc, timeout=5.0)
+        _close_proc_streams(proc)
 
 
 def live_sandbox_gateway_pids(*homes: Path) -> list[int]:
@@ -562,15 +658,14 @@ def stop_gateway_at_home(
             if proc is None and not pid_alive(gw_pid):
                 break
             try:
-                marker_res = subprocess.run(
+                marker_rc, marker_timed_out = run_bounded_subprocess(
                     [str(python_exe), "-B", "-c", marker, str(gw_pid)],
                     env={**base_env, "HERMES_HOME": str(home)},
-                    capture_output=True,
-                    timeout=20,
+                    timeout=20.0,
                 )
             except (OSError, subprocess.SubprocessError):
                 break
-            if marker_res.returncode != 0:
+            if marker_timed_out or marker_rc != 0:
                 break
             if proc is not None:
                 try:
@@ -652,17 +747,18 @@ class HelperGateway:
     def start(self) -> HelperGateway:
         self.lock_dir.mkdir(parents=True, exist_ok=True)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log_file = open(self.log_path, "w", encoding="utf-8")
-        kwargs: dict[str, Any] = {
-            "env": self.gateway_env(),
-            "cwd": str(self.helper_home),
-            "stdin": subprocess.DEVNULL,
-            "stdout": self._log_file,
-            "stderr": subprocess.STDOUT,
-        }
-        if os.name == "nt":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self.proc = self._popen_fn(self.command(), **kwargs)
+        with open(self.log_path, "w", encoding="utf-8") as log_file:
+            kwargs: dict[str, Any] = {
+                "env": self.gateway_env(),
+                "cwd": str(self.helper_home),
+                "stdin": subprocess.DEVNULL,
+                "stdout": log_file,
+                "stderr": subprocess.STDOUT,
+                "close_fds": True,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self.proc = self._popen_fn(self.command(), **kwargs)
         proc_pid = getattr(self.proc, "pid", None)
         if isinstance(proc_pid, int) and not isinstance(proc_pid, bool) and proc_pid > 0 and self.proc.poll() is None:
             self.started_pids.add(proc_pid)
@@ -676,7 +772,7 @@ class HelperGateway:
         return discover_gateway_endpoint(self.helper_home, timeout=2.0)
 
     def wait_ready(self, timeout: float = 90.0, poll_interval: float = 0.5) -> tuple[bool, str]:
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + max(timeout, 0.0)
         last_state = "absent"
         while time.monotonic() < deadline:
             if self.proc is not None:
@@ -693,7 +789,7 @@ class HelperGateway:
                     return True, "ready"
             except Exception as exc:
                 last_state = f"probe_error:{type(exc).__name__}"
-            time.sleep(poll_interval)
+            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
         tail = _read_tail(self.log_path)
         return False, f"helper gateway not ready within {timeout:.0f}s (last={last_state}): {tail}"
 
@@ -711,6 +807,11 @@ class HelperGateway:
                     proc=proc,
                 )
         finally:
+            if proc is not None:
+                proc_pid = getattr(proc, "pid", None)
+                if proc.poll() is None and isinstance(proc_pid, int) and not isinstance(proc_pid, bool) and proc_pid > 0:
+                    stop_pid(proc_pid, proc=proc, timeout=5.0)
+                _close_proc_streams(proc)
             self.proc = None
         if self._log_file is not None:
             with contextlib.suppress(OSError):
@@ -730,7 +831,7 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 
 def read_card_state(db_path: Path, card_id: str) -> dict[str, Any]:
     """Read a card's current row, latest run, and event kinds from ``kanban.db``."""
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=10.0)
     conn.row_factory = sqlite3.Row
     try:
         task = conn.execute("SELECT id, status, assignee, completed_at, current_run_id, last_failure_error FROM tasks WHERE id = ?", (card_id,)).fetchone()
@@ -749,7 +850,7 @@ def read_card_state(db_path: Path, card_id: str) -> dict[str, Any]:
 
 def read_card_snapshot(db_path: Path, card_id: str) -> dict[str, Any]:
     """Read full claim/run/worker-PID state for one card so contracts can prove sibling cards stayed untouched."""
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=10.0)
     conn.row_factory = sqlite3.Row
     try:
         t_cols = _table_columns(conn, "tasks")
@@ -788,7 +889,7 @@ def read_card_snapshot(db_path: Path, card_id: str) -> dict[str, Any]:
 def _card_worker_pids(db_path: Path, card_id: str) -> set[int]:
     if not db_path.is_file():
         return set()
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=10.0)
     try:
         t_cols = _table_columns(conn, "tasks")
         r_cols = _table_columns(conn, "task_runs")
@@ -848,7 +949,7 @@ def _read_worker_log_tail(card_id: str) -> str:
 
 
 def _wait_for_card_terminal(db_path: Path, card_id: str, timeout: float = 120.0, poll_interval: float = 0.5) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + max(timeout, 0.0)
     state = read_card_state(db_path, card_id)
     exited_at: float | None = None
     while time.monotonic() < deadline:
@@ -862,7 +963,7 @@ def _wait_for_card_terminal(db_path: Path, card_id: str, timeout: float = 120.0,
         # Give a reaped worker 2 s for any final SQLite commit before concluding it exited without completing.
         if exited_at is not None and time.monotonic() - exited_at >= 2.0:
             return state
-        time.sleep(poll_interval)
+        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
     return state
 
 
@@ -966,7 +1067,7 @@ def run_first_card_e2e(
             gw_pid = _read_gateway_pid(home)
             if gw_pid > 0 and gw_pid != os.getpid() and pid_alive(gw_pid):
                 started_pids.add(gw_pid)
-                stop_gateway_at_home(home, python_exe=python_exe, base_env=env)
+                stop_gateway_at_home(home, python_exe=python_exe, base_env=env, proc=worker_procs.get(gw_pid))
         for pid in sorted(started_pids):
             if not _proc_exited(pid, worker_procs.get(pid)):
                 stop_pid(pid, proc=worker_procs.get(pid), timeout=10.0)

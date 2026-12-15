@@ -5,14 +5,17 @@ from __future__ import annotations
 import ast
 import contextlib
 import ctypes
+import faulthandler
 import importlib.util
 import io
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import urllib.request
@@ -90,7 +93,16 @@ def _mark_card_done(path: Path, card_id: str, summary: str = harness.HANDOFF_SUM
         conn.close()
 
 
-class CompatBreakawayHarnessTests(unittest.TestCase):
+class _BoundedTestCase(unittest.TestCase):
+    """Arms a 120s faulthandler watchdog around every test so no hang can stall CI."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        faulthandler.dump_traceback_later(120, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+
+
+class CompatBreakawayHarnessTests(_BoundedTestCase):
     def test_windows_breakaway_probe_handles_refusal_and_success(self):
         if os.name != "nt":
             self.assertEqual(compat.windows_breakaway_available(), (True, "posix"))
@@ -136,7 +148,7 @@ class CompatBreakawayHarnessTests(unittest.TestCase):
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.QueryInformationJobObject.argtypes = [
-            wintypes.HANDLE,
+            ctypes.c_void_p,
             ctypes.c_int,
             ctypes.c_void_p,
             wintypes.DWORD,
@@ -205,7 +217,7 @@ class CompatBreakawayHarnessTests(unittest.TestCase):
         self.assertIn('contract("run_mint_e2e_contract.py", breakaway_job=True)', source)
 
 
-class LoopbackCardModelTests(unittest.TestCase):
+class LoopbackCardModelTests(_BoundedTestCase):
     def _post_json(self, url: str, body: dict) -> tuple[str, bytes]:
         req = urllib.request.Request(
             url,
@@ -301,9 +313,27 @@ class LoopbackCardModelTests(unittest.TestCase):
             self.assertEqual(model.complete_tool_calls, 2)
             self.assertEqual(model.judge_calls, 1)
 
+    def test_loopback_model_stop_is_bounded_with_idle_and_stalled_clients(self):
+        # Immediate start -> stop with zero requests must not race or deadlock in shutdown().
+        t0 = time.monotonic()
+        with harness.LoopbackCardModel():
+            pass
+        self.assertLess(time.monotonic() - t0, 3.0)
 
-class FirstCardHarnessLogicTests(unittest.TestCase):
+        # A stalled half-open client socket must never hang LoopbackCardModel.stop() / server_close().
+        model = harness.LoopbackCardModel().start()
+        sock = socket.create_connection(("127.0.0.1", model.port), timeout=5.0)
+        self.addCleanup(sock.close)
+        sock.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9999\r\n\r\n{")
+        t1 = time.monotonic()
+        model.stop()
+        elapsed = time.monotonic() - t1
+        self.assertLess(elapsed, 3.0, f"LoopbackCardModel.stop() stalled for {elapsed:.2f}s with a half-open client")
+
+
+class FirstCardHarnessLogicTests(_BoundedTestCase):
     def setUp(self):
+        super().setUp()
         RUNTIME.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=RUNTIME)
         self.addCleanup(tmp.cleanup)
@@ -567,7 +597,12 @@ class FirstCardHarnessLogicTests(unittest.TestCase):
         return cards
 
     def _spawn_sleeper(self, seconds: float) -> subprocess.Popen:
-        kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        kwargs: dict = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen([sys.executable, "-B", "-c", f"import time; time.sleep({seconds!r})"], **kwargs)
@@ -803,6 +838,8 @@ class FirstCardHarnessLogicTests(unittest.TestCase):
         class _RealProcessGateway(harness.HelperGateway):
             def __init__(self, **kwargs):
                 def _spawn_gateway(_cmd, **popen_kwargs):
+                    test_case.assertEqual(popen_kwargs.get("stdin"), subprocess.DEVNULL)
+                    test_case.assertIs(popen_kwargs.get("close_fds"), True)
                     proc = subprocess.Popen(
                         [sys.executable, "-B", "-c", "import time; time.sleep(60.0)"],
                         **popen_kwargs,
@@ -860,7 +897,13 @@ class FirstCardHarnessLogicTests(unittest.TestCase):
         with harness.LoopbackCardModel() as model:
 
             def _fake_breakaway_dispatch(db_path: Path):
-                kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": self._safe_child_env()}
+                kwargs: dict = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL,
+                    "close_fds": True,
+                    "env": self._safe_child_env(),
+                }
                 if os.name == "nt":
                     kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 worker = subprocess.Popen(
@@ -975,23 +1018,21 @@ class FirstCardHarnessLogicTests(unittest.TestCase):
 
             def _fallback_subprocess(reason: str) -> tuple[bool, str]:
                 primary_stopped_before_fallback.append(not harness.pid_alive(gw_holder["proc"].pid) and not harness.pid_alive(worker_holder["proc"].pid))
-                kwargs: dict = {
-                    "env": self._safe_child_env(),
-                    "capture_output": True,
-                    "text": True,
-                    "encoding": "utf-8",
-                    "timeout": 15,
-                }
-                if os.name == "nt":
-                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                proc = subprocess.run(
+                fb_out = self.root / "fallback.stdout.log"
+                fb_err = self.root / "fallback.stderr.log"
+                rc, timed_out = harness.run_bounded_subprocess(
                     [sys.executable, "-B", "-c", fallback_script, str(self.db_path), cards["researcher"], model.base_url, harness.HANDOFF_SUMMARY],
-                    **kwargs,
+                    env=self._safe_child_env(),
+                    timeout=15.0,
+                    stdout_path=fb_out,
+                    stderr_path=fb_err,
                 )
-                for line in proc.stdout.splitlines():
+                self.assertFalse(timed_out, "fallback subprocess timed out")
+                stdout_text = fb_out.read_text(encoding="utf-8", errors="replace") if fb_out.is_file() else ""
+                for line in stdout_text.splitlines():
                     if line.startswith("FALLBACK_PID="):
                         fallback_pids.append(int(line.split("=", 1)[1]))
-                return proc.returncode == 0, f"rc={proc.returncode} reason={reason[:120]}"
+                return rc == 0, f"rc={rc} reason={reason[:120]}"
 
             with mock.patch.object(harness, "_read_worker_log_tail", return_value="Gateway inaccessible: windows_breakaway_unavailable (WinError 5)"):
                 outcome = harness.run_first_card_e2e(
@@ -1114,8 +1155,86 @@ class FirstCardHarnessLogicTests(unittest.TestCase):
             self.assertIn("ok   first-card run leaves the other helpers' cards untouched", lines)
             self._assert_other_four_cards_untouched(db_path, cards)
 
+    def test_spawned_children_do_not_inherit_parent_stdio_pipes(self):
+        """Proves HelperGateway.start() never leaks the parent's stdout/stderr pipes to a surviving child."""
+        pid_file = self.root / "grandchild.pid"
+        harness_path = ROOT / "hermes" / "tests" / "contract" / "first_card_harness.py"
+        parent_script = (
+            "import importlib.util, os, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "harness_path, helper_home, hermes_root, lock_dir, log_path, pid_file = sys.argv[1:7]\n"
+            "spec = importlib.util.spec_from_file_location('fch', harness_path)\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "def _spawn(_cmd, **kw):\n"
+            "    return subprocess.Popen([sys.executable, '-B', '-c', 'import time; time.sleep(15.0)'], **kw)\n"
+            "gw = mod.HelperGateway(\n"
+            "    python_exe=sys.executable,\n"
+            "    helper_home=Path(helper_home),\n"
+            "    hermes_root=Path(hermes_root),\n"
+            "    lock_dir=Path(lock_dir),\n"
+            "    log_path=Path(log_path),\n"
+            "    env=dict(os.environ),\n"
+            "    popen_fn=_spawn,\n"
+            ")\n"
+            "gw.start()\n"
+            "Path(pid_file).write_text(str(gw.proc.pid), encoding='utf-8')\n"
+            "print('PARENT_DONE', flush=True)\n"
+        )
 
-class MintE2EContractStaticTests(unittest.TestCase):
+        def _cleanup_grandchild() -> None:
+            if pid_file.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    gpid = int(pid_file.read_text(encoding="utf-8").strip())
+                    if gpid > 0:
+                        harness.stop_pid(gpid, timeout=5.0)
+
+        self.addCleanup(_cleanup_grandchild)
+        kwargs: dict = {
+            "env": self._safe_child_env(),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        parent = subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                parent_script,
+                str(harness_path),
+                str(self.helper_home),
+                str(self.root),
+                str(self.lock_dir),
+                str(self.log_path),
+                str(pid_file),
+            ],
+            **kwargs,
+        )
+        self.addCleanup(harness.stop_pid, parent.pid, proc=parent, timeout=5.0)
+        t0 = time.monotonic()
+        try:
+            out, err = parent.communicate(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            harness.stop_pid(parent.pid, proc=parent, timeout=5.0)
+            _cleanup_grandchild()
+            self.fail("parent communicate() timed out: spawned child inherited parent stdout/stderr pipes")
+        elapsed = time.monotonic() - t0
+        self.assertEqual(parent.returncode, 0, err)
+        self.assertIn("PARENT_DONE", out)
+        self.assertLess(elapsed, 5.0)
+        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        self.assertTrue(harness.pid_alive(child_pid), "grandchild must still be alive after parent communicate() returns")
+        self.assertTrue(harness.stop_pid(child_pid, timeout=5.0))
+        self.assertFalse(harness.pid_alive(child_pid))
+
+
+class MintE2EContractStaticTests(_BoundedTestCase):
     def test_contract_preserves_item6_guards_and_wires_first_card_phase(self):
         path = ROOT / "hermes" / "tests" / "contract" / "run_mint_e2e_contract.py"
         source = path.read_text(encoding="utf-8")

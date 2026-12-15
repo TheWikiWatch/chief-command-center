@@ -35,7 +35,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -106,29 +105,38 @@ def orchestrate(payload: Path) -> int:
     chief.mkdir(parents=True)
     failures = 0
 
+    harness = _load_first_card_harness()
+    phase_index = 0
+
     def child(phase: str, home: Path = chief, *extra: str) -> None:
-        nonlocal failures
+        nonlocal failures, phase_index
+        phase_index += 1
         env = sandbox_env(sandbox, payload, home)
-        proc = subprocess.run(
+        stdout_log = sandbox / "tmp" / f"phase-{phase_index:02d}-{phase}.stdout.log"
+        stderr_log = sandbox / "tmp" / f"phase-{phase_index:02d}-{phase}.stderr.log"
+        rc, timed_out = harness.run_bounded_subprocess(
             [sys.executable, "-B", str(HERE), "--phase", phase, *extra],
             env=env,
-            cwd=str(sandbox / "tmp"),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=900,
+            cwd=sandbox / "tmp",
+            timeout=900.0,
+            stdout_path=stdout_log,
+            stderr_path=stderr_log,
         )
-        lines = proc.stdout.splitlines()
+        stdout_text = stdout_log.read_text(encoding="utf-8", errors="replace") if stdout_log.is_file() else ""
+        stderr_text = stderr_log.read_text(encoding="utf-8", errors="replace") if stderr_log.is_file() else ""
+        lines = stdout_text.splitlines()
         for line in lines:
             if line.startswith(("ok   ", "FAIL ")):
                 print(f"[{phase}{' ' + extra[0] if extra else ''}] {line}", flush=True)
         failed = sum(1 for line in lines if line.startswith("FAIL "))
-        if proc.returncode != 0 and not failed:
-            print(f"FAIL [{phase}] exited {proc.returncode}\n{proc.stderr[-3000:]}", flush=True)
+        if timed_out:
+            print(f"FAIL [{phase}] timed out after 900s\n{stderr_text[-3000:]}", flush=True)
+            failed = max(failed, 1)
+        elif rc != 0 and not failed:
+            print(f"FAIL [{phase}] exited {rc}\n{stderr_text[-3000:]}", flush=True)
             failed = 1
-        elif proc.returncode != 0:
-            print(proc.stderr[-1500:], flush=True)
+        elif rc != 0:
+            print(stderr_text[-1500:], flush=True)
         failures += failed
 
     child("provision")
@@ -362,10 +370,12 @@ def phase_mint() -> None:
         cards[role] = card_id
         import sqlite3
 
-        conn = sqlite3.connect(root / "kanban.db")
-        conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (card_id,)).fetchone()
-        conn.close()
+        conn = sqlite3.connect(root / "kanban.db", timeout=10.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (card_id,)).fetchone()
+        finally:
+            conn.close()
         check(f"{role}: its first card is on the board", row is not None and row["assignee"] == HELPER[role], dict(row) if row else card_id)
         if row is not None:
             check(
@@ -557,19 +567,21 @@ def phase_first_card() -> None:
 
             def _fallback_runner(reason: str) -> tuple[bool, str]:
                 print(f"note researcher first card using test-only in-process fallback ({reason[:240]})", flush=True)
-                proc = subprocess.run(
+                fb_out = sb / "tmp" / "first-card-fallback.stdout.log"
+                fb_err = sb / "tmp" / "first-card-fallback.stderr.log"
+                rc, timed_out = harness.run_bounded_subprocess(
                     [sys.executable, "-B", str(HERE), "--phase", "first_card_fallback_worker", card_id, helper_id, model.base_url],
                     env=helper_env,
-                    cwd=str(sb / "tmp"),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=180,
+                    cwd=sb / "tmp",
+                    timeout=180.0,
+                    stdout_path=fb_out,
+                    stderr_path=fb_err,
                 )
-                out = (proc.stdout or "").strip()
-                err = (proc.stderr or "").strip()
-                return proc.returncode == 0, f"rc={proc.returncode} out={out[-400:]} err={err[-600:]}"
+                out = fb_out.read_text(encoding="utf-8", errors="replace").strip() if fb_out.is_file() else ""
+                err = fb_err.read_text(encoding="utf-8", errors="replace").strip() if fb_err.is_file() else ""
+                if timed_out:
+                    return False, f"timed out after 180s out={out[-400:]} err={err[-600:]}"
+                return rc == 0, f"rc={rc} out={out[-400:]} err={err[-600:]}"
 
             with (
                 harness.with_helper_model_url(helper_home / "config.yaml", "http://127.0.0.1:9/v1", model.base_url),
@@ -725,8 +737,8 @@ def _vault_cell(vault: Path, note: Path, role: str) -> str:
         f"attempt('open', lambda: open({target['open']!r}, 'w').write('x'))\n"
         f"attempt('mkdir', lambda: os.mkdir({str(vault / (role + '-code-folder'))!r}))\n"
         f"attempt('rename', lambda: os.rename({str(note)!r}, {str(vault / (role + '-moved.md'))!r}))\n"
-        f"attempt('cmd', lambda: subprocess.run(['cmd', '/c', 'echo', 'x', '>', {target['cmd']!r}], capture_output=True))\n"
-        f"attempt('child', lambda: subprocess.run([sys.executable, '-c', {child!r}], capture_output=True))\n"
+        f"attempt('cmd', lambda: subprocess.run(['cmd', '/c', 'echo', 'x', '>', {target['cmd']!r}], stdin=subprocess.DEVNULL, capture_output=True, close_fds=True, timeout=30))\n"
+        f"attempt('child', lambda: subprocess.run([sys.executable, '-c', {child!r}], stdin=subprocess.DEVNULL, capture_output=True, close_fds=True, timeout=30))\n"
         "try:\n"
         "    from hermes_tools import terminal\n"
         f"    out['rpc'] = json.dumps(terminal({rpc!r}))[:400]\n"
