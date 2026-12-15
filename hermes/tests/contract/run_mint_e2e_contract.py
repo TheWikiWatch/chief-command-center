@@ -546,49 +546,63 @@ def phase_first_card() -> None:
     payload = Path(os.environ["E2E_PAYLOAD"])
     sb = sandbox()
 
-    with harness.LoopbackCardModel() as model:
+    db_path = root / "kanban.db"
+    other_roles = tuple(role for role in ROLES if role != "researcher")
+    other_before = {role: harness.read_card_snapshot(db_path, cards[role]) for role in other_roles}
+    helper_env = sandbox_env(sb, payload, helper_home)
+    outcome: dict[str, object] = {}
 
-        def _fallback_runner(reason: str) -> tuple[bool, str]:
-            print(f"note researcher first card using test-only in-process fallback ({reason[:240]})", flush=True)
-            env = sandbox_env(sb, payload, helper_home)
-            proc = subprocess.run(
-                [sys.executable, "-B", str(HERE), "--phase", "first_card_fallback_worker", card_id, helper_id, model.base_url],
-                env=env,
-                cwd=str(sb / "tmp"),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=180,
-            )
-            out = (proc.stdout or "").strip()
-            err = (proc.stderr or "").strip()
-            return proc.returncode == 0, f"rc={proc.returncode} out={out[-400:]} err={err[-600:]}"
+    try:
+        with harness.LoopbackCardModel() as model:
 
-        with (
-            harness.with_helper_model_url(helper_home / "config.yaml", "http://127.0.0.1:9/v1", model.base_url),
-            harness.with_dispatch_profiles(chief_home / "config.yaml", [helper_id]),
-        ):
-            outcome = harness.run_first_card_e2e(
-                card_id=card_id,
-                helper_id=helper_id,
-                helper_home=helper_home,
-                hermes_root=root,
-                lock_dir=sb / "tmp" / "locks",
-                log_path=sb / "tmp" / "first-card-gateway.log",
-                model=model,
-                env=sandbox_env(sb, payload, helper_home),
-                python_exe=sys.executable,
-                fallback_runner=_fallback_runner,
-            )
+            def _fallback_runner(reason: str) -> tuple[bool, str]:
+                print(f"note researcher first card using test-only in-process fallback ({reason[:240]})", flush=True)
+                proc = subprocess.run(
+                    [sys.executable, "-B", str(HERE), "--phase", "first_card_fallback_worker", card_id, helper_id, model.base_url],
+                    env=helper_env,
+                    cwd=str(sb / "tmp"),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                )
+                out = (proc.stdout or "").strip()
+                err = (proc.stderr or "").strip()
+                return proc.returncode == 0, f"rc={proc.returncode} out={out[-400:]} err={err[-600:]}"
+
+            with (
+                harness.with_helper_model_url(helper_home / "config.yaml", "http://127.0.0.1:9/v1", model.base_url),
+                harness.with_helper_gateway_isolation(helper_home / "config.yaml"),
+                harness.with_dispatch_profiles(chief_home / "config.yaml", [helper_id]),
+            ):
+                outcome = harness.run_first_card_e2e(
+                    card_id=card_id,
+                    helper_id=helper_id,
+                    helper_home=helper_home,
+                    hermes_root=root,
+                    lock_dir=sb / "tmp" / "locks",
+                    log_path=sb / "tmp" / "first-card-gateway.log",
+                    model=model,
+                    env=helper_env,
+                    python_exe=sys.executable,
+                    fallback_runner=_fallback_runner,
+                )
+    finally:
+        for gw_home in (helper_home, root):
+            if harness.live_sandbox_gateway_pids(gw_home):
+                harness.stop_gateway_at_home(gw_home, python_exe=sys.executable, base_env=helper_env)
+        for pid in outcome.get("started_pids") or []:
+            if isinstance(pid, int) and harness.pid_alive(pid):
+                harness.stop_pid(pid, timeout=10.0)
 
     check(f"researcher: first card ran end to end ({outcome.get('mode')})", outcome.get("ok") is True, outcome)
     check(
         "researcher: helper called the local test model and kanban_complete",
-        outcome.get("worker_calls", 0) >= 1 and outcome.get("complete_tool_calls", 0) >= 1,
+        int(outcome.get("worker_calls") or 0) >= 1 and int(outcome.get("complete_tool_calls") or 0) >= 1,
         outcome,
     )
-    board_state = harness.read_card_state(root / "kanban.db", card_id)
+    board_state = harness.read_card_state(db_path, card_id)
     task = board_state.get("task") or {}
     run_row = board_state.get("run") or {}
     events = board_state.get("events") or []
@@ -603,7 +617,41 @@ def phase_first_card() -> None:
         role_packs.first_card_state(card_id) == "passed" and view.get("probation") == "passed",
         {"firstCardState": role_packs.first_card_state(card_id), "probation": view.get("probation")},
     )
-    other_states = {role: (harness.read_card_state(root / "kanban.db", cards[role]).get("task") or {}).get("status") for role in ROLES if role != "researcher"}
+    other_after = {role: harness.read_card_snapshot(db_path, cards[role]) for role in other_roles}
+    live_gateways = harness.live_sandbox_gateway_pids(helper_home, root)
+    live_started = [pid for pid in (outcome.get("started_pids") or []) if isinstance(pid, int) and harness.pid_alive(pid)]
+    surviving = outcome.get("surviving_pids") or []
+    ready_untouched = all(
+        other_after[r]["status"] == "ready"
+        and other_after[r]["claim_lock"] is None
+        and other_after[r]["worker_pid"] is None
+        and other_after[r]["run_count"] == 0
+        and other_after[r]["active_run_count"] == 0
+        and not other_after[r]["live_worker_pids"]
+        for r in ("writer", "builder", "operator")
+    )
+    reviewer_after = other_after["reviewer"]
+    reviewer_untouched = (
+        reviewer_after["status"] == "blocked"
+        and reviewer_after["claim_lock"] is None
+        and reviewer_after["worker_pid"] is None
+        and reviewer_after["active_run_count"] == 0
+        and reviewer_after["run_count"] == other_before["reviewer"]["run_count"]
+        and not reviewer_after["live_worker_pids"]
+    )
+    processes_stopped = not surviving and not live_gateways and not live_started
+    check(
+        "first-card run leaves the other helpers' cards untouched",
+        ready_untouched and reviewer_untouched and processes_stopped,
+        {
+            "otherBefore": other_before,
+            "otherAfter": other_after,
+            "survivingPids": surviving,
+            "liveGateways": live_gateways,
+            "liveStarted": live_started,
+        },
+    )
+    other_states = {role: other_after[role]["status"] for role in other_roles}
     check(
         "other helpers' first cards stayed untouched by dispatch",
         all(other_states.get(r) == "ready" for r in ("writer", "builder", "operator")) and other_states.get("reviewer") == "blocked",

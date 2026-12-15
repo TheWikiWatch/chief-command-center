@@ -24,13 +24,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -281,6 +282,35 @@ def with_dispatch_profiles(chief_config_path: Path, profiles: list[str]):
         chief_config_path.write_bytes(original)
 
 
+@contextlib.contextmanager
+def with_helper_gateway_isolation(helper_config_path: Path):
+    """Temporarily mark a helper profile standalone with its embedded kanban dispatcher off, restoring exact bytes on exit.
+
+    In Hermes 1.0.3, starting ``gateway run --force --sessions-only`` on a named profile without
+    ``gateway.standalone: true`` lets ``resolve_multiplex_mode`` fold the whole sandbox root and persist
+    ``gateway.multiplex_profiles: true`` into ``<root>/config.yaml``. Setting ``gateway.standalone: true`` and
+    ``kanban.dispatch_in_gateway: false`` keeps the helper gateway strictly scoped to its own profile and prevents
+    ``ensure_gateway_runtime(helper_home)`` from ever cold-starting a detached root multiplexer gateway.
+    """
+    import yaml
+
+    original = helper_config_path.read_bytes()
+    cfg = yaml.safe_load(original.decode("utf-8")) or {}
+    raw_gw = cfg.get("gateway")
+    gw_cfg: dict[str, Any] = dict(raw_gw) if isinstance(raw_gw, dict) else {}
+    gw_cfg["standalone"] = True
+    cfg["gateway"] = gw_cfg
+    raw_kanban = cfg.get("kanban")
+    kanban_cfg: dict[str, Any] = dict(raw_kanban) if isinstance(raw_kanban, dict) else {}
+    kanban_cfg["dispatch_in_gateway"] = False
+    cfg["kanban"] = kanban_cfg
+    helper_config_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8", newline="\n")
+    try:
+        yield
+    finally:
+        helper_config_path.write_bytes(original)
+
+
 def _read_tail(path: Path, limit: int = 1200) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")[-limit:].strip()
@@ -293,6 +323,266 @@ def _read_gateway_pid(home: Path) -> int:
         return int(json.loads((home / "gateway.pid").read_text(encoding="utf-8")).get("pid") or 0)
     except (OSError, ValueError, AttributeError):
         return 0
+
+
+def pid_alive(pid: int) -> bool:
+    """Return True if *pid* is currently running. Never calls ``os.kill(pid, 0)`` on Windows."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.WaitForSingleObject.restype = wintypes.DWORD
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            process_query_limited_information, synchronize = 0x1000, 0x100000
+            wait_timeout, error_access_denied = 0x00000102, 5
+            handle = kernel32.OpenProcess(process_query_limited_information | synchronize, False, pid)
+            if not handle:
+                return ctypes.get_last_error() == error_access_denied
+            try:
+                return kernel32.WaitForSingleObject(handle, 0) == wait_timeout
+            finally:
+                kernel32.CloseHandle(handle)
+        except (OSError, AttributeError):
+            return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _proc_exited(pid: int, proc: Any = None) -> bool:
+    if proc is not None:
+        with contextlib.suppress(Exception):
+            return proc.poll() is not None
+    return not pid_alive(pid)
+
+
+def wait_for_pids_exit(
+    pids: Iterable[int],
+    *,
+    procs: Mapping[int, Any] | None = None,
+    timeout: float = 15.0,
+    poll_interval: float = 0.2,
+) -> list[int]:
+    """Wait up to *timeout* seconds for every PID in *pids* to exit cleanly. Returns PIDs still alive."""
+    targets = sorted({int(p) for p in pids if isinstance(p, int) and not isinstance(p, bool) and p > 0 and p != os.getpid()})
+    if not targets:
+        return []
+    proc_map = procs or {}
+    deadline = time.monotonic() + max(timeout, 0.0)
+    while True:
+        _reap_live_workers()
+        alive = [p for p in targets if not _proc_exited(p, proc_map.get(p))]
+        if not alive or time.monotonic() >= deadline:
+            return alive
+        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+
+
+def _win32_descendant_pids(root_pid: int) -> list[int]:
+    """Return descendant PIDs of *root_pid* on Windows via Toolhelp32 (bottom-up), never spawning taskkill."""
+    if os.name != "nt" or root_pid <= 0:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _ProcessEntry32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        th32cs_snapprocess = 0x00000002
+        invalid_handle = ctypes.c_void_p(-1).value
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        snap = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
+        if not snap or snap == invalid_handle:
+            return []
+        children_by_parent: dict[int, list[int]] = {}
+        try:
+            entry = _ProcessEntry32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                children_by_parent.setdefault(int(entry.th32ParentProcessID), []).append(int(entry.th32ProcessID))
+                ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snap)
+
+        ordered: list[int] = []
+        seen = {root_pid, os.getpid()}
+        queue = [root_pid]
+        while queue:
+            parent = queue.pop(0)
+            for child in children_by_parent.get(parent, ()):
+                if child > 0 and child not in seen:
+                    seen.add(child)
+                    ordered.append(child)
+                    queue.append(child)
+        ordered.reverse()
+        return ordered
+    except (OSError, AttributeError):
+        return []
+
+
+def _win32_terminate_pid(pid: int) -> bool:
+    """Terminate one Windows process directly via kernel32 ``TerminateProcess`` (strictly by PID)."""
+    if os.name != "nt" or pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        process_terminate, synchronize = 0x0001, 0x100000
+        handle = kernel32.OpenProcess(process_terminate | synchronize, False, pid)
+        if not handle:
+            return False
+        try:
+            return bool(kernel32.TerminateProcess(handle, 1))
+        finally:
+            kernel32.CloseHandle(handle)
+    except (OSError, AttributeError):
+        return False
+
+
+def stop_pid(pid: int, *, proc: Any = None, timeout: float = 10.0) -> bool:
+    """Terminate one owned process strictly by PID (never global stop) and verify it exits."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid == os.getpid():
+        return True
+    if _proc_exited(pid, proc):
+        return True
+    descendants = _win32_descendant_pids(pid) if os.name == "nt" else []
+    if os.name == "nt":
+        for child_pid in descendants:
+            _win32_terminate_pid(child_pid)
+        if proc is not None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        if not _proc_exited(pid, proc):
+            _win32_terminate_pid(pid)
+    else:
+        if proc is not None:
+            with contextlib.suppress(OSError):
+                proc.terminate()
+        else:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
+        if wait_for_pids_exit([pid], procs={pid: proc} if proc is not None else None, timeout=min(timeout, 2.0), poll_interval=0.1):
+            sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+            if proc is not None:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+            else:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, sigkill)
+    if proc is not None:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=min(timeout, 5.0))
+    check_pids = [pid, *descendants]
+    return not wait_for_pids_exit(check_pids, procs={pid: proc} if proc is not None else None, timeout=timeout, poll_interval=0.1)
+
+
+def live_sandbox_gateway_pids(*homes: Path) -> list[int]:
+    """Return sorted live PIDs recorded in ``gateway.pid`` under any of the given sandbox homes."""
+    alive: set[int] = set()
+    for home in homes:
+        pid = _read_gateway_pid(home)
+        if pid > 0 and pid != os.getpid() and pid_alive(pid):
+            alive.add(pid)
+    return sorted(alive)
+
+
+def stop_gateway_at_home(
+    home: Path,
+    *,
+    python_exe: str | Path,
+    base_env: dict[str, str],
+    proc: Any = None,
+) -> list[int]:
+    """Stop one sandbox gateway cleanly (planned-stop marker, then strict PID kill) and verify exit.
+
+    Returns any target PIDs still alive after teardown (empty list when clean).
+    """
+    target_pids: set[int] = set()
+    proc_pid = getattr(proc, "pid", None)
+    if isinstance(proc_pid, int) and not isinstance(proc_pid, bool) and proc_pid > 0 and proc_pid != os.getpid():
+        if proc.poll() is None:
+            target_pids.add(proc_pid)
+    gw_pid = _read_gateway_pid(home)
+    if gw_pid > 0 and gw_pid != os.getpid() and pid_alive(gw_pid):
+        target_pids.add(gw_pid)
+    if not target_pids:
+        return []
+
+    if gw_pid > 0 and gw_pid != os.getpid() and pid_alive(gw_pid):
+        marker = "import sys\nfrom gateway.status import write_planned_stop_marker\nsys.exit(0 if write_planned_stop_marker(int(sys.argv[1])) else 1)"
+        for _ in (1, 2):
+            if proc is not None and proc.poll() is not None and not pid_alive(gw_pid):
+                break
+            if proc is None and not pid_alive(gw_pid):
+                break
+            try:
+                marker_res = subprocess.run(
+                    [str(python_exe), "-B", "-c", marker, str(gw_pid)],
+                    env={**base_env, "HERMES_HOME": str(home)},
+                    capture_output=True,
+                    timeout=20,
+                )
+            except (OSError, subprocess.SubprocessError):
+                break
+            if marker_res.returncode != 0:
+                break
+            if proc is not None:
+                try:
+                    proc.wait(timeout=15)
+                    if not pid_alive(gw_pid):
+                        break
+                except subprocess.TimeoutExpired:
+                    continue
+            elif not wait_for_pids_exit([gw_pid], timeout=15.0, poll_interval=0.25):
+                break
+
+    still_alive: list[int] = []
+    for pid in sorted(target_pids):
+        bound_proc = proc if pid == proc_pid else None
+        if not stop_pid(pid, proc=bound_proc, timeout=10.0):
+            still_alive.append(pid)
+    return still_alive
 
 
 class HelperGateway:
@@ -327,6 +617,7 @@ class HelperGateway:
         self._popen_fn = popen_fn
         self.proc: Any = None
         self._log_file: Any = None
+        self.started_pids: set[int] = set()
 
     def gateway_env(self) -> dict[str, str]:
         return {
@@ -367,6 +658,9 @@ class HelperGateway:
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.proc = self._popen_fn(self.command(), **kwargs)
+        proc_pid = getattr(self.proc, "pid", None)
+        if isinstance(proc_pid, int) and not isinstance(proc_pid, bool) and proc_pid > 0 and self.proc.poll() is None:
+            self.started_pids.add(proc_pid)
         return self
 
     def _discover(self) -> Any:
@@ -399,39 +693,20 @@ class HelperGateway:
         return False, f"helper gateway not ready within {timeout:.0f}s (last={last_state}): {tail}"
 
     def stop(self) -> None:
-        if self.proc is not None:
-            try:
-                if self.proc.poll() is None:
-                    pid = _read_gateway_pid(self.helper_home)
-                    if pid:
-                        marker = (
-                            "import sys\n"
-                            "from gateway.status import write_planned_stop_marker\n"
-                            "sys.exit(0 if write_planned_stop_marker(int(sys.argv[1])) else 1)"
-                        )
-                        for _ in (1, 2):
-                            if self.proc.poll() is not None:
-                                break
-                            subprocess.run(
-                                [self.python_exe, "-B", "-c", marker, str(pid)],
-                                env={**self.base_env, "HERMES_HOME": str(self.helper_home)},
-                                capture_output=True,
-                                timeout=20,
-                            )
-                            try:
-                                self.proc.wait(timeout=15)
-                                break
-                            except subprocess.TimeoutExpired:
-                                continue
-                    if self.proc.poll() is None:
-                        if os.name == "nt":
-                            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True, timeout=15)
-                        else:
-                            self.proc.terminate()
-                        with contextlib.suppress(subprocess.TimeoutExpired):
-                            self.proc.wait(timeout=10)
-            finally:
-                self.proc = None
+        proc = self.proc
+        try:
+            gw_pid = _read_gateway_pid(self.helper_home)
+            if gw_pid > 0:
+                self.started_pids.add(gw_pid)
+            if proc is not None or (gw_pid > 0 and pid_alive(gw_pid)):
+                stop_gateway_at_home(
+                    self.helper_home,
+                    python_exe=self.python_exe,
+                    base_env=self.base_env,
+                    proc=proc,
+                )
+        finally:
+            self.proc = None
         if self._log_file is not None:
             with contextlib.suppress(OSError):
                 self._log_file.close()
@@ -442,6 +717,10 @@ class HelperGateway:
 
     def __exit__(self, *exc: Any) -> None:
         self.stop()
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
 
 def read_card_state(db_path: Path, card_id: str) -> dict[str, Any]:
@@ -461,6 +740,88 @@ def read_card_state(db_path: Path, card_id: str) -> dict[str, Any]:
         }
     finally:
         conn.close()
+
+
+def read_card_snapshot(db_path: Path, card_id: str) -> dict[str, Any]:
+    """Read full claim/run/worker-PID state for one card so contracts can prove sibling cards stayed untouched."""
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        t_cols = _table_columns(conn, "tasks")
+        r_cols = _table_columns(conn, "task_runs")
+        claim_expr = "claim_lock" if "claim_lock" in t_cols else "NULL AS claim_lock"
+        wpid_expr = "worker_pid" if "worker_pid" in t_cols else "NULL AS worker_pid"
+        row = conn.execute(
+            f"SELECT id, status, assignee, completed_at, current_run_id, {claim_expr}, {wpid_expr} FROM tasks WHERE id = ?",
+            (card_id,),
+        ).fetchone()
+        run_count = int(conn.execute("SELECT COUNT(*) FROM task_runs WHERE task_id = ?", (card_id,)).fetchone()[0])
+        active_run_count = int(conn.execute("SELECT COUNT(*) FROM task_runs WHERE task_id = ? AND ended_at IS NULL", (card_id,)).fetchone()[0])
+        recorded_pids: set[int] = set()
+        if row is not None and isinstance(row["worker_pid"], int) and row["worker_pid"] > 0:
+            recorded_pids.add(int(row["worker_pid"]))
+        if "worker_pid" in r_cols:
+            for rrow in conn.execute("SELECT worker_pid FROM task_runs WHERE task_id = ? AND worker_pid IS NOT NULL", (card_id,)).fetchall():
+                if isinstance(rrow["worker_pid"], int) and rrow["worker_pid"] > 0:
+                    recorded_pids.add(int(rrow["worker_pid"]))
+        return {
+            "card_id": card_id,
+            "status": row["status"] if row is not None else None,
+            "assignee": row["assignee"] if row is not None else None,
+            "claim_lock": row["claim_lock"] if row is not None else None,
+            "worker_pid": row["worker_pid"] if row is not None else None,
+            "current_run_id": row["current_run_id"] if row is not None else None,
+            "completed_at": row["completed_at"] if row is not None else None,
+            "run_count": run_count,
+            "active_run_count": active_run_count,
+            "live_worker_pids": sorted(p for p in recorded_pids if p != os.getpid() and pid_alive(p)),
+        }
+    finally:
+        conn.close()
+
+
+def _card_worker_pids(db_path: Path, card_id: str) -> set[int]:
+    if not db_path.is_file():
+        return set()
+    conn = sqlite3.connect(db_path)
+    try:
+        t_cols = _table_columns(conn, "tasks")
+        r_cols = _table_columns(conn, "task_runs")
+        pids: set[int] = set()
+        if "worker_pid" in t_cols:
+            for (pid,) in conn.execute("SELECT worker_pid FROM tasks WHERE id = ? AND worker_pid IS NOT NULL", (card_id,)).fetchall():
+                if isinstance(pid, int) and pid > 0:
+                    pids.add(pid)
+        if "worker_pid" in r_cols:
+            for (pid,) in conn.execute("SELECT worker_pid FROM task_runs WHERE task_id = ? AND worker_pid IS NOT NULL", (card_id,)).fetchall():
+                if isinstance(pid, int) and pid > 0:
+                    pids.add(pid)
+        return pids
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
+
+
+def _snapshot_live_worker_procs() -> dict[int, Any]:
+    try:
+        from hermes_cli import kanban_db_dispatch
+
+        raw = getattr(kanban_db_dispatch, "_live_worker_procs", None)
+        return dict(raw) if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _drop_live_worker_proc(pid: int) -> None:
+    try:
+        from hermes_cli import kanban_db_dispatch
+
+        raw = getattr(kanban_db_dispatch, "_live_worker_procs", None)
+        if isinstance(raw, dict):
+            raw.pop(pid, None)
+    except Exception:
+        pass
 
 
 def _reap_live_workers() -> list[int]:
@@ -516,103 +877,199 @@ def run_first_card_e2e(
     fallback_runner: Callable[[str], tuple[bool, str]] | None = None,
     gateway_timeout: float = 90.0,
     card_timeout: float = 120.0,
+    worker_exit_timeout: float = 20.0,
 ) -> dict[str, Any]:
     """Run *helper_id*'s first card end to end against *model*.
 
     1. Primary path (``mode="gateway"``): starts a scoped foreground ``--sessions-only`` gateway for
        *helper_home* (bypassing ``spawn_unmanaged_gateway``'s ``CREATE_BREAKAWAY_FROM_JOB`` refusal), runs
        Hermes's real ``kanban_db_dispatch.dispatch_once`` (spawning ``hermes_cli.kanban_worker_client`` ->
-       ``gateway/session_kanban.py`` -> ``agent.managed_worker``), and waits for the card to reach ``done``.
+       ``gateway/session_kanban.py`` -> ``agent.managed_worker``), waits for the card to reach ``done`` AND
+       for the spawned worker client to exit cleanly BEFORE stopping the gateway (otherwise a still-live
+       ``kanban_worker_client`` loses its socket, retries ``ensure_gateway_runtime()``, and spawns a detached
+       root multiplexer gateway whose embedded dispatcher claims the other helpers' cards).
     2. Test-only fallback (``mode="in_process_fallback"``): if the gateway path cannot start or hits
        ``windows_breakaway_unavailable`` / owner connection failure in a locked-down test host, invokes
        *fallback_runner* (which runs Hermes's real ``AIAgent`` + worker plugins + ``kanban_complete`` +
        goal-mode judge loop inside the helper's scope).
     """
     db_path = hermes_root / "kanban.db"
+    started_pids: set[int] = set()
+    worker_pids: set[int] = set()
+    worker_procs: dict[int, Any] = {}
 
     def _default_dispatch(path: Path) -> Any:
         from hermes_cli import kanban_db_dispatch
         from hermes_cli.kanban_db_connect import connect
 
+        def _tracked_spawn(task: Any, workspace: str, *, board: str | None = None) -> int | None:
+            if getattr(task, "id", None) != card_id or getattr(task, "assignee", None) != helper_id:
+                raise RuntimeError(f"refusing to spawn unexpected card {getattr(task, 'id', None)!r} for {getattr(task, 'assignee', None)!r}")
+            pid = kanban_db_dispatch._default_spawn(task, workspace, board=board)
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                worker_pids.add(pid)
+                started_pids.add(pid)
+            return pid
+
         conn = connect(path)
         try:
-            return kanban_db_dispatch.dispatch_once(conn, max_spawn=1, board="default")
+            return kanban_db_dispatch.dispatch_once(conn, spawn_fn=_tracked_spawn, max_spawn=1, board="default")
         finally:
             conn.close()
+
+    def _record_new_workers(before_procs: Mapping[int, Any], res: Any = None) -> None:
+        after_procs = _snapshot_live_worker_procs()
+        for pid, proc in after_procs.items():
+            if pid not in before_procs:
+                worker_pids.add(pid)
+                started_pids.add(pid)
+                worker_procs[pid] = proc
+        for pid in _card_worker_pids(db_path, card_id):
+            worker_pids.add(pid)
+            started_pids.add(pid)
+        if res is not None:
+            raw_procs = getattr(res, "worker_procs", None)
+            if isinstance(raw_procs, Mapping):
+                for pid, proc in raw_procs.items():
+                    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                        worker_pids.add(pid)
+                        started_pids.add(pid)
+                        worker_procs[pid] = proc
+            raw_pids = getattr(res, "worker_pids", None)
+            if isinstance(raw_pids, Iterable) and not isinstance(raw_pids, (str, bytes)):
+                for pid in raw_pids:
+                    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                        worker_pids.add(pid)
+                        started_pids.add(pid)
+
+    def _stop_live_workers(before_procs: Mapping[int, Any], *, grace_timeout: float) -> None:
+        _record_new_workers(before_procs)
+        if not worker_pids:
+            return
+        # Give kanban_worker_client a bounded window to observe its terminal prompt.receipt and exit cleanly
+        # while HelperGateway is still answering; force-stop any surviving worker BEFORE stopping the gateway.
+        still_alive = wait_for_pids_exit(worker_pids, procs=worker_procs, timeout=grace_timeout) if grace_timeout > 0 else sorted(worker_pids)
+        for pid in still_alive:
+            stop_pid(pid, proc=worker_procs.get(pid), timeout=10.0)
+            _drop_live_worker_proc(pid)
+        for pid in list(worker_pids):
+            if _proc_exited(pid, worker_procs.get(pid)):
+                _drop_live_worker_proc(pid)
+
+    def _cleanup_after_gateway() -> list[int]:
+        for home in (helper_home, hermes_root):
+            gw_pid = _read_gateway_pid(home)
+            if gw_pid > 0 and gw_pid != os.getpid() and pid_alive(gw_pid):
+                started_pids.add(gw_pid)
+                stop_gateway_at_home(home, python_exe=python_exe, base_env=env)
+        for pid in sorted(started_pids):
+            if not _proc_exited(pid, worker_procs.get(pid)):
+                stop_pid(pid, proc=worker_procs.get(pid), timeout=10.0)
+                _drop_live_worker_proc(pid)
+        live = {p for p in started_pids if not _proc_exited(p, worker_procs.get(p))}
+        live.update(live_sandbox_gateway_pids(helper_home, hermes_root))
+        return sorted(live)
 
     dispatch = dispatch_fn or _default_dispatch
     fallback_reason = ""
     spawned = False
+    gateway_outcome: dict[str, Any] | None = None
+    before_procs = _snapshot_live_worker_procs()
 
-    with gateway_cls(
-        python_exe=python_exe,
-        helper_home=helper_home,
-        hermes_root=hermes_root,
-        lock_dir=lock_dir,
-        log_path=log_path,
-        env=env,
-    ) as gw:
-        ready, ready_detail = gw.wait_ready(timeout=gateway_timeout)
-        if not ready:
-            fallback_reason = f"helper gateway unavailable ({ready_detail[:300]})"
-        else:
-            prev_kanban_home = os.environ.get("HERMES_KANBAN_HOME")
-            prev_lock_dir = os.environ.get("HERMES_GATEWAY_LOCK_DIR")
-            os.environ["HERMES_KANBAN_HOME"] = str(hermes_root)
-            os.environ["HERMES_GATEWAY_LOCK_DIR"] = str(lock_dir)
+    try:
+        with gateway_cls(
+            python_exe=python_exe,
+            helper_home=helper_home,
+            hermes_root=hermes_root,
+            lock_dir=lock_dir,
+            log_path=log_path,
+            env=env,
+        ) as gw:
             try:
-                res = dispatch(db_path)
-            finally:
-                if prev_kanban_home is None:
-                    os.environ.pop("HERMES_KANBAN_HOME", None)
+                proc_obj = getattr(gw, "proc", None)
+                proc_pid = getattr(proc_obj, "pid", None)
+                if isinstance(proc_pid, int) and not isinstance(proc_pid, bool) and proc_pid > 0:
+                    if proc_obj is None or proc_obj.poll() is None:
+                        started_pids.add(proc_pid)
+                    if proc_obj is not None:
+                        worker_procs[proc_pid] = proc_obj
+                ready, ready_detail = gw.wait_ready(timeout=gateway_timeout)
+                gw_pid = _read_gateway_pid(helper_home)
+                if gw_pid > 0:
+                    started_pids.add(gw_pid)
+                if not ready:
+                    fallback_reason = f"helper gateway unavailable ({ready_detail[:300]})"
                 else:
-                    os.environ["HERMES_KANBAN_HOME"] = prev_kanban_home
-                if prev_lock_dir is None:
-                    os.environ.pop("HERMES_GATEWAY_LOCK_DIR", None)
-                else:
-                    os.environ["HERMES_GATEWAY_LOCK_DIR"] = prev_lock_dir
+                    prev_kanban_home = os.environ.get("HERMES_KANBAN_HOME")
+                    prev_lock_dir = os.environ.get("HERMES_GATEWAY_LOCK_DIR")
+                    os.environ["HERMES_KANBAN_HOME"] = str(hermes_root)
+                    os.environ["HERMES_GATEWAY_LOCK_DIR"] = str(lock_dir)
+                    try:
+                        res = dispatch(db_path)
+                    finally:
+                        if prev_kanban_home is None:
+                            os.environ.pop("HERMES_KANBAN_HOME", None)
+                        else:
+                            os.environ["HERMES_KANBAN_HOME"] = prev_kanban_home
+                        if prev_lock_dir is None:
+                            os.environ.pop("HERMES_GATEWAY_LOCK_DIR", None)
+                        else:
+                            os.environ["HERMES_GATEWAY_LOCK_DIR"] = prev_lock_dir
+                    _record_new_workers(before_procs, res)
 
-            spawned = any(item[0] == card_id and item[1] == helper_id for item in (getattr(res, "spawned", None) or []))
-            if not spawned:
-                fallback_reason = f"dispatch_once did not spawn {card_id} (auto_blocked={getattr(res, 'auto_blocked', [])})"
-            else:
-                state = _wait_for_card_terminal(db_path, card_id, timeout=card_timeout)
-                status = (state.get("task") or {}).get("status") or ""
-                if status == "done" and model.worker_calls >= 1 and model.complete_tool_calls >= 1:
-                    return {
-                        "ok": True,
-                        "mode": "gateway",
-                        "card_id": card_id,
-                        "status": status,
-                        "spawned": True,
-                        "worker_calls": model.worker_calls,
-                        "complete_tool_calls": model.complete_tool_calls,
-                        "judge_calls": model.judge_calls,
-                        "fallback_reason": "",
-                        "detail": "completed via helper gateway + kanban_worker_client + managed_worker",
-                    }
-                worker_log = _read_worker_log_tail(card_id)
-                gw_tail = _read_tail(log_path, 600)
-                if (
-                    BREAKAWAY_MARKER in worker_log
-                    or BREAKAWAY_MARKER in gw_tail
-                    or "Gateway inaccessible" in worker_log
-                    or "Gateway connection failed" in worker_log
-                ):
-                    fallback_reason = f"worker client hit gateway/breakaway error: {worker_log[-300:] or gw_tail[-300:]}"
-                else:
-                    return {
-                        "ok": False,
-                        "mode": "gateway",
-                        "card_id": card_id,
-                        "status": status,
-                        "spawned": True,
-                        "worker_calls": model.worker_calls,
-                        "complete_tool_calls": model.complete_tool_calls,
-                        "judge_calls": model.judge_calls,
-                        "fallback_reason": "",
-                        "detail": f"card ended with status={status!r}, worker_calls={model.worker_calls}; worker_log={worker_log[-500:]}; gw={gw_tail[-400:]}",
-                    }
+                    spawned = any(item[0] == card_id and item[1] == helper_id for item in (getattr(res, "spawned", None) or []))
+                    if not spawned:
+                        fallback_reason = f"dispatch_once did not spawn {card_id} (auto_blocked={getattr(res, 'auto_blocked', [])})"
+                    else:
+                        state = _wait_for_card_terminal(db_path, card_id, timeout=card_timeout)
+                        _record_new_workers(before_procs)
+                        status = (state.get("task") or {}).get("status") or ""
+                        if status == "done" and model.worker_calls >= 1 and model.complete_tool_calls >= 1:
+                            gateway_outcome = {
+                                "ok": True,
+                                "mode": "gateway",
+                                "card_id": card_id,
+                                "status": status,
+                                "spawned": True,
+                                "worker_calls": model.worker_calls,
+                                "complete_tool_calls": model.complete_tool_calls,
+                                "judge_calls": model.judge_calls,
+                                "fallback_reason": "",
+                                "detail": "completed via helper gateway + kanban_worker_client + managed_worker",
+                            }
+                        else:
+                            worker_log = _read_worker_log_tail(card_id)
+                            gw_tail = _read_tail(log_path, 600)
+                            if (
+                                BREAKAWAY_MARKER in worker_log
+                                or BREAKAWAY_MARKER in gw_tail
+                                or "Gateway inaccessible" in worker_log
+                                or "Gateway connection failed" in worker_log
+                            ):
+                                fallback_reason = f"worker client hit gateway/breakaway error: {worker_log[-300:] or gw_tail[-300:]}"
+                            else:
+                                gateway_outcome = {
+                                    "ok": False,
+                                    "mode": "gateway",
+                                    "card_id": card_id,
+                                    "status": status,
+                                    "spawned": True,
+                                    "worker_calls": model.worker_calls,
+                                    "complete_tool_calls": model.complete_tool_calls,
+                                    "judge_calls": model.judge_calls,
+                                    "fallback_reason": "",
+                                    "detail": f"card ended with status={status!r}, worker_calls={model.worker_calls}; worker_log={worker_log[-500:]}; gw={gw_tail[-400:]}",
+                                }
+            finally:
+                # CRITICAL: wait for / stop every spawned worker client BEFORE exiting `with gw:` stops HelperGateway.
+                grace = worker_exit_timeout if gateway_outcome and gateway_outcome.get("ok") else min(worker_exit_timeout, 2.0)
+                _stop_live_workers(before_procs, grace_timeout=grace)
+                started_pids.update(getattr(gw, "started_pids", set()))
+    finally:
+        surviving_pids = _cleanup_after_gateway()
+
+    if gateway_outcome is not None:
+        return {**gateway_outcome, "started_pids": sorted(started_pids), "surviving_pids": surviving_pids}
 
     # Documented TEST-ONLY in-process fallback (never used in production).
     if fallback_runner is None:
@@ -628,9 +1085,12 @@ def run_first_card_e2e(
             "judge_calls": model.judge_calls,
             "fallback_reason": fallback_reason,
             "detail": fallback_reason,
+            "started_pids": sorted(started_pids),
+            "surviving_pids": surviving_pids,
         }
 
     fb_ok, fb_detail = fallback_runner(fallback_reason)
+    surviving_pids = _cleanup_after_gateway()
     state = read_card_state(db_path, card_id)
     status = (state.get("task") or {}).get("status") or ""
     ok = bool(fb_ok) and status == "done" and model.worker_calls >= 1 and model.complete_tool_calls >= 1
@@ -645,6 +1105,8 @@ def run_first_card_e2e(
         "judge_calls": model.judge_calls,
         "fallback_reason": fallback_reason,
         "detail": fb_detail,
+        "started_pids": sorted(started_pids),
+        "surviving_pids": surviving_pids,
     }
 
 

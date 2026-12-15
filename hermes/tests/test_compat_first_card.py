@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import types
@@ -333,6 +334,18 @@ class FirstCardHarnessLogicTests(unittest.TestCase):
             self.assertIn("resea-desk", chief_cfg.read_text(encoding="utf-8"))
         self.assertEqual(chief_cfg.read_text(encoding="utf-8"), original_chief)
 
+        with self.assertRaises(RuntimeError):
+            with (
+                harness.with_helper_model_url(helper_cfg, "http://127.0.0.1:9/v1", "http://127.0.0.1:19999/v1"),
+                harness.with_helper_gateway_isolation(helper_cfg),
+            ):
+                text = helper_cfg.read_text(encoding="utf-8")
+                self.assertIn("http://127.0.0.1:19999/v1", text)
+                self.assertIn("standalone: true", text)
+                self.assertIn("dispatch_in_gateway: false", text)
+                raise RuntimeError("boom")
+        self.assertEqual(helper_cfg.read_text(encoding="utf-8"), original_helper)
+
     def test_helper_gateway_command_env_and_early_exit(self):
         class _DeadProc:
             pid = 99999
@@ -488,6 +501,276 @@ class FirstCardHarnessLogicTests(unittest.TestCase):
         )
         self.assertFalse(outcome["ok"], "direct SQLite completion without model call must not pass")
 
+    def _make_full_team_db(self) -> dict[str, str]:
+        """Create a full-column kanban.db with all 5 helpers matching state entering phase_first_card."""
+        cards = {
+            "researcher": "t_resea",
+            "writer": "t_write",
+            "builder": "t_build",
+            "operator": "t_opera",
+            "reviewer": "t_revie",
+        }
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.executescript(
+                """
+                DROP TABLE IF EXISTS task_events;
+                DROP TABLE IF EXISTS task_runs;
+                DROP TABLE IF EXISTS tasks;
+                CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    assignee TEXT,
+                    claim_lock TEXT,
+                    worker_pid INTEGER,
+                    completed_at REAL,
+                    current_run_id INTEGER,
+                    last_failure_error TEXT
+                );
+                CREATE TABLE task_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    status TEXT,
+                    outcome TEXT,
+                    summary TEXT,
+                    error TEXT,
+                    worker_pid INTEGER,
+                    ended_at REAL
+                );
+                CREATE TABLE task_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    kind TEXT NOT NULL
+                );
+                """
+            )
+            for role, cid in cards.items():
+                status = "blocked" if role == "reviewer" else "ready"
+                conn.execute(
+                    "INSERT INTO tasks (id, status, assignee, claim_lock, worker_pid, completed_at, current_run_id, last_failure_error) "
+                    "VALUES (?, ?, ?, NULL, NULL, NULL, NULL, NULL)",
+                    (cid, status, f"{role[:5]}-desk"),
+                )
+            # Mirror phase_helper("reviewer"): one closed blocked run, now unclaimed.
+            conn.execute(
+                "INSERT INTO task_runs (task_id, status, outcome, summary, error, worker_pid, ended_at) "
+                "VALUES (?, 'blocked', 'blocked', NULL, 'Needs the brief narrowed.', NULL, 900.0)",
+                (cards["reviewer"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return cards
+
+    def _spawn_sleeper(self, seconds: float) -> subprocess.Popen:
+        kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen([sys.executable, "-B", "-c", f"import time; time.sleep({seconds!r})"], **kwargs)
+        self.addCleanup(harness.stop_pid, proc.pid, proc=proc, timeout=5.0)
+        return proc
+
+    def test_worker_exits_before_gateway_stop_and_sibling_cards_stay_untouched(self):
+        """Reproduces compat-c9d122b: worker stays alive briefly after kanban_complete; gateway must not stop first."""
+        cards = self._make_full_team_db()
+        events: list[str] = []
+        worker_holder: dict[str, subprocess.Popen] = {}
+        worker_alive_at_gw_stop: list[bool] = []
+
+        class _TrackingGateway(harness.HelperGateway):
+            def start(self):
+                return self
+
+            def wait_ready(self, timeout=90.0, poll_interval=0.5):
+                return True, "ready"
+
+            def stop(self):
+                proc = worker_holder.get("proc")
+                worker_alive_at_gw_stop.append(bool(proc is not None and (proc.poll() is None or harness.pid_alive(proc.pid))))
+                events.append("gateway_stopped")
+
+        model = harness.LoopbackCardModel()
+
+        def _dispatch_with_trailing_worker(db_path: Path):
+            # Simulates kanban_worker_client staying alive ~0.6s after kanban_complete while awaiting prompt.receipt.
+            worker = self._spawn_sleeper(0.6)
+            worker_holder["proc"] = worker
+            model.worker_calls += 1
+            model.complete_tool_calls += 1
+            conn = sqlite3.connect(db_path)
+            try:
+                cur = conn.execute(
+                    "INSERT INTO task_runs (task_id, status, outcome, summary, error, worker_pid, ended_at) "
+                    "VALUES (?, 'completed', 'completed', ?, NULL, ?, 1000.0)",
+                    (cards["researcher"], harness.HANDOFF_SUMMARY, worker.pid),
+                )
+                run_id = cur.lastrowid
+                conn.execute(
+                    "UPDATE tasks SET status = 'done', completed_at = 1000.0, current_run_id = ?, worker_pid = NULL WHERE id = ?",
+                    (run_id, cards["researcher"]),
+                )
+                conn.execute("INSERT INTO task_events (task_id, kind) VALUES (?, 'completed')", (cards["researcher"],))
+                conn.commit()
+            finally:
+                conn.close()
+            return types.SimpleNamespace(
+                spawned=[(cards["researcher"], "resea-desk", str(self.helper_home))],
+                auto_blocked=[],
+                worker_pids=[worker.pid],
+                worker_procs={worker.pid: worker},
+            )
+
+        outcome = harness.run_first_card_e2e(
+            card_id=cards["researcher"],
+            helper_id="resea-desk",
+            helper_home=self.helper_home,
+            hermes_root=self.root,
+            lock_dir=self.lock_dir,
+            log_path=self.log_path,
+            model=model,
+            env={},
+            gateway_cls=_TrackingGateway,
+            dispatch_fn=_dispatch_with_trailing_worker,
+            card_timeout=5.0,
+            worker_exit_timeout=5.0,
+        )
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertEqual(events, ["gateway_stopped"])
+        self.assertEqual(worker_alive_at_gw_stop, [False], "HelperGateway stopped while kanban_worker_client was still alive")
+        self.assertEqual(outcome["surviving_pids"], [])
+        self.assertFalse(harness.pid_alive(worker_holder["proc"].pid))
+
+        for role in ("writer", "builder", "operator"):
+            snap = harness.read_card_snapshot(self.db_path, cards[role])
+            self.assertEqual(snap["status"], "ready", snap)
+            self.assertIsNone(snap["claim_lock"], snap)
+            self.assertIsNone(snap["worker_pid"], snap)
+            self.assertEqual(snap["run_count"], 0, snap)
+            self.assertEqual(snap["active_run_count"], 0, snap)
+            self.assertEqual(snap["live_worker_pids"], [], snap)
+        rev = harness.read_card_snapshot(self.db_path, cards["reviewer"])
+        self.assertEqual(rev["status"], "blocked", rev)
+        self.assertIsNone(rev["claim_lock"], rev)
+        self.assertEqual(rev["run_count"], 1, rev)
+        self.assertEqual(rev["active_run_count"], 0, rev)
+        self.assertEqual(rev["live_worker_pids"], [], rev)
+
+    def test_hung_worker_is_force_stopped_by_pid_before_gateway_stop(self):
+        cards = self._make_full_team_db()
+        worker = self._spawn_sleeper(60.0)
+        worker_alive_at_gw_stop: list[bool] = []
+
+        class _TrackingGateway(harness.HelperGateway):
+            def start(self):
+                return self
+
+            def wait_ready(self, timeout=90.0, poll_interval=0.5):
+                return True, "ready"
+
+            def stop(self):
+                worker_alive_at_gw_stop.append(worker.poll() is None or harness.pid_alive(worker.pid))
+
+        model = harness.LoopbackCardModel()
+
+        def _dispatch_hung_worker(db_path: Path):
+            model.worker_calls += 1
+            model.complete_tool_calls += 1
+            _mark_card_done(db_path, cards["researcher"])
+            return types.SimpleNamespace(
+                spawned=[(cards["researcher"], "resea-desk", str(self.helper_home))],
+                auto_blocked=[],
+                worker_pids=[worker.pid],
+                worker_procs={worker.pid: worker},
+            )
+
+        outcome = harness.run_first_card_e2e(
+            card_id=cards["researcher"],
+            helper_id="resea-desk",
+            helper_home=self.helper_home,
+            hermes_root=self.root,
+            lock_dir=self.lock_dir,
+            log_path=self.log_path,
+            model=model,
+            env={},
+            gateway_cls=_TrackingGateway,
+            dispatch_fn=_dispatch_hung_worker,
+            card_timeout=5.0,
+            worker_exit_timeout=0.3,
+        )
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertEqual(worker_alive_at_gw_stop, [False], "hung worker must be stopped before HelperGateway stops")
+        self.assertEqual(outcome["surviving_pids"], [])
+        self.assertFalse(harness.pid_alive(worker.pid))
+
+    def test_finally_cleanup_stops_worker_and_rogue_root_gateway_on_exception(self):
+        cards = self._make_full_team_db()
+        worker = self._spawn_sleeper(60.0)
+        rogue_gw = self._spawn_sleeper(60.0)
+        # Simulate a rogue root multiplexer gateway recording its PID in the sandbox root.
+        (self.root / "gateway.pid").write_text(json.dumps({"pid": rogue_gw.pid}), encoding="utf-8")
+
+        class _FakeGateway(harness.HelperGateway):
+            def start(self):
+                return self
+
+            def wait_ready(self, timeout=90.0, poll_interval=0.5):
+                return True, "ready"
+
+            def stop(self):
+                pass
+
+        def _exploding_dispatch(db_path: Path):
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute("UPDATE tasks SET worker_pid = ? WHERE id = ?", (worker.pid, cards["researcher"]))
+                conn.commit()
+            finally:
+                conn.close()
+            raise RuntimeError("simulated dispatch failure")
+
+        with self.assertRaisesRegex(RuntimeError, "simulated dispatch failure"):
+            harness.run_first_card_e2e(
+                card_id=cards["researcher"],
+                helper_id="resea-desk",
+                helper_home=self.helper_home,
+                hermes_root=self.root,
+                lock_dir=self.lock_dir,
+                log_path=self.log_path,
+                model=harness.LoopbackCardModel(),
+                env={},
+                gateway_cls=_FakeGateway,
+                dispatch_fn=_exploding_dispatch,
+                card_timeout=2.0,
+                worker_exit_timeout=0.2,
+            )
+        self.assertFalse(harness.pid_alive(worker.pid), "spawned worker PID survived exception")
+        self.assertFalse(harness.pid_alive(rogue_gw.pid), "rogue sandbox root gateway PID survived exception")
+
+    def test_read_card_snapshot_detects_rogue_builder_dispatch(self):
+        """Verifies read_card_snapshot flags the exact compat-c9d122b failure state (builder running with live PID)."""
+        cards = self._make_full_team_db()
+        rogue_builder = self._spawn_sleeper(30.0)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            cur = conn.execute(
+                "INSERT INTO task_runs (task_id, status, outcome, summary, error, worker_pid, ended_at) VALUES (?, 'running', NULL, NULL, NULL, ?, NULL)",
+                (cards["builder"], rogue_builder.pid),
+            )
+            conn.execute(
+                "UPDATE tasks SET status = 'running', claim_lock = 'host:1', worker_pid = ?, current_run_id = ? WHERE id = ?",
+                (rogue_builder.pid, cur.lastrowid, cards["builder"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        snap = harness.read_card_snapshot(self.db_path, cards["builder"])
+        self.assertEqual(snap["status"], "running")
+        self.assertEqual(snap["claim_lock"], "host:1")
+        self.assertEqual(snap["run_count"], 1)
+        self.assertEqual(snap["active_run_count"], 1)
+        self.assertEqual(snap["live_worker_pids"], [rogue_builder.pid])
+
 
 class MintE2EContractStaticTests(unittest.TestCase):
     def test_contract_preserves_item6_guards_and_wires_first_card_phase(self):
@@ -511,6 +794,12 @@ class MintE2EContractStaticTests(unittest.TestCase):
         helper_src = ast.get_source_segment(source, funcs["phase_helper"]) or ""
         self.assertNotIn("complete_task", helper_src)
         self.assertIn("block_task", helper_src)
+
+        # phase_first_card isolates the helper gateway, cleans up in finally, and asserts sibling cards stay untouched.
+        first_card_src = ast.get_source_segment(source, funcs["phase_first_card"]) or ""
+        self.assertIn("with_helper_gateway_isolation", first_card_src)
+        self.assertIn("first-card run leaves the other helpers' cards untouched", first_card_src)
+        self.assertIn("finally:", first_card_src)
 
 
 if __name__ == "__main__":
