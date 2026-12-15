@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-14 · Unreleased (Item 7)
+
+The mint end-to-end compatibility check (`run_mint_e2e_contract.py`, run by `compat.py --only mint`) now executes a minted researcher helper's first kanban card end to end against a local loopback test model instead of marking it complete directly in SQLite. `compat.py` runs the contract inside a `JOB_OBJECT_LIMIT_BREAKAWAY_OK` Windows Job Object when the host permits breakaway, and the contract starts a scoped foreground `--sessions-only` helper gateway (with a documented test-only in-process `AIAgent` fallback if an enclosing job still blocks gateway startup) so `kanban_worker_client` no longer fails with `windows_breakaway_unavailable`.
+
 ## 2026-12-14 · Unreleased (Batch 2)
 
 Extended the read-only Second Brain write guard (`vault_guard.py`) to block MCP tools (`mcp_*`), other plugins' tools, computer control, and unknown tools for read-only helpers, including inside deferred `tool_call` batches, while keeping built-in read/working tools working and leaving write-enabled, no-vault, chief, and older helpers untouched. Documented the threat model and remaining limits in `docs/PLAN-2026-12-14-read-only-plugin-guard.md`.
