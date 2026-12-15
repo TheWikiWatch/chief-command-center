@@ -174,8 +174,9 @@ def _register_connections(ctx) -> None:
     try:
         from . import fleet
 
-        # Creating, retiring or restoring a bot asks the owner on the approval sheet; without this hook those tools refuse.
+        # Validate fleet_mint drafts before asking the owner, then ask on the approval sheet; without this hook those tools refuse.
         ctx.register_hook("pre_tool_call", fleet.pre_tool_call)
+        ctx.register_hook("pre_tool_call", fleet.ask_pre_tool_call)
         fleet.guard["active"] = True
     except Exception:
         logger.warning("chief-dashboard-bridge: the fleet approval couldn't be registered; the fleet tools will refuse", exc_info=True)

@@ -12,6 +12,8 @@
     "archive_after_days": 90
   },
   "reportTo": "chief",
+  "firstCardMaxTurns": 8,
+  "firstCardMaxTurnsLimit": 12,
   "firstCardMaxSeconds": 3600,
   "roles": {
     "researcher": {
@@ -31,7 +33,9 @@
         "cronjob"
       ],
       "firstTask": "Answer one real question, with sources.",
-      "routine": false
+      "routine": false,
+      "suggestedEffort": "medium",
+      "turnBudget": 8
     },
     "writer": {
       "label": "Writer",
@@ -51,7 +55,9 @@
         "cronjob"
       ],
       "firstTask": "One draft to the owner's brief.",
-      "routine": false
+      "routine": false,
+      "suggestedEffort": "medium",
+      "turnBudget": 6
     },
     "builder": {
       "label": "Builder",
@@ -69,7 +75,9 @@
         "cronjob"
       ],
       "firstTask": "One small change, with its check passing.",
-      "routine": false
+      "routine": false,
+      "suggestedEffort": "high",
+      "turnBudget": 10
     },
     "operator": {
       "label": "Operator",
@@ -89,7 +97,9 @@
         "tts"
       ],
       "firstTask": "A first look at the real system, plus one failure path.",
-      "routine": true
+      "routine": true,
+      "suggestedEffort": "low",
+      "turnBudget": 6
     },
     "reviewer": {
       "label": "Reviewer",
@@ -109,7 +119,9 @@
         "code_execution"
       ],
       "firstTask": "Review one real piece of work against the checklist.",
-      "routine": false
+      "routine": false,
+      "suggestedEffort": "high",
+      "turnBudget": 6
     }
   },
   "toolsetLabels": {

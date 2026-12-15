@@ -314,6 +314,12 @@ def build(bridge) -> list[Route]:
             return {"ok": False, "error": "Send a face (or null to reset)."}, 400
         return looks.call(lambda: looks.write_face(req.seg(2), req.body["face"], req.body.get("expected")))
 
+    def fleet_vault(req: Request):
+        if req.body.get("owner_confirmed") is not True:
+            return {"ok": False, "error": "Changing a helper's Second Brain access requires the owner's confirmation."}, 403
+        target = str(req.body.get("profile") or req.body.get("id") or "")
+        return _guarded(lambda: fleet.role_packs.set_vault_access(target, req.b("level"), owner_confirmed=True))
+
     G, P = "GET", "POST"
     A = {"action": True}
     return [
@@ -589,6 +595,8 @@ def build(bridge) -> list[Route]:
             limit=4 * KB,
             **A,
         ),
+        # A role-pack helper's drawer (or post-Second-Brain-setup confirmation): change Second Brain access (owner-confirmed only).
+        Route(P, "/fleet/vault", fleet_vault, limit=4 * KB, **A),
         # An existing helper opts in to the app's mail and routine guards in its own runs (worker mode).
         Route(P, "/fleet/guards", lambda r: _guarded(lambda: fleet.role_packs.turn_on_guards(profile(r))), limit=4 * KB, **A),
         # Usage, settings, about

@@ -1,5 +1,5 @@
 import { requestJson } from "@/lib/request";
-import type { HelperSetup, Probation } from "@/lib/types";
+import type { HelperSetup, Probation, VaultLevel } from "@/lib/types";
 
 /** The chief's workforce (bridge contract chief.fleet.v1): models, re-pin, retire, restore. */
 /** What a model can do, from Hermes's catalog: it reasons (so it takes a thinking level), it has a fast mode, its reasoning can be switched off. */
@@ -91,4 +91,11 @@ export const fleetApi = {
   setTool: (profile: string, toolset: string, on: boolean) => post<{ ok: boolean; error?: string; setup?: HelperSetup | null }>("tools", { profile, toolset, on }),
   /** An existing helper opts in to the app's mail and routine guards in its own runs. */
   turnOnGuards: (profile: string) => post<{ ok: boolean; error?: string; guards?: boolean }>("guards", { profile }),
+  /** Change a role-pack helper's Second Brain access; always requires explicit owner confirmation. */
+  setVault: (profile: string, level: VaultLevel, ownerConfirmed: true) =>
+    post<{ ok: boolean; error?: string; vault?: VaultLevel; setup?: HelperSetup | null }>("vault", {
+      profile,
+      level,
+      owner_confirmed: ownerConfirmed,
+    }),
 };

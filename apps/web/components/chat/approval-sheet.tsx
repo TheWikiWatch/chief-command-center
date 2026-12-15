@@ -1,13 +1,29 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
+import { useId, useState } from "react";
 
-import { MailIcon, ShieldAlertIcon, TerminalIcon } from "@/components/icons";
+import {
+  BookOpenIcon,
+  BotIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  FileTextIcon,
+  ListChecksIcon,
+  MailIcon,
+  PlugIcon,
+  ShieldAlertIcon,
+  SparklesIcon,
+  TerminalIcon,
+  WrenchIcon,
+} from "@/components/icons";
 import { HoldButton } from "@/components/ui/hold-button";
 import { Sheet } from "@/components/ui/sheet";
 import { revealCommand } from "@/lib/command-display";
 import { useAssistantName } from "@/lib/identity";
 import { approvalChoices, chiefAction, mailAction, type MailAction } from "@/lib/mail-approval";
+import { parseMintApproval, type MintApproval, type MintVaultLevel } from "@/lib/mint-approval";
 import { SPRING } from "@/lib/motion";
 import type { ApprovalChoice, ExecApproval } from "@/lib/types";
 import { LAYER } from "@/lib/layers";
@@ -41,6 +57,8 @@ export function ApprovalSheet({
   const mail = approval ? mailAction(approval) : null;
   // A fleet or routine change the bridge asks about (fleet.py, routines.py): its own description, not a command.
   const action = approval && !mail ? chiefAction(approval) : null;
+  // A structured `fleet-mint` sheet from `_mint_sheet`: scannable summary + collapsible verbatim SOUL, fallback to plain text.
+  const mint = approval && !mail && action ? parseMintApproval(approval) : null;
   // "Always allow" is offered only where it means something bounded (never for a mail call the guard couldn't read,
   // nor for a fleet or routine request, whose rule covers only that one request).
   const { once, session, always, deny } = approval ? approvalChoices(approval) : {};
@@ -60,15 +78,19 @@ export function ApprovalSheet({
           <div className="space-y-4 px-4 pb-5">
             {mail ? <MailPreview mail={mail} /> : null}
             {action ? (
-              <div className="rounded-card border border-warn/25 bg-canvas">
-                <p className="max-h-64 overflow-auto px-3 py-2.5 text-callout whitespace-pre-wrap text-fg">{revealCommand(action.text).text}</p>
-                {action.writesNotes ? (
-                  <p className="flex items-start gap-2 border-t border-warn/25 px-3 py-2.5 text-callout text-warn">
-                    <ShieldAlertIcon size={16} className="mt-0.5 shrink-0" />
-                    <span>This bot can change notes in your Second Brain. Approve only if that is its job.</span>
-                  </p>
-                ) : null}
-              </div>
+              mint ? (
+                <MintApprovalCard key={approval.requestId} mint={mint} />
+              ) : (
+                <div className="rounded-card border border-warn/25 bg-canvas">
+                  <p className="max-h-64 overflow-auto px-3 py-2.5 text-callout whitespace-pre-wrap text-fg">{revealCommand(action.text).text}</p>
+                  {action.writesNotes ? (
+                    <p className="flex items-start gap-2 border-t border-warn/25 px-3 py-2.5 text-callout text-warn">
+                      <ShieldAlertIcon size={16} className="mt-0.5 shrink-0" />
+                      <span>This bot can change notes in your Second Brain. Approve only if that is its job.</span>
+                    </p>
+                  ) : null}
+                </div>
+              )
             ) : mail && !mail.exact ? null : (
               <ExactCommand label={mail ? "Exact call" : "Command"} command={mail ? mail.exact : approval.command || "Pending command"} />
             )}
@@ -191,6 +213,291 @@ function MailPreview({ mail }: { mail: MailAction }) {
         </dl>
       ) : null}
       {mail.body ? <p className="max-h-40 overflow-auto border-t border-line px-3 py-2.5 text-callout whitespace-pre-wrap text-fg-2">{mail.body}</p> : null}
+    </div>
+  );
+}
+
+const VAULT_BADGE: Record<MintVaultLevel, string> = {
+  none: "border-line-2 bg-fill-2 text-fg-2",
+  read: "border-ok/30 bg-ok/10 text-ok",
+  write: "border-warn/35 bg-warn/15 text-warn",
+};
+
+const EFFORT_LABEL: Record<string, string> = {
+  none: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+/**
+ * Structured `fleet-mint` preview: surfaces role, routing, Second Brain access, model & connection sharing,
+ * omitted tools, role skills, schedule/results, and first job checks at a glance, while keeping the full
+ * verbatim SOUL behind a disclosure.
+ */
+function MintApprovalCard({ mint }: { mint: MintApproval }) {
+  const [soulOpen, setSoulOpen] = useState(false);
+  const soulId = useId();
+  const soulLines = mint.soul ? mint.soul.split("\n").length : 0;
+  const hasSummaryRows = mint.toolsLeftOut.length > 0 || !!mint.toolsNote || mint.skills.length > 0 || !!mint.scheduledResults || !!mint.routine;
+
+  return (
+    <div className="divide-y divide-line overflow-hidden rounded-card border border-warn/25 bg-canvas">
+      {/* Header: bot identity, role type badge, profile id & optional working folder */}
+      <div className="px-3.5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <BotIcon size={15} className="shrink-0 text-fg-3" />
+            <span className="truncate text-body font-semibold text-fg">{mint.name}</span>
+            {mint.role ? <span className="truncate text-callout text-fg-2">· {mint.role}</span> : null}
+          </div>
+          <span className="inline-flex shrink-0 items-center rounded-full border border-line-2 bg-fill-2 px-2.5 py-0.5 text-caption font-medium text-fg">
+            {mint.roleType}
+          </span>
+        </div>
+        {mint.id || mint.cwd ? (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-fg-3">
+            {mint.id ? (
+              <span>
+                Id: <span className="font-mono text-fg-2">{mint.id}</span>
+              </span>
+            ) : null}
+            {mint.cwd ? (
+              <span className="min-w-0 break-all">
+                Working folder: <span className="font-mono text-fg-2">{mint.cwd}</span>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Routing: For / Not for */}
+      {mint.useFor || mint.notFor ? (
+        <dl className="space-y-2 px-3.5 py-3 text-callout">
+          {mint.useFor ? (
+            <div className="flex gap-3">
+              <dt className="w-16 shrink-0 font-medium text-fg-3">For</dt>
+              <dd className="min-w-0 flex-1 break-words text-fg">{mint.useFor}</dd>
+            </div>
+          ) : null}
+          {mint.notFor ? (
+            <div className="flex gap-3">
+              <dt className="w-16 shrink-0 font-medium text-fg-3">Not for</dt>
+              <dd className="min-w-0 flex-1 break-words text-fg-2">{mint.notFor}</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
+
+      {/* Second Brain access */}
+      <div className="px-3.5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-callout font-medium text-fg-2">
+            <BookOpenIcon size={14} className="shrink-0 text-fg-3" />
+            Second Brain
+          </span>
+          <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-caption font-medium ${VAULT_BADGE[mint.vault.level]}`}>
+            {mint.vault.label}
+          </span>
+        </div>
+        <p className={`mt-1.5 text-caption ${mint.vault.level === "write" ? "text-warn" : "text-fg-2"}`}>{mint.vault.note}</p>
+      </div>
+
+      {/* Model, reasoning effort & provider-connection sharing (never shows keys/secrets) */}
+      {mint.model || mint.effort ? (
+        <div className="px-3.5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-callout font-medium text-fg-2">
+              <SparklesIcon size={14} className="shrink-0 text-fg-3" />
+              Model
+            </span>
+            {mint.model ? (
+              <span
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-caption font-medium ${
+                  mint.model.sameAsChief ? "border-line-2 bg-fill-2 text-fg-2" : "border-line-2 bg-fill-2 text-fg"
+                }`}
+              >
+                {mint.model.sameAsChief ? "Same as Chief" : "Custom model"}
+              </span>
+            ) : null}
+          </div>
+          {mint.model && (mint.model.provider || mint.model.model) ? (
+            <p className="mt-1.5 break-all font-mono text-caption text-fg">
+              {mint.model.provider && mint.model.model ? `${mint.model.provider} / ${mint.model.model}` : mint.model.model || mint.model.provider}
+            </p>
+          ) : null}
+          {mint.effort ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-fg-2">
+              <span className="text-fg-3">Reasoning effort:</span>
+              {mint.effort.sameAsChief ? (
+                <span>
+                  Same as Chief
+                  {mint.effort.suggested ? (
+                    <span className="text-fg-3"> · role suggests {(EFFORT_LABEL[mint.effort.suggested] || mint.effort.suggested).toLowerCase()}</span>
+                  ) : null}
+                </span>
+              ) : (
+                <span className="rounded-chip border border-line bg-card px-2 py-0.5 font-medium text-fg">
+                  {EFFORT_LABEL[mint.effort.value] || mint.effort.value}
+                </span>
+              )}
+            </div>
+          ) : null}
+          {mint.model?.connectionNote ? (
+            <p className="mt-1.5 flex items-start gap-1.5 text-caption text-fg-3">
+              <PlugIcon size={13} className="mt-0.5 shrink-0" />
+              <span>{mint.model.connectionNote}</span>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Compact summary rows: tools left out, role skills, scheduled results, routine */}
+      {hasSummaryRows ? (
+        <dl className="divide-y divide-line text-callout">
+          {mint.toolsLeftOut.length > 0 || mint.toolsNote ? (
+            <div className="px-3.5 py-2.5">
+              <dt className="flex items-center gap-1.5 text-caption font-medium text-fg-3">
+                <WrenchIcon size={13} className="shrink-0" />
+                Tools left out
+              </dt>
+              <dd className="mt-1.5 space-y-1.5">
+                {mint.toolsLeftOut.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {mint.toolsLeftOut.map((tool) => (
+                      <span key={tool} className="rounded-chip border border-line bg-card px-2 py-0.5 text-caption text-fg-2">
+                        {tool}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-caption text-fg-2">None</span>
+                )}
+                {mint.toolsNote ? <p className="text-caption text-fg-3">{mint.toolsNote}</p> : null}
+              </dd>
+            </div>
+          ) : null}
+
+          {mint.skills.length > 0 ? (
+            <div className="px-3.5 py-2.5">
+              <dt className="text-caption font-medium text-fg-3">Role skills</dt>
+              <dd className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {mint.skills.map((skill) => (
+                  <span key={skill} className="rounded-chip border border-line bg-card px-2 py-0.5 font-mono text-caption text-fg">
+                    {skill}
+                  </span>
+                ))}
+                {mint.skillsNote ? <span className="text-caption text-fg-3">· {mint.skillsNote}</span> : null}
+              </dd>
+            </div>
+          ) : null}
+
+          {mint.scheduledResults ? (
+            <div className="px-3.5 py-2.5">
+              <dt className="text-caption font-medium text-fg-3">Scheduled results</dt>
+              <dd className="mt-1 text-caption text-fg-2">{mint.scheduledResults}</dd>
+            </div>
+          ) : null}
+
+          {mint.routine ? (
+            <div className="px-3.5 py-2.5">
+              <dt className="flex items-center gap-1.5 text-caption font-medium text-fg-3">
+                <ClockIcon size={13} className="shrink-0" />
+                Routine
+              </dt>
+              <dd className="mt-1 space-y-0.5">
+                {mint.routine.schedule ? <p className="font-mono text-caption text-fg">{mint.routine.schedule}</p> : null}
+                <p className="text-caption text-fg-2">{mint.routine.prompt}</p>
+              </dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
+
+      {/* First job card with optional turn budget and numbered completion checks */}
+      {mint.firstJob || mint.checks.length > 0 || mint.turnBudget ? (
+        <div className="bg-card/60 px-3.5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-caption font-medium text-fg-3">
+              <ListChecksIcon size={14} className="shrink-0" />
+              <span>First job</span>
+            </div>
+            {mint.turnBudget ? (
+              <span className="rounded-chip border border-line bg-card px-2 py-0.5 text-caption text-fg-2">
+                {mint.turnBudget.label}
+              </span>
+            ) : null}
+          </div>
+          {mint.firstJob ? <p className="mt-1 text-callout text-fg">{mint.firstJob}</p> : null}
+          {mint.checks.length > 0 ? (
+            <ol aria-label="Completion checks" className="mt-2.5 space-y-1.5">
+              {mint.checks.map((check, idx) => (
+                <li key={`${idx}-${check}`} className="flex items-start gap-2 text-caption text-fg-2">
+                  <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-fill-2 font-mono text-micro text-fg-3">
+                    {idx + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 break-words">{check}</span>
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Collapsible verbatim SOUL (closed by default) */}
+      {mint.soul ? (
+        <div>
+          <button
+            type="button"
+            aria-expanded={soulOpen}
+            aria-controls={soulId}
+            onClick={() => setSoulOpen((open) => !open)}
+            className="press flex min-h-11 w-full items-center gap-2 px-3.5 py-2.5 text-left text-callout text-fg hover:bg-fill-1"
+          >
+            <FileTextIcon size={14} className="shrink-0 text-fg-3" />
+            <span className="min-w-0 flex-1 font-medium">SOUL</span>
+            <span className="shrink-0 text-caption text-fg-3">
+              {soulLines} {soulLines === 1 ? "line" : "lines"} · {mint.soul.length} chars{mint.soulTruncated ? " · truncated" : ""}
+            </span>
+            {soulOpen ? (
+              <ChevronDownIcon size={15} className="shrink-0 text-fg-3" />
+            ) : (
+              <ChevronRightIcon size={15} className="shrink-0 text-fg-3" />
+            )}
+          </button>
+          {soulOpen ? (
+            <pre
+              id={soulId}
+              className="max-h-64 overflow-auto border-t border-line bg-pane px-3.5 py-3 font-mono text-code whitespace-pre-wrap break-words text-fg-2"
+            >
+              {mint.soul}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Hidden-character / padding security warning if anything suspicious was detected */}
+      {mint.hiddenCount || mint.collapsedPadding ? (
+        <p className="flex items-start gap-2 bg-warn/10 px-3.5 py-2.5 text-caption text-warn">
+          <ShieldAlertIcon size={14} className="mt-0.5 shrink-0" />
+          <span>
+            {mint.hiddenCount ? `${mint.hiddenCount} hidden character${mint.hiddenCount === 1 ? "" : "s"} shown as markers. ` : ""}
+            {mint.collapsedPadding ? "Long runs of blank space were shortened. " : ""}
+            Check it carefully.
+          </span>
+        </p>
+      ) : null}
+
+      {/* Explicit warning when the owner would grant Second Brain write access */}
+      {mint.vault.level === "write" ? (
+        <p className="flex items-start gap-2 border-t border-warn/25 bg-warn/10 px-3.5 py-2.5 text-callout text-warn">
+          <ShieldAlertIcon size={16} className="mt-0.5 shrink-0" />
+          <span>This bot can change notes in your Second Brain. Approve only if that is its job.</span>
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { SecondBrainSetup } from "@/components/second-brain/setup";
@@ -225,4 +225,114 @@ it("goes back step by step, and shows errors in plain words", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   expect(await screen.findByRole("heading", { name: "Your Second Brain" })).toBeTruthy();
   expect(screen.getByRole("radio", { name: /Organized/ }).getAttribute("aria-checked")).toBe("true"); // the choice is kept
+});
+
+const WAITING_HELPERS = [
+  { id: "ada", name: "Ada", roleType: "researcher", roleLabel: "Researcher", vaultAsked: "read" as const, currentVault: "none" as const },
+  { id: "vera", name: "Vera", roleType: "writer", roleLabel: "Writer", vaultAsked: "write" as const, currentVault: "none" as const },
+];
+
+it("lists waiting helpers after setup with changeable levels, and 'Not now' makes zero grant calls", async () => {
+  const calls = route({
+    "second-brain": (body) =>
+      body.mode
+        ? { ok: true, path: body.path, mode: body.mode, format: "para", created: ["00 Inbox/", "AGENTS.md"], kept: [], next_prompt: "", waiting_helpers: WAITING_HELPERS }
+        : STATUS,
+    "second-brain/inspect": (body) => folder({ path: body.path, exists: false, empty: true, choices: ["new"], plans: { new: PLAN } }),
+  });
+
+  render(<SecondBrainSetup />);
+  await chooseFormat("Organized", "Start a new Second Brain");
+  fireEvent.click(await screen.findByRole("button", { name: "Check this folder" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create my Second Brain" }));
+  await screen.findByRole("heading", { name: "Your Second Brain is ready" });
+
+  const card = screen.getByRole("region", { name: "Helpers waiting for Second Brain access" });
+  expect(within(card).getByText("Ada")).toBeTruthy();
+  expect(within(card).getByText("Researcher")).toBeTruthy();
+  expect(within(card).getByText("Asked for Read")).toBeTruthy();
+  expect(within(card).getByText("Vera")).toBeTruthy();
+  expect(within(card).getByText("Writer")).toBeTruthy();
+  expect(within(card).getByText("Asked for Write")).toBeTruthy();
+
+  // Zero grant calls before owner clicks anything
+  expect(calls.filter((c) => c.path.includes("fleet/vault"))).toHaveLength(0);
+
+  // Clicking Not now makes zero grant calls and keeps helpers at None
+  fireEvent.click(within(card).getByRole("button", { name: "Not now" }));
+  expect(calls.filter((c) => c.path.includes("fleet/vault"))).toHaveLength(0);
+  expect(screen.getByText(/Kept waiting helpers at None for now/i)).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Helpers waiting for Second Brain access" })).toBeNull();
+});
+
+it("applies only the owner's chosen non-None levels with owner_confirmed: true on Confirm access", async () => {
+  const calls = route({
+    "second-brain": (body) =>
+      body.mode
+        ? { ok: true, path: body.path, mode: body.mode, format: "para", created: ["00 Inbox/", "AGENTS.md"], kept: [], next_prompt: "", waiting_helpers: WAITING_HELPERS }
+        : STATUS,
+    "second-brain/inspect": (body) => folder({ path: body.path, exists: false, empty: true, choices: ["new"], plans: { new: PLAN } }),
+    "bridge/fleet/vault": (body) => ({ ok: true, vault: body.level }),
+  });
+
+  render(<SecondBrainSetup />);
+  await chooseFormat("Organized", "Start a new Second Brain");
+  fireEvent.click(await screen.findByRole("button", { name: "Check this folder" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create my Second Brain" }));
+  await screen.findByRole("heading", { name: "Your Second Brain is ready" });
+
+  const adaGroup = screen.getByRole("radiogroup", { name: "Second Brain access for Ada" });
+  const veraGroup = screen.getByRole("radiogroup", { name: "Second Brain access for Vera" });
+  expect(within(adaGroup).getByRole("radio", { name: "Read" }).getAttribute("aria-checked")).toBe("true");
+  expect(within(veraGroup).getByRole("radio", { name: "Write" }).getAttribute("aria-checked")).toBe("true");
+
+  // Owner lowers Vera from Write -> None, raises Ada from Read -> Write
+  fireEvent.click(within(veraGroup).getByRole("radio", { name: "None" }));
+  fireEvent.click(within(adaGroup).getByRole("radio", { name: "Write" }));
+  expect(calls.filter((c) => c.path === "bridge/fleet/vault")).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Confirm access" }));
+  await screen.findByRole("status", { name: "Second Brain access updated" });
+
+  // Only Ada (non-None) received a grant call with owner_confirmed: true; Vera stayed at None with zero calls
+  const vaultCalls = calls.filter((c) => c.path === "bridge/fleet/vault");
+  expect(vaultCalls).toHaveLength(1);
+  expect(vaultCalls[0].body).toEqual({ profile: "ada", level: "write", owner_confirmed: true });
+  expect(screen.getByText(/Ada:/)).toBeTruthy();
+  expect(screen.getByText(/Vera:/)).toBeTruthy();
+});
+
+it("keeps already-granted helpers applied and retries only failed helpers on partial error", async () => {
+  let veraAttempts = 0;
+  const calls = route({
+    "second-brain": (body) =>
+      body.mode
+        ? { ok: true, path: body.path, mode: body.mode, format: "para", created: ["00 Inbox/", "AGENTS.md"], kept: [], next_prompt: "", waiting_helpers: WAITING_HELPERS }
+        : STATUS,
+    "second-brain/inspect": (body) => folder({ path: body.path, exists: false, empty: true, choices: ["new"], plans: { new: PLAN } }),
+    "bridge/fleet/vault": (body) => {
+      if (body.profile === "vera") {
+        veraAttempts += 1;
+        if (veraAttempts === 1) return { ok: false, error: "Temporary bridge error." };
+      }
+      return { ok: true, vault: body.level };
+    },
+  });
+
+  render(<SecondBrainSetup />);
+  await chooseFormat("Organized", "Start a new Second Brain");
+  fireEvent.click(await screen.findByRole("button", { name: "Check this folder" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create my Second Brain" }));
+  await screen.findByRole("heading", { name: "Your Second Brain is ready" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Confirm access" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Vera: Temporary bridge error\./);
+  expect(calls.filter((c) => c.path === "bridge/fleet/vault")).toHaveLength(2);
+
+  // Retrying Confirm access only retries Vera, not Ada
+  fireEvent.click(screen.getByRole("button", { name: "Confirm access" }));
+  await screen.findByRole("status", { name: "Second Brain access updated" });
+  const vaultCalls = calls.filter((c) => c.path === "bridge/fleet/vault");
+  expect(vaultCalls).toHaveLength(3);
+  expect(vaultCalls[2].body).toEqual({ profile: "vera", level: "write", owner_confirmed: true });
 });

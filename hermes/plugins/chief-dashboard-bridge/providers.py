@@ -624,6 +624,37 @@ def _effort_text(value: Any) -> str:
     return "none" if text in ("false", "disabled", "off") else text
 
 
+def provider_label(slug: str) -> str:
+    """Friendly display name for a connected provider slug (never secrets); falls back to the slug."""
+    slug = (slug or "").strip()
+    if not slug:
+        return ""
+    lower = slug.lower()
+    try:
+        for group in connected_models().get("groups") or []:
+            gp = str(group.get("provider") or "")
+            if gp == slug or gp.lower() == lower:
+                name = str(group.get("name") or "").strip()
+                if name:
+                    return name
+    except Exception:
+        pass
+    return slug
+
+
+def supported_efforts(slug: str, model: str) -> list[str]:
+    """Reasoning effort levels accepted for `(slug, model)` on the chief's route."""
+    fallback: list[str] = list(EFFORTS)
+    with chief_config_scope():
+        try:
+            from agent.reasoning_effort import route_supported_efforts
+
+            levels: list[str] = [str(lvl) for lvl in route_supported_efforts(slug, model) if lvl in EFFORTS]
+        except Exception:
+            levels = list(fallback)
+    return levels or fallback
+
+
 def effort(home: Path | None = None) -> dict[str, Any]:
     """How hard a profile's current model thinks: its own setting (per model), else the profile's, else the
     provider's default; and the levels its route takes."""

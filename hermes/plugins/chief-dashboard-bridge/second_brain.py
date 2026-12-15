@@ -397,6 +397,16 @@ def status(profile: str = "chief") -> dict[str, Any]:
     }
 
 
+def configured(profile: str = "chief") -> bool:
+    """True when `profile` has a Second Brain folder configured and present on disk."""
+    try:
+        home = _profile_home(profile)
+        path = _env_paths(home).get("OBSIDIAN_VAULT_PATH") or ""
+    except Exception:
+        return False
+    return bool(path) and Path(path).is_dir()
+
+
 # ---------------------------------------------------------------- inspect
 
 
@@ -668,7 +678,62 @@ def _auto_load(home: Path) -> bool:
         if SKILL_DIR[1] in current:
             return False
         save_config_value("skills.auto_load", current + [SKILL_DIR[1]])
+    data.forget_yaml(home / "config.yaml")
     return True
+
+
+def _unauto_load(home: Path) -> bool:
+    """Remove `second-brain` from `skills.auto_load`, preserving every other auto-loaded skill."""
+    from cli import save_config_value
+    from hermes_cli.config import load_config
+
+    with persona.profile_scope(home):
+        skills = (load_config() or {}).get("skills")
+        current = list((skills or {}).get("auto_load") or []) if isinstance(skills, dict) else []
+        if SKILL_DIR[1] not in current:
+            return False
+        save_config_value("skills.auto_load", [s for s in current if s != SKILL_DIR[1]])
+    data.forget_yaml(home / "config.yaml")
+    return True
+
+
+def _remove_generated_skills(home: Path, *, include_read: bool = False) -> list[str]:
+    """Remove app-shared Second Brain skills from a helper (`second-brain-writes`, wiki routine skills, and when
+    `include_read=True`, `second-brain` itself). Owner-authored skills are never removed."""
+    skills = home / "skills"
+    record_path = skills / GENERATED_RECORD
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        record = record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        record = {}
+    targets: list[tuple[str, str]] = [WRITES_DIR, *(("note-taking", name) for name in WIKI_SKILLS)]
+    if include_read:
+        targets.insert(0, SKILL_DIR)
+    removed: list[str] = []
+    record_changed = False
+    for category, name in targets:
+        rel = f"{category}/{name}/SKILL.md"
+        target = skills / category / name / "SKILL.md"
+        if target.is_file():
+            try:
+                head = target.read_text(encoding="utf-8", errors="replace")[:800]
+            except OSError:
+                head = ""
+            if rel in record or _GENERATED_NOTE in head or "author: Chief Command Center" in head:
+                target.unlink(missing_ok=True)
+                removed.append(rel)
+                for folder in (target.parent, target.parent.parent):
+                    try:
+                        folder.rmdir()
+                    except OSError:
+                        pass
+        if rel in record:
+            record.pop(rel, None)
+            record_changed = True
+    if record_changed:
+        _atomic_write(record_path, json.dumps(record, indent=2, sort_keys=True) + "\n")
+    return removed
 
 
 def _wiki_path(home: Path, vault: Path, fmt: str) -> None:
@@ -801,14 +866,29 @@ def _lock_shared(bot_home: Path, names: list[str]) -> None:
         logger.warning("Second Brain: couldn't lock the shared skills for %s", Path(bot_home).name, exc_info=True)
 
 
+def _unlock_shared(bot_home: Path, names: list[str]) -> None:
+    """Unlock shared toolkit skills in a helper's own record when they are no longer shared with it."""
+    if not names:
+        return
+    try:
+        from tools.skill_usage import get_record, set_locked
+
+        with persona.profile_scope(bot_home):
+            for name in names:
+                if get_record(name).get("locked"):
+                    set_locked(name, False)
+    except Exception:
+        logger.warning("Second Brain: couldn't unlock shared skills for %s", Path(bot_home).name, exc_info=True)
+
+
 def share_with(bot_home: Path, profile: str = "chief", level: str | None = None) -> bool:
     """Give a bot the owner's Second Brain. False when no Second Brain is set up yet (or the level is `none`).
 
     A helper minted with a role pack has a level in its mint record (`level` overrides it): `read` gets the
-    `second-brain` skill (auto-loaded) and the toolkit's read-side skills, `write` adds the `second-brain-writes` gate
-    and the rest of the toolkit. Each shared skill is its own `skills.external_dirs` entry (never the whole toolkit),
-    and locked in the helper's scope. A bot made before levels keeps what it always had: the skill, the write gate and
-    the chief's whole toolkit."""
+    `second-brain` skill (auto-loaded) and the toolkit's read-side skills (removing any write-side skills when
+    lowering from `write`), `write` adds the `second-brain-writes` gate and the rest of the toolkit. Each shared skill
+    is its own `skills.external_dirs` entry (never the whole toolkit), and locked in the helper's scope. A bot made
+    before levels keeps what it always had: the skill, the write gate and the chief's whole toolkit."""
     home = _profile_home(profile)
     bot_home = Path(bot_home)
     if level is None:
@@ -837,17 +917,94 @@ def share_with(bot_home: Path, profile: str = "chief", level: str | None = None)
                 save_config_value("skills.external_dirs", external + [toolkit])
         else:
             root = toolkit_dir(home).resolve(strict=False)
-            kept = [e for e in external if not _under(e, root)]
+            own_root = (home / "skills" / TOOLKIT).resolve(strict=False)
+            kept = [e for e in external if not _under(e, root) and not _under(e, own_root)]
             wanted = kept + [str(shared[n]) for n in names]
             if wanted != external:
                 save_config_value("skills.external_dirs", wanted)
+    data.forget_yaml(bot_home / "config.yaml")
     _wiki_path(bot_home, Path(vault), fmt)
     install_skill(bot_home, Path(vault), fmt, rules, extras=None if level != "read" else False, writes=level != "read")
+    if level == "read":
+        _remove_generated_skills(bot_home, include_read=False)
+        extra_locked = sorted(set(shared) - set(names))
+        if extra_locked:
+            _unlock_shared(bot_home, extra_locked)
     _auto_load(bot_home)
     protect_instructions(bot_home)
     if level:
         _lock_shared(bot_home, names)
     return True
+
+
+def unshare_with(bot_home: Path, profile: str = "chief") -> bool:
+    """Remove Second Brain sharing from a helper (idempotent): drops `OBSIDIAN_VAULT_PATH` and `WIKI_PATH` from its
+    `.env` (preserving all other keys), removes toolkit entries from `skills.external_dirs`, removes `second-brain`
+    from `skills.auto_load`, removes app-shared Second Brain skills, and unlocks shared toolkit skills."""
+    home = _profile_home(profile)
+    bot_home = Path(bot_home)
+    if bot_home.resolve() == home.resolve():
+        return False
+    from cli import save_config_value
+    from hermes_cli.config import load_config, load_env, remove_env_value
+
+    with persona.profile_scope(bot_home):
+        env = load_env() or {}
+        for key in ("OBSIDIAN_VAULT_PATH", "WIKI_PATH"):
+            if key in env:
+                remove_env_value(key)
+        skills = (load_config() or {}).get("skills")
+        skills = skills if isinstance(skills, dict) else {}
+        external = [str(e) for e in skills.get("external_dirs") or []]
+        root = toolkit_dir(home).resolve(strict=False)
+        own_root = (home / "skills" / TOOLKIT).resolve(strict=False)
+        kept = [e for e in external if not _under(e, root) and not _under(e, own_root)]
+        if kept != external:
+            save_config_value("skills.external_dirs", kept)
+    data.forget_yaml(bot_home / "config.yaml")
+    _unauto_load(bot_home)
+    _remove_generated_skills(bot_home, include_read=True)
+    shared = toolkit_skills(profile)
+    if shared:
+        _unlock_shared(bot_home, sorted(shared))
+    return True
+
+
+def waiting_helpers() -> list[dict[str, Any]]:
+    """Active minted helpers whose birth approval asked for Second Brain access (`vaultAsked` read/write) while no
+    Second Brain was configured yet (`vault == 'none'` and not yet explicitly confirmed). Returned by `setup()` so the
+    owner confirms or declines each one — never auto-granted."""
+    from . import role_packs
+
+    rec_dir = role_packs.records_dir()
+    if not rec_dir.is_dir():
+        return []
+    pdir = data.profiles_dir()
+    out: list[dict[str, Any]] = []
+    for path in sorted(rec_dir.glob("*.json")):
+        rec = role_packs.read_record(path.stem)
+        if not rec:
+            continue
+        helper_id = str(rec.get("id") or "")
+        if not helper_id or helper_id == "chief":
+            continue
+        helper_home = pdir / helper_id
+        if not helper_home.is_dir() or data.named_profile_is_deleted(helper_home):
+            continue
+        current = str(rec.get("vault") or "none")
+        asked = str(rec.get("vaultAsked") or "none")
+        if current == "none" and asked in ("read", "write") and not rec.get("vaultUpdatedAt"):
+            out.append(
+                {
+                    "id": helper_id,
+                    "name": str(rec.get("displayName") or helper_id),
+                    "roleType": str(rec.get("roleType") or ""),
+                    "roleLabel": str(rec.get("roleLabel") or ""),
+                    "vaultAsked": asked,
+                    "currentVault": current,
+                }
+            )
+    return out
 
 
 def _share_with_team(profile: str = "chief") -> list[str]:
@@ -1323,6 +1480,7 @@ def setup(
         "created": created,
         "kept": kept,
         "next_prompt": prompt,
+        "waiting_helpers": waiting_helpers(),
     }
 
 

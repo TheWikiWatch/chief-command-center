@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { BotFace, faceProps } from "@/components/bot-face";
+import { RolePackStarterPicker } from "@/components/fleet/fleet-side";
 import { RoutinesTab } from "@/components/fleet/routines-tab";
 import { CircleAlertIcon, CircleCheckIcon, PlusIcon, UsersIcon } from "@/components/icons";
 import { Segmented } from "@/components/ui/controls";
@@ -203,46 +204,65 @@ export function TeamBody({ people = [], onAskChief }: { people?: Person[]; onAsk
     }
   }
 
+  async function askChief(prompt: string, clearNeed = false) {
+    setAsking(true);
+    setNote(null);
+    try {
+      await onAskChief(prompt);
+      if (clearNeed) setNeed("");
+    } catch (e) {
+      setNote({ tone: "error", text: friendlyError(e, `Couldn't reach ${assistant}.`) });
+    } finally {
+      setAsking(false);
+    }
+  }
+
   return (
     <div className="space-y-6 px-4 pb-10 pt-3">
-      <section className="space-y-2">
+      <section className="space-y-3">
         <h3 className="flex items-center gap-2 text-body font-medium text-fg">
           <PlusIcon size={16} className="text-fg-3" />
           Propose a specialist
         </h3>
         <p className="text-callout text-fg-3">
-          Describe the recurring work. {assistant} will ask a few questions and show you a draft before creating the bot.
+          Pick a role pack or describe the recurring work. {assistant} will ask a few questions and show you a draft before creating the bot.
           New bots can inherit your model provider access, and can read your Second Brain (writing to it only if you tick it when you approve). Their requests may use paid credits.
         </p>
-        <label htmlFor={fieldId} className="sr-only">
-          What should the new specialist do?
-        </label>
-        <textarea
-          id={fieldId}
-          rows={3}
-          value={need}
-          onChange={(e) => setNeed(e.target.value)}
-          placeholder="e.g. Keep an eye on my supplier invoices and flag anything odd"
-          className={field({ extra: "w-full resize-none py-2" })}
-        />
-        <button
-          type="button"
-          disabled={!need.trim() || asking}
-          onClick={async () => {
-            setAsking(true);
-            try {
-              await onAskChief(`I'd like a new specialist for this. ${need.trim()}\n\nPlease use your fleet-builder skill. Interview me (role type, what it's for and not for, how we'll know its work is done, its first job), then show me the draft SOUL, provider, possible costs and its Second Brain access for approval before you mint anything.`);
-              setNeed("");
-            } catch (e) {
-              setNote({ tone: "error", text: friendlyError(e, `Couldn't reach ${assistant}.`) });
-            } finally {
-              setAsking(false);
+        <div className="space-y-1.5">
+          <p className="text-caption font-medium text-fg-2">Start from a role pack</p>
+          <RolePackStarterPicker
+            disabled={asking}
+            columns="responsive"
+            onPick={(starter) => void askChief(starter.ask)}
+          />
+        </div>
+        <div className="space-y-2">
+          <p className="text-caption font-medium text-fg-2">Or describe the job yourself</p>
+          <label htmlFor={fieldId} className="sr-only">
+            What should the new specialist do?
+          </label>
+          <textarea
+            id={fieldId}
+            rows={3}
+            value={need}
+            onChange={(e) => setNeed(e.target.value)}
+            placeholder="e.g. Keep an eye on my supplier invoices and flag anything odd"
+            className={field({ extra: "w-full resize-none py-2" })}
+          />
+          <button
+            type="button"
+            disabled={!need.trim() || asking}
+            onClick={() =>
+              void askChief(
+                `I'd like a new specialist for this. ${need.trim()}\n\nPlease use your fleet-builder skill. Interview me (role type, what it's for and not for, how we'll know its work is done, its first job), then show me the draft SOUL, provider, possible costs and its Second Brain access for approval before you mint anything.`,
+                true,
+              )
             }
-          }}
-          className={btn("primary", "md", "w-full")}
-        >
-          {asking ? "Sending…" : `Ask ${assistant}`}
-        </button>
+            className={btn("primary", "md", "w-full")}
+          >
+            {asking ? "Sending…" : `Ask ${assistant}`}
+          </button>
+        </div>
       </section>
 
       {roster.length ? (

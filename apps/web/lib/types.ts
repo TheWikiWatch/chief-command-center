@@ -110,6 +110,23 @@ export function hasMintDetails(
   return Boolean(formatRoleType(item.roleType, item.roleLabel) || formatBornDate(item.bornAt) || formatProbation(item.probation));
 }
 
+/** A role-pack helper's Second Brain access level. */
+export type VaultLevel = "none" | "read" | "write";
+
+export const VAULT_LEVELS: readonly VaultLevel[] = ["none", "read", "write"] as const;
+
+export const VAULT_LEVEL_LABELS: Record<VaultLevel, string> = {
+  none: "None",
+  read: "Read",
+  write: "Write",
+};
+
+export const VAULT_LEVEL_DESCRIPTIONS: Record<VaultLevel, string> = {
+  none: "Cannot see or change notes in your Second Brain.",
+  read: "Can read notes in your Second Brain, cannot change them, and its terminal stays off.",
+  write: "Can read and change notes in your Second Brain.",
+};
+
 /** What a role-pack helper got at birth (bridge `role_packs.setup_view`), for its drawer. */
 export type HelperSetup = {
   roleType: string;
@@ -118,7 +135,11 @@ export type HelperSetup = {
   probation: Probation;
   firstJob: string;
   acceptance: string[];
-  vault: "none" | "read" | "write";
+  vault: VaultLevel;
+  /** The level asked for at birth (used when the Second Brain wasn't configured yet). */
+  vaultAsked?: VaultLevel;
+  /** Whether Chief has an existing Second Brain folder configured right now. */
+  vaultConfigured?: boolean;
   pinned: string[];
   /** The toolsets its role left out; `off` is whether it is still left out (the owner can add each back). `warning`:
    * what adding it back allows (the terminal for a helper with read-only Second Brain access). */
