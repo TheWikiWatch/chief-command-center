@@ -596,7 +596,15 @@ def phase_first_card() -> None:
             if isinstance(pid, int) and harness.pid_alive(pid):
                 harness.stop_pid(pid, timeout=10.0)
 
-    check(f"researcher: first card ran end to end ({outcome.get('mode')})", outcome.get("ok") is True, outcome)
+    mode = str(outcome.get("mode") or "")
+    run_label = str(outcome.get("mode_label") or harness.first_card_mode_label(mode))
+    breakaway_env = os.environ.get("COMPAT_WINDOWS_BREAKAWAY_AVAILABLE") or "unset"
+    check(
+        f"first-card run mode: {run_label} (transport={mode}, host_breakaway={breakaway_env})",
+        mode in ("gateway", "in_process_fallback") and run_label in ("breakaway", "fallback"),
+        outcome,
+    )
+    check(f"researcher: first card ran end to end ({mode})", outcome.get("ok") is True, outcome)
     check(
         "researcher: helper called the local test model and kanban_complete",
         int(outcome.get("worker_calls") or 0) >= 1 and int(outcome.get("complete_tool_calls") or 0) >= 1,

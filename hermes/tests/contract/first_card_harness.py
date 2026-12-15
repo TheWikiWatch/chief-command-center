@@ -41,6 +41,11 @@ HANDOFF_SUMMARY = "Done: sources attached; both acceptance checks pass."
 BREAKAWAY_MARKER = "windows_breakaway_unavailable"
 
 
+def first_card_mode_label(mode: object) -> str:
+    """Map ``run_first_card_e2e``'s transport mode to the contract log label (``breakaway`` or ``fallback``)."""
+    return "breakaway" if mode == "gateway" else "fallback"
+
+
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -1069,7 +1074,12 @@ def run_first_card_e2e(
         surviving_pids = _cleanup_after_gateway()
 
     if gateway_outcome is not None:
-        return {**gateway_outcome, "started_pids": sorted(started_pids), "surviving_pids": surviving_pids}
+        return {
+            **gateway_outcome,
+            "mode_label": first_card_mode_label(gateway_outcome.get("mode")),
+            "started_pids": sorted(started_pids),
+            "surviving_pids": surviving_pids,
+        }
 
     # Documented TEST-ONLY in-process fallback (never used in production).
     if fallback_runner is None:
@@ -1077,6 +1087,7 @@ def run_first_card_e2e(
         return {
             "ok": False,
             "mode": "gateway",
+            "mode_label": first_card_mode_label("gateway"),
             "card_id": card_id,
             "status": (state.get("task") or {}).get("status") or "",
             "spawned": spawned,
@@ -1097,6 +1108,7 @@ def run_first_card_e2e(
     return {
         "ok": ok,
         "mode": "in_process_fallback",
+        "mode_label": first_card_mode_label("in_process_fallback"),
         "card_id": card_id,
         "status": status,
         "spawned": spawned,
