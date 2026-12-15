@@ -526,6 +526,11 @@ function Done({
       {result.own_rules && result.routines_on === false ? (
         <p className="text-callout text-fg-3">The scheduled routines are off; turn on the ones you want in Settings, then Second Brain.</p>
       ) : null}
+      {result.mode === "new" && ask && onAskChief ? (
+        <p className="text-callout text-fg-3">
+          Answer 3 quick questions in chat so {assistant} can fill in <span className="font-mono text-code">CRITICAL_FACTS.md</span> instead of blank placeholders.
+        </p>
+      ) : null}
       {ask && onAskChief ? (
         <button
           type="button"
@@ -549,7 +554,9 @@ function Done({
                 ? `Ask ${assistant} to read its rules`
                 : result.mode === "reorganize"
                   ? `Ask ${assistant} for a move plan`
-                  : `Ask ${assistant} to describe my folders`}
+                  : result.mode === "new"
+                    ? "Personalize my Second Brain"
+                    : `Ask ${assistant} to describe my folders`}
         </button>
       ) : null}
       {asked === "failed" ? <ErrorLine text={`Couldn't reach ${assistant}. You can ask in chat any time.`} /> : null}

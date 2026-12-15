@@ -246,7 +246,9 @@ class SetupTests(SecondBrainTestCase):
         self.assertEqual((result["format"], result["rules"], result["own_rules"], result["routines_on"]), ("para", "AGENTS.md", False, True))
         self.assertEqual(sorted(result["created"]), sorted([f + "/" for f in manifest["folders"]] + manifest["files"]))
         self.assertEqual(result["kept"], [])
-        self.assertEqual(result["next_prompt"], "")
+        self.assertEqual(result["next_prompt"], second_brain._NEW_PROMPT)
+        self.assertIn("CRITICAL_FACTS.md", result["next_prompt"])
+        self.assertIn("3 short questions", result["next_prompt"])
         facts = (self.vault / "CRITICAL_FACTS.md").read_text(encoding="utf-8")
         self.assertIn("date: 2026-03-01", facts)
         self.assertNotIn("{{", facts)
@@ -350,6 +352,36 @@ class SetupTests(SecondBrainTestCase):
         self.assertEqual((result["rules"], result["own_rules"], result["routines_on"], result["created"]), ("AGENTS.md", True, False, []))
         self.assertIn("AGENTS.md", result["next_prompt"])
         self.assertEqual(sorted(p.name for p in self.vault.iterdir()), ["AGENTS.md", "Notes.md"])
+
+    def test_next_prompt_seeds_new_vault_and_keeps_existing_modes_intact(self):
+        for fmt in ("para", "wiki"):
+            fresh = self.vault.parent / f"fresh-{fmt}"
+            with self.subTest(mode="new", fmt=fmt):
+                made = second_brain.setup(str(fresh), "new", fmt=fmt, today=date(2026, 3, 1))
+                prompt = made["next_prompt"]
+                self.assertEqual(prompt, second_brain._NEW_PROMPT)
+                self.assertIn("CRITICAL_FACTS.md", prompt)
+                self.assertIn("3 short questions", prompt)
+                self.assertIn("(1)", prompt)
+                self.assertIn("(2)", prompt)
+                self.assertIn("(3)", prompt)
+
+        for fmt, expected_keep, expected_reorg in (
+            ("para", second_brain._KEEP_PROMPT, second_brain._REORGANIZE_PROMPT),
+            ("wiki", second_brain._KEEP_PROMPT_WIKI, second_brain._REORGANIZE_PROMPT_WIKI),
+        ):
+            keep_dir = self.vault.parent / f"existing-keep-{fmt}"
+            keep_dir.mkdir()
+            (keep_dir / "Notes.md").write_text("# Notes\n", encoding="utf-8")
+            with self.subTest(mode="keep", fmt=fmt):
+                kept = second_brain.setup(str(keep_dir), "keep", fmt=fmt, today=date(2026, 3, 1))
+                self.assertEqual(kept["next_prompt"], expected_keep)
+            reorg_dir = self.vault.parent / f"existing-reorg-{fmt}"
+            reorg_dir.mkdir()
+            (reorg_dir / "Notes.md").write_text("# Notes\n", encoding="utf-8")
+            with self.subTest(mode="reorganize", fmt=fmt):
+                reorg = second_brain.setup(str(reorg_dir), "reorganize", fmt=fmt, today=date(2026, 3, 1))
+                self.assertEqual(reorg["next_prompt"], expected_reorg)
 
 
 class CriticalFactsTests(SecondBrainTestCase):

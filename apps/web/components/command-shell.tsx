@@ -550,6 +550,8 @@ export function CommandShell() {
       onApprovalUpdate={approvalFromChat}
       onOpenSettings={openSettings}
       onOpenStatus={openStatus}
+      missingModel={onboarding.missingModel}
+      onConnectModel={onboarding.reopen}
     />
     </SurfaceErrorBoundary>
   );

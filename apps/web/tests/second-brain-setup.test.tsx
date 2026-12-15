@@ -73,6 +73,27 @@ it("asks for the format first, explaining each, then creates a new Second Brain 
   expect(screen.queryByRole("button", { name: /Ask .* to/ })).toBeNull();
 });
 
+it("offers to personalize a new Second Brain and sends the kickoff prompt to chat", async () => {
+  const kickoff =
+    "I've just set up my new Second Brain. Please help me personalize CRITICAL_FACTS.md by asking me 3 short questions: (1) my role and what I'm focused on right now, (2) my active projects or top priorities, and (3) how I like you to communicate and organize notes. Once I answer, save a concise summary into CRITICAL_FACTS.md.";
+  route({
+    "second-brain": (body) =>
+      body.mode ? { ok: true, path: body.path, mode: body.mode, format: "para", created: ["00 Inbox/", "AGENTS.md", "CRITICAL_FACTS.md"], kept: [], next_prompt: kickoff } : STATUS,
+    "second-brain/inspect": (body) => folder({ path: body.path, exists: false, empty: true, choices: ["new"], plans: { new: PLAN } }),
+  });
+  const ask = vi.fn(async () => undefined);
+  render(<SecondBrainSetup onAskChief={ask} />);
+  await chooseFormat("Organized", "Start a new Second Brain");
+  fireEvent.click(await screen.findByRole("button", { name: "Check this folder" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create my Second Brain" }));
+  await screen.findByRole("heading", { name: "Your Second Brain is ready" });
+  expect(screen.getByText(/CRITICAL_FACTS\.md/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /describe my folders/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Personalize my Second Brain" }));
+  await waitFor(() => expect(ask).toHaveBeenCalledWith(kickoff));
+  expect(await screen.findByRole("button", { name: /will reply in chat/ })).toBeTruthy();
+});
+
 it("creates an agent-first wiki and says how to capture into it", async () => {
   const calls = route({
     "second-brain": (body) =>

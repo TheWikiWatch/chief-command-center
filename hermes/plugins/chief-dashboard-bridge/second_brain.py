@@ -143,6 +143,13 @@ manual, `index.md`, `log.md`, `CRITICAL_FACTS.md`, the `drop/` folder, the board
 <!-- Chief: add a row to the Folder Map below for each of the owner's existing folders (what kind of note lives
      there), and ask the owner to review the rows before saving them. -->"""
 
+_NEW_PROMPT = (
+    "I've just set up my new Second Brain. Please help me personalize CRITICAL_FACTS.md by asking me 3 short "
+    "questions: (1) my role and what I'm focused on right now, (2) my active projects or top priorities, and "
+    "(3) how I like you to communicate and organize notes. Once I answer, save a concise summary into "
+    "CRITICAL_FACTS.md."
+)
+
 _KEEP_PROMPT_WIKI = (
     "I've connected my existing notes folder as my Second Brain in the agent-first wiki format and kept my "
     "folders as they are. Please look around it, then draft Folder Map rows in _CLAUDE.md for my existing "
@@ -1299,8 +1306,12 @@ def setup(
         prompt = _ADOPT_PROMPT.format(rules=rules)
     elif mode == "keep":
         prompt = _KEEP_PROMPT_WIKI if fmt == "wiki" else _KEEP_PROMPT
+    elif mode == "reorganize":
+        prompt = _REORGANIZE_PROMPT_WIKI if fmt == "wiki" else _REORGANIZE_PROMPT
+    elif mode == "new":
+        prompt = _NEW_PROMPT
     else:
-        prompt = (_REORGANIZE_PROMPT_WIKI if fmt == "wiki" else _REORGANIZE_PROMPT) if mode == "reorganize" else ""
+        prompt = ""
     return {
         "ok": True,
         "path": str(path),

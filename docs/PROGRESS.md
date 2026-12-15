@@ -2,6 +2,8 @@
 
 ## 2026-12-14 · Unreleased (0.1.63)
 
+Fresh-install onboarding now offers **Models on this PC** (Hermes's one-click managed local models) directly inside model setup, keeps a calm **Connect a model** guardrail bar in Chat after **Set up later** until a model is ready, swaps empty-chat prompts to fresh-install suggestions when no helpers exist yet, and offers a **Personalize my Second Brain** 3-question kickoff prompt after creating a new Second Brain so Chief can seed `CRITICAL_FACTS.md` instead of leaving blank placeholders.
+
 Newly minted role-pack helpers now start with `gateway.standalone: true` and `kanban.dispatch_in_gateway: false` in their own config so their first job runs in isolation without folding the host gateway or dispatching sibling helpers' cards, and app updates backfill those keys only for existing minted worker-mode helpers whose owner hasn't set them (leaving older helpers untouched). First cards now carry a bounded 8-turn goal budget and subscribe Chief's Command Center chat (`command_center`, `notify+wake`) so you hear when a new helper finishes or blocks, proven in `run_mint_e2e_contract.py` without any test-only gateway isolation shim.
 
 ## 2026-12-14 · Unreleased (Item 7)

@@ -2,7 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { ArrowLeftIcon, CircleAlertIcon, CircleCheckIcon, ChevronDownIcon, SearchIcon, TerminalIcon, ZapIcon } from "@/components/icons";
+import { ArrowLeftIcon, CircleAlertIcon, CircleCheckIcon, ChevronDownIcon, HardDriveIcon, SearchIcon, TerminalIcon, ZapIcon } from "@/components/icons";
+import { LocalModelsGroup } from "@/components/settings/local-models";
+import { modelsChanged } from "@/lib/app-events";
 import { setup, sortProviders, type Catalog, type ProviderRow, type SetupStatus } from "@/lib/setup-client";
 import { field } from "@/components/ui/field";
 import { btn } from "@/components/ui/button";
@@ -10,10 +12,11 @@ import { friendlyError } from "@/lib/request";
 
 type Stage =
   | { name: "choose" }
+  | { name: "local" }
   | { name: "key"; provider: ProviderRow }
   | { name: "model"; provider: ProviderRow; models: string[]; recommended: string }
   | { name: "endpoint" }
-  | { name: "done"; provider: string; model: string; reply: string }
+  | { name: "done"; provider: string; model: string; reply: string; local?: boolean }
   | { name: "added"; provider: string };
 
 /**
@@ -76,6 +79,21 @@ export function ConnectModel({
     const status = await setup.status().catch(() => null);
     onDone?.(status ?? { ready: true, provider, model, error: "" });
   };
+  const finishLocal = async (modelId: string) => {
+    const status = await setup.status().catch(() => null);
+    const resolved: SetupStatus = status?.ready
+      ? status
+      : { ready: true, provider: status?.provider || "llamacpp", model: status?.model || modelId, error: "" };
+    setStage({
+      name: "done",
+      provider: !resolved.provider || resolved.provider === "llamacpp" ? "this PC" : resolved.provider,
+      model: resolved.model || modelId,
+      reply: "",
+      local: true,
+    });
+    modelsChanged();
+    onDone?.(resolved);
+  };
   const test = { testing, testError };
   const added = (provider: string) => {
     setStage({ name: "added", provider });
@@ -98,10 +116,22 @@ export function ConnectModel({
         <p className="flex items-start gap-2 text-callout text-fg-2" role="status">
           <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-ok" />
           <span>
-            {stage.reply ? `The model answered “${stage.reply}”.` : "The model answered."}
+            {stage.reply ? `The model answered “${stage.reply}”.` : stage.local ? "Your local model is ready." : "The model answered."}
             {inSettings ? "" : " You can change this any time in Settings."}
           </span>
         </p>
+      </Panel>
+    );
+  }
+  if (stage.name === "local") {
+    return (
+      <Panel
+        heading={heading}
+        title="Models on this PC"
+        subtitle="Free, private, no API key. Runs on this PC’s graphics card; needs 16 GB or more of free space."
+        onBack={() => go({ name: "choose" })}
+      >
+        <LocalModelsGroup embedded onActivated={(modelId) => void finishLocal(modelId)} />
       </Panel>
     );
   }
@@ -146,6 +176,7 @@ export function ConnectModel({
       error={loadError}
       onRetry={load}
       onPick={(provider) => go({ name: "key", provider })}
+      onLocal={!addOnly && !inSettings ? () => go({ name: "local" }) : undefined}
       onEndpoint={() => go({ name: "endpoint" })}
     />
   );
@@ -159,6 +190,7 @@ function ChooseStep({
   error,
   onRetry,
   onPick,
+  onLocal,
   onEndpoint,
 }: {
   heading: React.RefObject<HTMLHeadingElement | null>;
@@ -166,6 +198,7 @@ function ChooseStep({
   error: string;
   onRetry: () => void;
   onPick: (p: ProviderRow) => void;
+  onLocal?: () => void;
   onEndpoint: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -199,6 +232,17 @@ function ChooseStep({
             {(searching ? [...groups.featured, ...groups.more].filter(match) : groups.featured).map((p) => (
               <ProviderButton key={p.slug} provider={p} onClick={() => onPick(p)} />
             ))}
+            {onLocal && (!searching || "models on this pc local built-in offline free private llama.cpp".includes(q)) ? (
+              <li>
+                <button type="button" onClick={onLocal} className="press flex min-h-14 w-full items-center gap-3 rounded-card border border-line bg-card px-3 py-2 text-left hover:border-line-2">
+                  <HardDriveIcon className="size-5 shrink-0 text-fg-2" />
+                  <span className="min-w-0">
+                    <span className="block text-body font-medium text-fg">Models on this PC</span>
+                    <span className="block text-caption text-fg-3">Free, private, no API key. One-click built-in local model.</span>
+                  </span>
+                </button>
+              </li>
+            ) : null}
             {!searching || "local custom endpoint ollama lm studio".includes(q) ? (
               <li>
                 <button type="button" onClick={onEndpoint} className="press flex min-h-14 w-full items-center gap-3 rounded-card border border-line bg-card px-3 py-2 text-left hover:border-line-2">
