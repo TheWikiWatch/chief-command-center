@@ -102,9 +102,73 @@ class LedgerTests(unittest.TestCase):
         self.helper("nova", now - 20 * 86400, "t1", skills=("researcher-runbook", "extra-runbook"))
         (self.hermes / "profiles" / "nova" / "skills" / "helper-role" / "extra-runbook" / "SKILL.md").unlink()
         self.board([("t1", "done", "nova", None, now - 19 * 86400)], [])
-        flags = {f["id"].split(":")[0]: f for f in L.report()["flags"] if f["kind"] == "helper"}
+        report = L.report()
+        flags = {f["id"].split(":")[0]: f for f in report["flags"] if f["kind"] == "helper"}
         self.assertEqual(set(flags), {"role-skill-archived", "role-skill-unused"})
-        self.assertEqual(flags["role-skill-archived"]["skill"], "extra-runbook")
+        self.assertEqual(flags["role-skill-archived"]["skill"], "nova/helper-role/extra-runbook")
+        self.assertEqual(flags["role-skill-unused"]["skill"], "nova/helper-role/researcher-runbook")
+        [helper] = report["newHelpers"]
+        self.assertEqual(
+            helper["roleSkills"],
+            [
+                {"skill": "researcher-runbook", "loaded": False, "pinned": True, "present": True},
+                {"skill": "extra-runbook", "loaded": False, "pinned": True, "present": False},
+            ],
+        )
+
+    def test_helper_role_skill_flags_match_skills_keys_and_resolve_non_default_paths(self):
+        L = self.ledger
+        now = time.time()
+        self.helper("nova", now - 20 * 86400, "t1", skills=("researcher-runbook", "extra-runbook"))
+        self.board([("t1", "done", "nova", None, now - 19 * 86400)], [])
+        L.snapshot()
+        unused_path = self.hermes / "profiles" / "nova" / "skills" / "helper-role" / "researcher-runbook" / "SKILL.md"
+        gone_path = self.hermes / "profiles" / "nova" / "skills" / "helper-role" / "extra-runbook" / "SKILL.md"
+        unused_path.write_text("# researcher-runbook\nUpdated rule.\n", encoding="utf-8")
+        # Archiving the role skill still counts as gone (not present).
+        archived = self.hermes / "profiles" / "nova" / "skills" / ".archive" / "helper-role" / "extra-runbook" / "SKILL.md"
+        archived.parent.mkdir(parents=True, exist_ok=True)
+        gone_path.replace(archived)
+        L.snapshot()
+        report = L.report()
+        skill_keys = {s["key"] for s in report["skills"]}
+        flags = {f["id"].split(":")[0]: f for f in report["flags"] if f["kind"] == "helper"}
+        self.assertEqual(flags["role-skill-archived"]["skill"], "nova/helper-role/extra-runbook")
+        self.assertEqual(flags["role-skill-unused"]["skill"], "nova/helper-role/researcher-runbook")
+        self.assertIn(flags["role-skill-archived"]["skill"], skill_keys)
+        self.assertIn(flags["role-skill-unused"]["skill"], skill_keys)
+
+        # Asking Chief with the flag's skill key matches `skills_summary`'s `asked` lookup.
+        self.write_acks(asked={flags["role-skill-unused"]["skill"]: [time.time() - 60]})
+        unused_path.write_text("# researcher-runbook\nUpdated rule after ask.\n", encoding="utf-8")
+        L.snapshot()
+        skill_entry = next(s for s in L.report()["skills"] if s["key"] == flags["role-skill-unused"]["skill"])
+        self.assertTrue(skill_entry["changes"][0].get("requested"))
+
+        # Custom category on disk and in `written.files` (when gone before any snapshot) resolve to `<desk>/<rel>`.
+        orion = self.hermes / "profiles" / "orion"
+        (orion / "skills" / "ops" / "custom-runbook").mkdir(parents=True)
+        (orion / "skills" / "ops" / "custom-runbook" / "SKILL.md").write_text("# custom-runbook\n", encoding="utf-8")
+        (orion / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+        (self.hermes / "fleet" / "records" / "orion.json").write_text(
+            json.dumps(
+                {
+                    "id": "orion",
+                    "displayName": "Orion",
+                    "roleType": "operator",
+                    "mintedAt": now - 20 * 86400,
+                    "firstCard": {"id": "t2"},
+                    "skills": ["custom-runbook", "gone-runbook"],
+                    "pinned": ["custom-runbook", "gone-runbook"],
+                    "vault": "read",
+                    "written": {"files": ["skills/ops/custom-runbook/SKILL.md", "skills/ops/gone-runbook/SKILL.md"]},
+                }
+            ),
+            encoding="utf-8",
+        )
+        orion_flags = {f["id"].split(":")[0]: f for f in L.report()["flags"] if f["kind"] == "helper" and f.get("desk") == "orion"}
+        self.assertEqual(orion_flags["role-skill-unused"]["skill"], "orion/ops/custom-runbook")
+        self.assertEqual(orion_flags["role-skill-archived"]["skill"], "orion/ops/gone-runbook")
 
     def test_a_template_proposal_watches_the_chiefs_fleet_builder(self):
         L = self.ledger

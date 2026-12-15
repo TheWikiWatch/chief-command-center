@@ -5,7 +5,7 @@ import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { CheckIcon, ChevronRightIcon, CircleCheckIcon } from "@/components/icons";
 import { btn } from "@/components/ui/button";
-import { ackFlag, flagMessage, type Flag } from "@/lib/fleet-health";
+import { ackFlag, flagMessage, resolveSkillKey, type Flag, type SkillSummary } from "@/lib/fleet-health";
 import { SPRING } from "@/lib/motion";
 import { showToast } from "@/lib/toast-store";
 import { useAssistantName } from "@/lib/identity";
@@ -21,11 +21,13 @@ const holds = (f: Flag) => (f.evidenceAt === null ? "Hidden for a week" : "Hidde
 
 export function FlagRow({
   flag: f,
+  skills,
   onShowSkill,
   onSendToChief,
   onMoved,
 }: {
   flag: Flag;
+  skills?: SkillSummary[];
   onShowSkill: (key: string) => void;
   onSendToChief?: (text: string) => Promise<void>;
   onMoved?: (flag: Flag, move: FlagMove) => void;
@@ -33,6 +35,7 @@ export function FlagRow({
   const assistant = useAssistantName();
   const [busy, setBusy] = useState<"" | "fine" | "ask">("");
   const message = flagMessage(f);
+  const skillTarget = skills ? resolveSkillKey(skills, f.skill, f.desk) : f.skill || null;
 
   async function fine() {
     setBusy("fine");
@@ -64,7 +67,7 @@ export function FlagRow({
     onMoved?.(f, "hide");
     showToast({
       title: `Sent to ${assistant}`,
-      body: "Its tidy-up won't count against the skill.",
+      body: f.skill ? "Its tidy-up won't count against the skill." : `${holds(f)}.`,
       tone: "ok",
       icon: "check",
     });
@@ -78,8 +81,8 @@ export function FlagRow({
           <p className="text-body font-medium text-fg">{f.title}</p>
           {f.detail ? <p className="mt-0.5 text-caption text-fg-3">{f.detail}</p> : null}
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {f.skill ? (
-              <button type="button" onClick={() => onShowSkill(f.skill!)} className={btn("secondary", "sm")}>
+            {skillTarget ? (
+              <button type="button" onClick={() => onShowSkill(skillTarget)} className={btn("secondary", "sm")}>
                 Show changes
               </button>
             ) : null}
