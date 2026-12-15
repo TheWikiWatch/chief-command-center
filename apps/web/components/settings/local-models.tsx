@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CheckIcon, CircleAlertIcon, HardDriveIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -25,22 +25,49 @@ const gb = (n: number | null | undefined) => (n ? `${Math.round(n / 1024 ** 3)} 
 /** A failed action, kept beside the control that started it ("dl:<id>", "server", "folder", …). */
 type Failure = { label: string; text: string };
 
-export function LocalModelsGroup() {
+export function LocalModelsGroup({
+  embedded = false,
+  onActivated,
+}: {
+  /** Inside onboarding: renders the card body without a duplicate Settings group heading. */
+  embedded?: boolean;
+  /** Called once a local model becomes active for the chief. */
+  onActivated?: (modelId: string) => void;
+} = {}) {
   const chief = useAssistantName();
   const [state, setState] = useState<LocalStatus | null>(null);
   const [models, setModels] = useState<LocalModel[] | null>(null);
   const [error, setError] = useState("");
   const [failed, setFailed] = useState<Failure | null>(null);
   const [busy, setBusy] = useState("");
+  const mounted = useRef(true);
+  const watchedJob = useRef<string | null>(null);
+  const onActivatedRef = useRef(onActivated);
+  useEffect(() => {
+    onActivatedRef.current = onActivated;
+  }, [onActivated]);
 
-  const load = useCallback(async (withCatalog = false) => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async (withCatalog = false): Promise<LocalStatus | null> => {
     try {
       const next = await localModels.status();
+      if (!mounted.current) return null;
       setState(next);
       setError("");
-      if (withCatalog) setModels((await localModels.catalog()).models);
+      if (withCatalog) {
+        const list = await localModels.catalog();
+        if (mounted.current) setModels(list.models);
+      }
+      return next;
     } catch (e) {
-      setError(friendlyError(e, "Couldn't read the models on this PC."));
+      if (mounted.current) setError(friendlyError(e, "Couldn't read the models on this PC."));
+      return null;
     }
   }, []);
 
@@ -64,15 +91,36 @@ export function LocalModelsGroup() {
   useEffect(() => {
     if (!running) return undefined;
     const id = running.job_id;
+    if (running.kind === "quickstart" || running.kind === "model-activate") watchedJob.current = id;
     let live = true;
     const timer = setInterval(() => {
       localModels
         .job(id)
         .then((res) => {
           if (!live) return;
-          if (!res.job) return void load(false);
+          if (!res.job) {
+            void load(true).then((next) => {
+              if (!mounted.current || !next) return;
+              if (watchedJob.current === id && next.active && !next.jobs.some((j) => j.job_id === id && j.status === "error")) {
+                watchedJob.current = null;
+                modelsChanged();
+                onActivatedRef.current?.(next.active);
+              }
+            });
+            return;
+          }
           const job = res.job;
           setState((s) => (s ? { ...s, jobs: s.jobs.map((j) => (j.job_id === id ? job : j)) } : s));
+          if (job.status === "done" && watchedJob.current === id) {
+            watchedJob.current = null;
+            void load(true).then((next) => {
+              if (!mounted.current || !next?.active) return;
+              modelsChanged();
+              onActivatedRef.current?.(next.active);
+            });
+          } else if (job.status === "error" && watchedJob.current === id) {
+            watchedJob.current = null;
+          }
         })
         .catch(() => live && void load(false));
     }, POLL_MS);
@@ -83,13 +131,13 @@ export function LocalModelsGroup() {
     };
   }, [running?.job_id, load]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function act(label: string, fn: () => Promise<unknown>, fallback: string, after?: () => void) {
+  async function act<T>(label: string, fn: () => Promise<T>, fallback: string, after?: (next: LocalStatus | null, result: T) => void) {
     setBusy(label);
     setFailed(null);
     try {
-      await fn();
-      await load(true);
-      after?.();
+      const result = await fn();
+      const next = await load(true);
+      after?.(next, result);
     } catch (e) {
       setFailed({ label, text: friendlyError(e, fallback) });
     } finally {
@@ -99,11 +147,15 @@ export function LocalModelsGroup() {
   const failure = (label: string) => (failed?.label === label ? failed.text : "");
 
   if (!state) {
+    const loadingLine = (
+      <p className="px-3.5 py-3 text-callout text-fg-3" role={error ? "alert" : "status"}>
+        {error || "Reading this PC…"}
+      </p>
+    );
+    if (embedded) return <div className="rounded-card border border-line bg-card">{loadingLine}</div>;
     return (
       <Group icon={<HardDriveIcon className="size-4" />} title="Models on this PC">
-        <p className="px-3.5 py-3 text-callout text-fg-3" role={error ? "alert" : "status"}>
-          {error || "Reading this PC…"}
-        </p>
+        {loadingLine}
       </Group>
     );
   }
@@ -115,13 +167,10 @@ export function LocalModelsGroup() {
   const anyDownloaded = state.models.length > 0;
   const lastError = state.jobs.find((j) => j.status === "error" && j.error);
   const engineName = [state.engine.version, state.engine.backend].filter(Boolean).join(", ");
+  const activeModelName = models?.find((m) => m.downloaded_model_id && m.downloaded_model_id === state.active)?.display_name || state.active || "";
 
-  return (
-    <Group
-      icon={<HardDriveIcon className="size-4" />}
-      title="Models on this PC"
-      hint={`${chief} can think with a model running on this PC’s graphics card: free, private, no account. It needs a strong card and 16 GB or more of space.`}
-    >
+  const content = (
+    <>
       <div className="space-y-3 px-3.5 py-3">
         <p className="text-callout text-fg-2">
           {state.machine.gpu ? `${state.machine.gpu}${state.machine.vram ? ` · ${state.machine.vram}` : ""}` : "No graphics card found: models would run on the processor, slowly."}
@@ -150,6 +199,31 @@ export function LocalModelsGroup() {
         ) : null}
         {!running && lastError ? <Problem text={jobFailure(lastError)} /> : null}
 
+        {embedded && onActivated && state.active && !running ? (
+          <div className="space-y-2 rounded-ctl bg-fill-1 px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="min-w-0 flex-1 text-callout text-fg-2">
+                <span className="font-medium text-fg">{activeModelName}</span> is active on this PC.
+              </p>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!!busy}
+                onClick={() => {
+                  const target = state.active!;
+                  void act("use-active", () => localModels.activate(target), `Couldn't switch ${chief} to it. Try again.`, (next) => {
+                    modelsChanged();
+                    onActivatedRef.current?.(next?.active || target);
+                  });
+                }}
+              >
+                {busy === "use-active" ? "Switching…" : "Use this model"}
+              </Button>
+            </div>
+            {failure("use-active") ? <Problem text={failure("use-active")} /> : null}
+          </div>
+        ) : null}
+
         {!anyDownloaded && !running && pick ? (
           <div className="space-y-2 rounded-ctl bg-fill-1 px-3 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -157,7 +231,27 @@ export function LocalModelsGroup() {
                 Set up {pick.display_name} ({pick.size_label}) for {chief}: the engine, the download, and {chief} on it.
                 {pick.spilled ? " It’s bigger than this graphics card’s memory, so it answers slower than a cloud model." : ""}
               </p>
-              <Button variant="primary" size="sm" disabled={needsFolder || !!busy} onClick={() => void act("quickstart", () => localModels.quickstart(recommended ? "" : pick.id), "The setup didn't start. Try again.")}>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={needsFolder || !!busy}
+                onClick={() =>
+                  void act(
+                    "quickstart",
+                    () => localModels.quickstart(recommended ? "" : pick.id),
+                    "The setup didn't start. Try again.",
+                    (next, res) => {
+                      if (res.job_id) watchedJob.current = res.job_id;
+                      const activeJob = next?.jobs.find((j) => j.status === "running" || j.status === "paused");
+                      if (!activeJob && next?.active && !next.jobs.some((j) => j.job_id === res.job_id && j.status === "error")) {
+                        watchedJob.current = null;
+                        modelsChanged();
+                        onActivatedRef.current?.(next.active);
+                      }
+                    },
+                  )
+                }
+              >
                 {busy === "quickstart" ? "Starting…" : "Set it up"}
               </Button>
             </div>
@@ -177,7 +271,12 @@ export function LocalModelsGroup() {
           chief={chief}
           error={failure(`dl:${m.id}`) || failure(`use:${m.id}`) || failure(`rm:${m.id}`)}
           onDownload={() => void act(`dl:${m.id}`, () => localModels.download(m.id), "The download didn't start. Try again.")}
-          onUse={() => void act(`use:${m.id}`, () => localModels.activate(m.downloaded_model_id || m.id), `Couldn't switch ${chief} to it. Try again.`, modelsChanged)}
+          onUse={() =>
+            void act(`use:${m.id}`, () => localModels.activate(m.downloaded_model_id || m.id), `Couldn't switch ${chief} to it. Try again.`, (next) => {
+              modelsChanged();
+              onActivatedRef.current?.(next?.active || m.downloaded_model_id || m.id);
+            })
+          }
           onRemove={() => void act(`rm:${m.id}`, () => localModels.remove(m.downloaded_model_id || m.id), "It wasn't removed. Try again.")}
         />
       ))}
@@ -201,6 +300,18 @@ export function LocalModelsGroup() {
           {failure("server") || failure("engine") ? <Problem text={failure("server") || failure("engine")} /> : null}
         </div>
       ) : null}
+    </>
+  );
+
+  if (embedded) return <div className="divide-y divide-(--line-1) rounded-card border border-line bg-card">{content}</div>;
+
+  return (
+    <Group
+      icon={<HardDriveIcon className="size-4" />}
+      title="Models on this PC"
+      hint={`${chief} can think with a model running on this PC’s graphics card: free, private, no account. It needs a strong card and 16 GB or more of space.`}
+    >
+      {content}
     </Group>
   );
 }

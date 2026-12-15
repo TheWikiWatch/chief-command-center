@@ -246,7 +246,9 @@ class SetupTests(SecondBrainTestCase):
         self.assertEqual((result["format"], result["rules"], result["own_rules"], result["routines_on"]), ("para", "AGENTS.md", False, True))
         self.assertEqual(sorted(result["created"]), sorted([f + "/" for f in manifest["folders"]] + manifest["files"]))
         self.assertEqual(result["kept"], [])
-        self.assertEqual(result["next_prompt"], "")
+        self.assertEqual(result["next_prompt"], second_brain._NEW_PROMPT)
+        self.assertIn("CRITICAL_FACTS.md", result["next_prompt"])
+        self.assertIn("3 short questions", result["next_prompt"])
         facts = (self.vault / "CRITICAL_FACTS.md").read_text(encoding="utf-8")
         self.assertIn("date: 2026-03-01", facts)
         self.assertNotIn("{{", facts)
@@ -351,6 +353,36 @@ class SetupTests(SecondBrainTestCase):
         self.assertIn("AGENTS.md", result["next_prompt"])
         self.assertEqual(sorted(p.name for p in self.vault.iterdir()), ["AGENTS.md", "Notes.md"])
 
+    def test_next_prompt_seeds_new_vault_and_keeps_existing_modes_intact(self):
+        for fmt in ("para", "wiki"):
+            fresh = self.vault.parent / f"fresh-{fmt}"
+            with self.subTest(mode="new", fmt=fmt):
+                made = second_brain.setup(str(fresh), "new", fmt=fmt, today=date(2026, 3, 1))
+                prompt = made["next_prompt"]
+                self.assertEqual(prompt, second_brain._NEW_PROMPT)
+                self.assertIn("CRITICAL_FACTS.md", prompt)
+                self.assertIn("3 short questions", prompt)
+                self.assertIn("(1)", prompt)
+                self.assertIn("(2)", prompt)
+                self.assertIn("(3)", prompt)
+
+        for fmt, expected_keep, expected_reorg in (
+            ("para", second_brain._KEEP_PROMPT, second_brain._REORGANIZE_PROMPT),
+            ("wiki", second_brain._KEEP_PROMPT_WIKI, second_brain._REORGANIZE_PROMPT_WIKI),
+        ):
+            keep_dir = self.vault.parent / f"existing-keep-{fmt}"
+            keep_dir.mkdir()
+            (keep_dir / "Notes.md").write_text("# Notes\n", encoding="utf-8")
+            with self.subTest(mode="keep", fmt=fmt):
+                kept = second_brain.setup(str(keep_dir), "keep", fmt=fmt, today=date(2026, 3, 1))
+                self.assertEqual(kept["next_prompt"], expected_keep)
+            reorg_dir = self.vault.parent / f"existing-reorg-{fmt}"
+            reorg_dir.mkdir()
+            (reorg_dir / "Notes.md").write_text("# Notes\n", encoding="utf-8")
+            with self.subTest(mode="reorganize", fmt=fmt):
+                reorg = second_brain.setup(str(reorg_dir), "reorganize", fmt=fmt, today=date(2026, 3, 1))
+                self.assertEqual(reorg["next_prompt"], expected_reorg)
+
 
 class CriticalFactsTests(SecondBrainTestCase):
     def test_missing_empty_and_trimmed(self):
@@ -451,6 +483,222 @@ class RoutineTests(SecondBrainTestCase):
     def test_switching_off(self):
         second_brain.set_routine("nightly", enabled=False)
         self.assertEqual(self.cron.calls, [("pause", "j1")])
+
+
+class SharingAndWaitingHelpersTests(SecondBrainTestCase):
+    def setUp(self):
+        super().setUp()
+        self.role_packs = importlib.import_module("test_second_brain_plugin.role_packs")
+        self.envs: dict[Path, dict[str, str]] = {self.chief: self.env}
+        self.configs: dict[Path, dict] = {self.chief: self.config}
+        self.usage: dict[Path, dict[str, dict]] = {}
+        self.current_home: list[Path] = [self.chief]
+
+        @contextlib.contextmanager
+        def scoped(home):
+            prev = self.current_home[0]
+            self.current_home[0] = Path(home)
+            try:
+                yield
+            finally:
+                self.current_home[0] = prev
+
+        def _env_for():
+            return self.envs.setdefault(self.current_home[0], {})
+
+        def _cfg_for():
+            return self.configs.setdefault(self.current_home[0], {})
+
+        def _save_cfg(key, value):
+            cfg = _cfg_for()
+            section, _, leaf = key.partition(".")
+            cfg.setdefault(section, {})[leaf] = value
+            return True
+
+        def _set_locked(name, on):
+            self.usage.setdefault(self.current_home[0], {}).setdefault(name, {})["locked"] = on
+            return True
+
+        def _get_rec(name):
+            return self.usage.get(self.current_home[0], {}).get(name, {})
+
+        fake_module(
+            self,
+            "hermes_cli.config",
+            load_env=lambda: dict(_env_for()),
+            save_env_value=lambda key, value: _env_for().__setitem__(key, value),
+            remove_env_value=lambda key: _env_for().pop(key, None),
+            load_config=lambda: _cfg_for(),
+        )
+        fake_module(self, "cli", save_config_value=_save_cfg)
+        fake_module(self, "tools")
+        fake_module(self, "tools.skill_usage", get_record=_get_rec, set_locked=_set_locked)
+        p = patch.object(persona, "profile_scope", scoped)
+        p.start()
+        self.addCleanup(p.stop)
+
+        # Seed a minimal toolkit on Chief with both read-side and write-side skills.
+        tk = self.chief / "skills" / second_brain.TOOLKIT
+        for name in ("obsidian-find", "obsidian-recap", "obsidian-daily", "obsidian-capture"):
+            skill_dir = tk / "vault" / name
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(f"---\nname: {name}\n---\n# {name}\n", encoding="utf-8")
+
+    def _make_helper(self, helper_id: str, *, record: dict | None = None) -> Path:
+        home = self.root / "profiles" / helper_id
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text("model:\n  provider: nova\n", encoding="utf-8")
+        self.envs[home] = {"NOVA_API_KEY": "synthetic-key"}
+        self.configs[home] = {"skills": {"external_dirs": ["D:/custom/skills"], "auto_load": ["custom-skill"]}}
+        if record is not None:
+            self.role_packs.write_record(record)
+        return home
+
+    def test_share_raise_lower_and_unshare_are_clean_and_idempotent(self):
+        second_brain.setup(str(self.vault), "new", today=date(2026, 3, 1))
+        nova = self._make_helper("nova")
+        role_skill = nova / "skills" / "helper-role" / "researcher-runbook" / "SKILL.md"
+        role_skill.parent.mkdir(parents=True)
+        role_skill.write_text("# researcher runbook\n", encoding="utf-8")
+
+        # 1. Read sharing
+        self.assertTrue(second_brain.share_with(nova, level="read"))
+        self.assertEqual(self.envs[nova]["OBSIDIAN_VAULT_PATH"], str(self.vault))
+        self.assertEqual(self.envs[nova]["WIKI_PATH"], str(self.vault / "40 Knowledge"))
+        self.assertEqual(self.envs[nova]["NOVA_API_KEY"], "synthetic-key")
+        self.assertTrue((nova / "skills" / "note-taking" / "second-brain" / "SKILL.md").is_file())
+        self.assertFalse((nova / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").exists())
+        ext_read = self.configs[nova]["skills"]["external_dirs"]
+        self.assertIn("D:/custom/skills", ext_read)
+        self.assertTrue(any(p.endswith("obsidian-find") for p in ext_read))
+        self.assertTrue(any(p.endswith("obsidian-recap") for p in ext_read))
+        self.assertFalse(any(p.endswith("obsidian-daily") for p in ext_read))
+        self.assertIn("second-brain", self.configs[nova]["skills"]["auto_load"])
+        self.assertTrue(self.usage[nova]["obsidian-find"]["locked"])
+
+        # 2. Raise read -> write
+        self.assertTrue(second_brain.share_with(nova, level="write"))
+        self.assertTrue((nova / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").is_file())
+        ext_write = self.configs[nova]["skills"]["external_dirs"]
+        self.assertIn("D:/custom/skills", ext_write)
+        self.assertTrue(any(p.endswith("obsidian-daily") for p in ext_write))
+        self.assertTrue(any(p.endswith("obsidian-capture") for p in ext_write))
+        self.assertTrue(self.usage[nova]["obsidian-daily"]["locked"])
+
+        # 3. Lower write -> read removes write gate and write toolkit dirs immediately
+        self.assertTrue(second_brain.share_with(nova, level="read"))
+        self.assertTrue((nova / "skills" / "note-taking" / "second-brain" / "SKILL.md").is_file())
+        self.assertFalse((nova / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").exists())
+        ext_down = self.configs[nova]["skills"]["external_dirs"]
+        self.assertIn("D:/custom/skills", ext_down)
+        self.assertFalse(any(p.endswith("obsidian-daily") for p in ext_down))
+        self.assertFalse(any(p.endswith("obsidian-capture") for p in ext_down))
+        self.assertTrue(any(p.endswith("obsidian-find") for p in ext_down))
+        self.assertFalse(self.usage[nova]["obsidian-daily"]["locked"])
+
+        # 4. Unshare (read -> none) drops vault env, toolkit dirs, auto_load, and shared skills while keeping all other state
+        self.assertTrue(second_brain.unshare_with(nova))
+        self.assertNotIn("OBSIDIAN_VAULT_PATH", self.envs[nova])
+        self.assertNotIn("WIKI_PATH", self.envs[nova])
+        self.assertEqual(self.envs[nova]["NOVA_API_KEY"], "synthetic-key", "other .env keys stay untouched")
+        self.assertEqual(self.configs[nova]["skills"]["external_dirs"], ["D:/custom/skills"])
+        self.assertEqual(self.configs[nova]["skills"]["auto_load"], ["custom-skill"])
+        self.assertFalse((nova / "skills" / "note-taking" / "second-brain" / "SKILL.md").exists())
+        self.assertTrue(role_skill.is_file(), "helper's own role skill stays untouched")
+        self.assertFalse(self.usage[nova]["obsidian-find"]["locked"])
+        # Idempotent second call and refuses chief itself.
+        self.assertTrue(second_brain.unshare_with(nova))
+        self.assertFalse(second_brain.unshare_with(self.chief))
+
+    def test_setup_returns_waiting_helpers_without_auto_granting_or_sharing(self):
+        nova = self._make_helper(
+            "nova",
+            record={
+                "id": "nova",
+                "displayName": "Nova",
+                "roleType": "researcher",
+                "roleLabel": "Researcher",
+                "vault": "none",
+                "vaultAsked": "read",
+            },
+        )
+        quill = self._make_helper(
+            "quill",
+            record={
+                "id": "quill",
+                "displayName": "Quill",
+                "roleType": "writer",
+                "roleLabel": "Writer",
+                "vault": "none",
+                "vaultAsked": "write",
+            },
+        )
+        # Builder asked for "none": not waiting.
+        self._make_helper(
+            "forge",
+            record={
+                "id": "forge",
+                "displayName": "Forge",
+                "roleType": "builder",
+                "roleLabel": "Builder",
+                "vault": "none",
+                "vaultAsked": "none",
+            },
+        )
+        # Helper explicitly confirmed at "none" already: not waiting.
+        self._make_helper(
+            "sage",
+            record={
+                "id": "sage",
+                "displayName": "Sage",
+                "roleType": "reviewer",
+                "roleLabel": "Reviewer",
+                "vault": "none",
+                "vaultAsked": "read",
+                "vaultUpdatedAt": 1700000000.0,
+            },
+        )
+        # Pre-0.1.59 helper with NO mint record: not waiting and untouched.
+        legacy = self._make_helper("legacy-bot")
+
+        with patch.object(second_brain, "_share_with_team", side_effect=AssertionError("setup() must never auto-share with team")):
+            result = second_brain.setup(str(self.vault), "new", today=date(2026, 3, 1))
+
+        self.assertEqual(
+            result["waiting_helpers"],
+            [
+                {
+                    "id": "nova",
+                    "name": "Nova",
+                    "roleType": "researcher",
+                    "roleLabel": "Researcher",
+                    "vaultAsked": "read",
+                    "currentVault": "none",
+                },
+                {
+                    "id": "quill",
+                    "name": "Quill",
+                    "roleType": "writer",
+                    "roleLabel": "Writer",
+                    "vaultAsked": "write",
+                    "currentVault": "none",
+                },
+            ],
+        )
+        # Nothing was granted to any helper during setup().
+        for helper in (nova, quill, legacy):
+            self.assertNotIn("OBSIDIAN_VAULT_PATH", self.envs[helper])
+            self.assertFalse((helper / "skills" / "note-taking" / "second-brain" / "SKILL.md").exists())
+        self.assertEqual(self.role_packs.read_record("nova")["vault"], "none")
+        self.assertEqual(self.role_packs.read_record("quill")["vault"], "none")
+        self.assertIsNone(self.role_packs.read_record("legacy-bot"))
+
+        # Even upgrade() never auto-grants waiting helpers whose vault is "none".
+        second_brain.upgrade()
+        self.assertNotIn("OBSIDIAN_VAULT_PATH", self.envs[nova])
+        self.assertNotIn("OBSIDIAN_VAULT_PATH", self.envs[quill])
+        self.assertEqual(self.role_packs.read_record("nova")["vault"], "none")
+        self.assertEqual(self.role_packs.read_record("quill")["vault"], "none")
 
 
 if __name__ == "__main__":

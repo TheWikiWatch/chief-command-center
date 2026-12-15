@@ -94,6 +94,15 @@ export type FolderInspection = {
   /** The folder's own rules file (`_CLAUDE.md`, `AGENTS.md`), or "": with one, nothing is added. */
   manual?: string;
 };
+/** A helper minted before the Second Brain existed that asked for access and is still waiting at None. */
+export type WaitingHelper = {
+  id: string;
+  name: string;
+  roleType: string;
+  roleLabel?: string;
+  vaultAsked: "read" | "write";
+  currentVault: "none";
+};
 export type SecondBrainResult = {
   ok: boolean;
   error?: string;
@@ -107,6 +116,8 @@ export type SecondBrainResult = {
   created: string[];
   kept: string[];
   next_prompt: string;
+  /** Minted helpers that asked for Second Brain access before one existed; none are granted until the owner confirms. */
+  waiting_helpers?: WaitingHelper[];
 };
 
 /** The Second Brain's scheduled routines (morning note, nightly tidy, weekly review, health check). */

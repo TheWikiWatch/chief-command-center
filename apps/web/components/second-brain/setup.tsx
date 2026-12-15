@@ -1,13 +1,14 @@
 "use client";
 
 import { friendlyError } from "@/lib/request";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { ArrowLeftIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, FolderIcon, FolderOpenIcon, LibraryIcon, PlusIcon } from "@/components/icons";
 import { Switch } from "@/components/ui/controls";
 import { desktop } from "@/lib/desktop";
 import { useAssistantName } from "@/lib/identity";
 import { loadAppConfig } from "@/lib/app-config";
+import { fleetApi } from "@/lib/fleet-client";
 import {
   secondBrain,
   type FolderInspection,
@@ -16,7 +17,9 @@ import {
   type SecondBrainMode,
   type SecondBrainResult,
   type SecondBrainStatus,
+  type WaitingHelper,
 } from "@/lib/setup-client";
+import { formatRoleType, VAULT_LEVEL_DESCRIPTIONS, VAULT_LEVEL_LABELS, VAULT_LEVELS, type VaultLevel } from "@/lib/types";
 import { field } from "@/components/ui/field";
 import { btn } from "@/components/ui/button";
 
@@ -499,6 +502,7 @@ function Done({
   const [asked, setAsked] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const ask = result.next_prompt;
   const wiki = result.format === "wiki";
+  const waiting = result.waiting_helpers ?? [];
   return (
     <Panel heading={heading} title="Your Second Brain is ready" subtitle={result.path}>
       <p className="flex items-start gap-2 text-callout text-fg-2" role="status">
@@ -512,6 +516,7 @@ function Done({
           {assistant} now knows where your notes live.
         </span>
       </p>
+      {waiting.length ? <WaitingHelpersConfirm helpers={waiting} /> : null}
       <p className="text-callout text-fg-3">
         {wiki ? (
           <>
@@ -525,6 +530,11 @@ function Done({
       </p>
       {result.own_rules && result.routines_on === false ? (
         <p className="text-callout text-fg-3">The scheduled routines are off; turn on the ones you want in Settings, then Second Brain.</p>
+      ) : null}
+      {result.mode === "new" && ask && onAskChief ? (
+        <p className="text-callout text-fg-3">
+          Answer 3 quick questions in chat so {assistant} can fill in <span className="font-mono text-code">CRITICAL_FACTS.md</span> instead of blank placeholders.
+        </p>
       ) : null}
       {ask && onAskChief ? (
         <button
@@ -549,7 +559,9 @@ function Done({
                 ? `Ask ${assistant} to read its rules`
                 : result.mode === "reorganize"
                   ? `Ask ${assistant} for a move plan`
-                  : `Ask ${assistant} to describe my folders`}
+                  : result.mode === "new"
+                    ? "Personalize my Second Brain"
+                    : `Ask ${assistant} to describe my folders`}
         </button>
       ) : null}
       {asked === "failed" ? <ErrorLine text={`Couldn't reach ${assistant}. You can ask in chat any time.`} /> : null}
@@ -559,6 +571,160 @@ function Done({
 
 function Privacy({ assistant }: { assistant: string }) {
   return <p className="text-caption text-fg-3">Your notes stay on this PC. Only what {assistant} reads for a task is sent to your model provider.</p>;
+}
+
+/** One owner confirmation for helpers minted before the Second Brain existed; nothing is granted until confirmed. */
+export function WaitingHelpersConfirm({ helpers }: { helpers: WaitingHelper[] }) {
+  const [choices, setChoices] = useState<Record<string, VaultLevel>>(() =>
+    Object.fromEntries(helpers.map((h) => [h.id, h.vaultAsked])),
+  );
+  const [applied, setApplied] = useState<Record<string, VaultLevel>>({});
+  const [status, setStatus] = useState<"asking" | "saving" | "dismissed" | "applied">("asking");
+  const [error, setError] = useState("");
+
+  if (status === "dismissed") {
+    return (
+      <p role="status" className="rounded-card border border-line bg-card px-4 py-3 text-callout text-fg-2">
+        Kept waiting helpers at None for now. You can change any helper&apos;s Second Brain access later from its drawer.
+      </p>
+    );
+  }
+
+  if (status === "applied") {
+    return (
+      <section role="status" aria-label="Second Brain access updated" className="space-y-2 rounded-card border border-line bg-card px-4 py-3">
+        <p className="flex items-start gap-2 text-callout font-medium text-fg">
+          <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-ok" />
+          <span>Second Brain access updated.</span>
+        </p>
+        <ul className="space-y-1 pl-6 text-callout text-fg-2">
+          {helpers.map((h) => {
+            const level = applied[h.id] ?? "none";
+            return (
+              <li key={h.id}>
+                {h.name}: <span className="font-medium text-fg">{VAULT_LEVEL_LABELS[level]}</span>
+              </li>
+            );
+          })}
+        </ul>
+        <p className="pl-6 text-caption text-fg-3">You can change any helper&apos;s access anytime from its drawer.</p>
+      </section>
+    );
+  }
+
+  const onRadioKey = (id: string, current: VaultLevel) => (e: KeyboardEvent<HTMLButtonElement>) => {
+    const at = VAULT_LEVELS.indexOf(current);
+    let next = -1;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (at + 1) % VAULT_LEVELS.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (at - 1 + VAULT_LEVELS.length) % VAULT_LEVELS.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = VAULT_LEVELS.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    const target = VAULT_LEVELS[next];
+    setChoices((prev) => ({ ...prev, [id]: target }));
+    const radios = e.currentTarget.closest('[role="radiogroup"]')?.querySelectorAll<HTMLElement>('[role="radio"]');
+    radios?.[next]?.focus();
+  };
+
+  const confirm = async () => {
+    const pendingGrants = helpers.filter((h) => (choices[h.id] ?? "none") !== "none" && !applied[h.id]);
+    if (!pendingGrants.length) {
+      setStatus(Object.keys(applied).length ? "applied" : "dismissed");
+      return;
+    }
+    setStatus("saving");
+    setError("");
+    const nextApplied: Record<string, VaultLevel> = { ...applied };
+    const failed: string[] = [];
+    for (const helper of pendingGrants) {
+      const level = choices[helper.id] ?? "none";
+      if (level === "none") continue;
+      try {
+        const res = await fleetApi.setVault(helper.id, level, true);
+        if (!res.ok) throw new Error(res.error || "Couldn't update access.");
+        nextApplied[helper.id] = level;
+      } catch (e) {
+        failed.push(`${helper.name}: ${friendlyError(e, "Couldn't update access.")}`);
+      }
+    }
+    setApplied(nextApplied);
+    if (failed.length) {
+      setError(failed.join(" "));
+      setStatus("asking");
+    } else {
+      setStatus("applied");
+    }
+  };
+
+  return (
+    <section aria-label="Helpers waiting for Second Brain access" className="space-y-3 rounded-card border border-line-2 bg-card px-4 py-4">
+      <div className="space-y-1">
+        <h3 className="text-body font-semibold text-fg">Helpers waiting for Second Brain access</h3>
+        <p className="text-callout text-fg-2">
+          These helpers were created before your Second Brain existed. Nothing is granted until you confirm; you can change any level below or choose Not now to keep them at None.
+        </p>
+      </div>
+      <ul className="space-y-3">
+        {helpers.map((helper) => {
+          const role = formatRoleType(helper.roleType, helper.roleLabel);
+          const selected = applied[helper.id] ?? choices[helper.id] ?? "none";
+          const locked = status === "saving" || Boolean(applied[helper.id]);
+          return (
+            <li key={helper.id} className="space-y-2 rounded-card border border-line bg-canvas px-3.5 py-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="text-callout font-medium text-fg">{helper.name}</span>
+                  {role ? <span className="text-caption text-fg-3">{role}</span> : null}
+                </div>
+                <span className="text-caption text-fg-3">Asked for {VAULT_LEVEL_LABELS[helper.vaultAsked]}</span>
+              </div>
+              <div role="radiogroup" aria-label={`Second Brain access for ${helper.name}`} className="flex gap-1 rounded-full bg-well p-1">
+                {VAULT_LEVELS.map((level) => {
+                  const active = selected === level;
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      tabIndex={active ? 0 : -1}
+                      disabled={locked}
+                      onKeyDown={onRadioKey(helper.id, selected)}
+                      onClick={() => setChoices((prev) => ({ ...prev, [helper.id]: level }))}
+                      className={`press min-h-11 flex-1 rounded-full px-3 text-callout font-medium transition-colors duration-fast disabled:cursor-not-allowed disabled:opacity-50 ${
+                        active ? "bg-raised text-fg shadow-[var(--elev-1),inset_0_0_0_1px_var(--line-2)]" : "text-fg-3 hover:text-fg-2"
+                      }`}
+                    >
+                      {VAULT_LEVEL_LABELS[level]}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-caption text-fg-2">{VAULT_LEVEL_DESCRIPTIONS[selected]}</p>
+            </li>
+          );
+        })}
+      </ul>
+      {error ? <ErrorLine text={error} /> : null}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={status === "saving"} onClick={() => void confirm()} className={btn("primary", "md")}>
+          {status === "saving" ? "Saving…" : "Confirm access"}
+        </button>
+        <button
+          type="button"
+          disabled={status === "saving"}
+          onClick={() => {
+            setError("");
+            setStatus("dismissed");
+          }}
+          className={btn("secondary", "md")}
+        >
+          Not now
+        </button>
+      </div>
+    </section>
+  );
 }
 
 function ErrorLine({ text }: { text: string }) {

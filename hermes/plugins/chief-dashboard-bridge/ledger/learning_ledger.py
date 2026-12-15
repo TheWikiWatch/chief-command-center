@@ -519,6 +519,7 @@ SKILL_EVENTS = "skill-events.jsonl"  # written by the bridge plugin's skill obse
 NEW_HELPER_DAYS = 60  # a helper is "new" in Fleet Health this long after its birth
 IDLE_DAYS = 7  # a new helper with its first job still not done after this many days is flagged
 ROLE_SKILL_UNUSED_DAYS = 14  # a role skill never loaded this long after birth is flagged
+ROLE_CATEGORY = "helper-role"
 REWORK_KINDS = ("changes_requested", "blocked", "gave_up", "crashed")
 
 
@@ -588,9 +589,81 @@ def mint_records() -> list[dict]:
     return out
 
 
-def _skill_present(profile: str, name: str) -> bool:
+def _match_skill_rel(candidates: list[str], name: str) -> str | None:
+    if name in candidates:
+        return name
+    role_rel = f"{ROLE_CATEGORY}/{name}"
+    if role_rel in candidates:
+        return role_rel
+    suffix = f"/{name}"
+    return next((c for c in candidates if c.endswith(suffix)), None)
+
+
+def _skill_rel(profile: str, name: str) -> str | None:
+    """The skill's directory relative to `profiles/<profile>/skills` (matching `versions.skill`), or None if absent."""
+    clean = str(name or "").strip().strip("/")
     root = HERMES / "profiles" / profile / "skills"
-    return any(".archive" not in f.relative_to(root).parts for f in root.rglob(f"{name}/SKILL.md")) if root.is_dir() else False
+    if not clean or not root.is_dir():
+        return None
+    rels: list[str] = []
+    for f in sorted(root.rglob(f"{clean}/SKILL.md")):
+        rel = f.relative_to(root)
+        if any(part in SKIP_PARTS or ".bak" in part for part in rel.parts):
+            continue
+        rels.append(rel.parent.as_posix())
+    return _match_skill_rel(rels, clean) if rels else None
+
+
+def _skill_present(profile: str, name: str) -> bool:
+    return _skill_rel(profile, name) is not None
+
+
+def _record_skill_rel(profile: str, name: str) -> str | None:
+    """Relative skill directory recorded at mint in `written.files` (e.g. `skills/helper-role/<name>/SKILL.md`)."""
+    try:
+        rec = json.loads((HERMES / "fleet" / "records" / f"{profile}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    files = ((rec.get("written") or {}).get("files") or []) if isinstance(rec, dict) else []
+    rels: list[str] = []
+    for raw in files:
+        p = str(raw or "").replace("\\", "/").strip("/")
+        if p.startswith("skills/") and p.endswith("/SKILL.md"):
+            rels.append(p.removeprefix("skills/").removesuffix("/SKILL.md"))
+    return _match_skill_rel(rels, name) if rels else None
+
+
+def _helper_skill_key(
+    desk: str,
+    name: str,
+    skills: list[dict] | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> str:
+    """Canonical `skills[].key` (`<scope>/<skill>`) for a helper's role skill, matching `skills[]` when present."""
+    clean = str(name or "").strip().strip("/")
+    if not clean:
+        return desk
+    if skills:
+        scoped = [s for s in skills if s.get("scope") == desk and s.get("key") and s.get("skill")]
+        matched = _match_skill_rel([str(s["skill"]) for s in scoped], clean)
+        if matched:
+            hit = next(s for s in scoped if s["skill"] == matched)
+            return str(hit["key"])
+    rel = _skill_rel(desk, clean)
+    if rel:
+        return f"{desk}/{rel}"
+    if conn is not None:
+        try:
+            rows = conn.execute("SELECT skill FROM versions WHERE scope = ? ORDER BY id DESC", (desk,)).fetchall()
+        except sqlite3.Error:
+            rows = []
+        matched = _match_skill_rel([str(r[0]) for r in rows], clean)
+        if matched:
+            return f"{desk}/{matched}"
+    rec_rel = _record_skill_rel(desk, clean)
+    if rec_rel:
+        return f"{desk}/{rec_rel}"
+    return f"{desk}/{clean}" if "/" in clean else f"{desk}/{ROLE_CATEGORY}/{clean}"
 
 
 def new_helpers(kconn: sqlite3.Connection | None, events: list[dict], now: float) -> list[dict]:
@@ -658,7 +731,12 @@ def new_helpers(kconn: sqlite3.Connection | None, events: list[dict], now: float
     return out
 
 
-def helper_flags(helpers: list[dict], now: float) -> list[dict]:
+def helper_flags(
+    helpers: list[dict],
+    now: float,
+    skills: list[dict] | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> list[dict]:
     out = []
     for h in helpers:
         if h["probation"] != "passed" and h["days"] >= IDLE_DAYS:
@@ -685,7 +763,7 @@ def helper_flags(helpers: list[dict], now: float) -> list[dict]:
                         "kind": "helper",
                         "severity": "warn",
                         "desk": h["desk"],
-                        "skill": rs["skill"],
+                        "skill": _helper_skill_key(h["desk"], rs["skill"], skills, conn),
                         "title": f"{h['name']}'s {rs['skill']} skill is gone",
                         "detail": "Its role skill was pinned at birth but isn't in its skills any more. Restore it, or ask the chief why it went.",
                     }
@@ -699,7 +777,7 @@ def helper_flags(helpers: list[dict], now: float) -> list[dict]:
                         "kind": "helper",
                         "severity": "info",
                         "desk": h["desk"],
-                        "skill": rs["skill"],
+                        "skill": _helper_skill_key(h["desk"], rs["skill"], skills, conn),
                         "title": f"{h['name']} never loaded {rs['skill']}",
                         "detail": f"In {h['days']} days its own role skill wasn't used once. Its SOUL may not point to it, or the role is wrong.",
                     }
@@ -1171,7 +1249,13 @@ def _ago(seconds: float) -> str:
 
 
 def flags(
-    skills: list[dict], desk_cards: list[dict], props: list[dict], now: float, acks: dict | None = None, helpers: list[dict] | None = None
+    skills: list[dict],
+    desk_cards: list[dict],
+    props: list[dict],
+    now: float,
+    acks: dict | None = None,
+    helpers: list[dict] | None = None,
+    conn: sqlite3.Connection | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """What needs the owner's eyes, and what they already looked at: (shown, hidden).
 
@@ -1273,7 +1357,7 @@ def flags(
                     "detail": str(p.get("change") or "")[:200],
                 }
             )
-    out += helper_flags(helpers or [], now)
+    out += helper_flags(helpers or [], now, skills, conn)
     rank = {"danger": 0, "warn": 1, "info": 2}
     out.sort(key=lambda f: rank.get(f["severity"], 3))
     shown, hidden = [], []
@@ -1418,7 +1502,7 @@ def _collect(conn: sqlite3.Connection, kconn: sqlite3.Connection | None, now: fl
     props = decided_proposals(conn, now)
     events = skill_event_rows(now - 30 * DAY)
     helpers = new_helpers(kconn, events, now)
-    shown, hidden = flags(skills, desk_cards, props, now, acks, helpers)
+    shown, hidden = flags(skills, desk_cards, props, now, acks, helpers, conn)
     return {
         "generatedAt": now,
         "desks": desk_cards,

@@ -84,6 +84,25 @@ class PackTests(unittest.TestCase):
                     self.assertIn("Reporting and hand-off", skill.read_text(encoding="utf-8") + "Reporting and hand-off" * (name == "operator-health-check"))
         self.assertTrue(packs["roles"]["operator"]["routine"])
         self.assertEqual(packs["curator"]["archive_after_days"], 90)
+        self.assertEqual(packs["readOnlyToolsOff"], ["terminal"])
+
+    def test_role_pack_suggested_effort_and_turn_budget_are_valid_and_bounded(self):
+        valid_efforts = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+        for kind in role_packs.role_types():
+            role = role_packs.pack(kind)
+            with self.subTest(role=kind):
+                suggested = role_packs.suggested_effort(role)
+                self.assertIn(suggested, valid_efforts)
+                turns = role_packs.turn_budget_for(role)
+                self.assertGreaterEqual(turns, 1)
+                self.assertLessEqual(turns, role_packs.FIRST_CARD_MAX_TURNS_CAP)
+        self.assertEqual(role_packs.turn_budget_for(role_packs.pack("researcher")), 8)
+        self.assertEqual(role_packs.turn_budget_for(role_packs.pack("builder")), 10)
+        self.assertEqual(role_packs.turn_budget_for(role_packs.pack("writer")), 6)
+        self.assertEqual(role_packs.turn_budget_for(role_packs.pack("researcher"), 5), 5)
+        for bad in (0, -1, 13, 99, True, False, "8", 2.5):
+            with self.subTest(bad=bad), self.assertRaises(role_packs.RolePackError):
+                role_packs.turn_budget_for(role_packs.pack("researcher"), bad)
 
     def test_role_skills_stay_out_of_the_chiefs_own_skills(self):
         # provision.py installs skills/*/*/SKILL.md into the chief; the role runbooks must not land there.
@@ -110,6 +129,153 @@ class SoulTests(unittest.TestCase):
 
     def test_skill_references(self):
         self.assertEqual(role_packs.skill_refs("load skill `a-b` and the `cc` skill, skills `dd`; not `ee`"), {"a-b", "cc", "dd"})
+
+    def test_soul_size_ceiling(self):
+        self.assertEqual(role_packs.soul_problems(GOOD_SOUL, {"researcher-runbook"}, role=role_packs.pack("researcher"), vault="read"), [])
+        bloated = GOOD_SOUL + ("\nExtra detail." * 600)
+        self.assertGreater(len(bloated), role_packs.SOUL_MAX_CHARS)
+        problems = role_packs.soul_problems(bloated, {"researcher-runbook"}, role=role_packs.pack("researcher"), vault="read")
+        self.assertTrue(any("too long" in p and "6,000" in p for p in problems), problems)
+
+    def test_soul_must_cite_role_runbook_skill(self):
+        for role_type, expected_skill in (
+            ("researcher", "researcher-runbook"),
+            ("writer", "writer-runbook"),
+            ("builder", "builder-runbook"),
+            ("operator", "operator-runbook"),
+            ("reviewer", "reviewer-checklist"),
+        ):
+            pack = role_packs.pack(role_type)
+            without = GOOD_SOUL.replace("Load skill `researcher-runbook`.", "Do careful work.")
+            problems = role_packs.soul_problems(without, set(pack["skills"]), role=pack, vault=pack["vault"])
+            with self.subTest(role=role_type, case="missing"):
+                self.assertTrue(any(expected_skill in p and "runbook" in p for p in problems), problems)
+            with_skill = GOOD_SOUL.replace("researcher-runbook", expected_skill)
+            with self.subTest(role=role_type, case="present"):
+                self.assertEqual(role_packs.soul_problems(with_skill, set(pack["skills"]), role=pack, vault=pack["vault"]), [])
+
+    def test_soul_blocks_affirmative_disabled_terminal_but_allows_prohibitions(self):
+        researcher = role_packs.pack("researcher")
+        for affirmative in (
+            "Run terminal commands to verify every claim.",
+            "Run shell commands in the workspace.",
+            "Use the terminal to inspect logs.",
+            "Use the **terminal** to check files.",
+            "Use the command-line to run checks.",
+            "Execute bash commands to check scripts.",
+            "Run pytest in the terminal before handing off.",
+            "Don't guess, instead run terminal commands to verify.",
+            "When no cache exists, run terminal commands to rebuild.",
+            "Before running terminal commands, check the folder.",
+            "Never:\n- use the terminal\n\nRun shell commands to verify.",
+            "Never:\n- guess, instead run terminal commands",
+        ):
+            with self.subTest(affirmative=affirmative):
+                problems = role_packs.soul_problems(GOOD_SOUL + f"\n{affirmative}\n", {"researcher-runbook"}, role=researcher, vault="read")
+                self.assertTrue(any("terminal" in p.lower() and "disabled" in p.lower() for p in problems), problems)
+
+        for prohibition in (
+            "Never run terminal commands.",
+            "Never use the terminal or run shell commands.",
+            "You do not have terminal access.",
+            "Do not use the terminal; use read_file instead.",
+            "Avoid running shell commands.",
+            "The terminal is disabled for you.",
+            "The terminal stays off so you cannot edit notes.",
+            "If asked to run terminal commands, refuse and hand off to the chief.",
+            "When you need to run terminal commands, ask the chief.",
+            "Never:\n- run terminal commands\n- use the shell",
+            "You do not:\n- use the terminal\n- execute bash commands",
+        ):
+            with self.subTest(prohibition=prohibition):
+                problems = role_packs.soul_problems(GOOD_SOUL + f"\n{prohibition}\n", {"researcher-runbook"}, role=researcher, vault="read")
+                self.assertEqual(problems, [])
+
+        # A builder (vault=none) keeps the terminal, so terminal instructions pass cleanly.
+        builder_soul = GOOD_SOUL.replace("researcher-runbook", "builder-runbook") + "\nRun terminal commands to execute tests.\n"
+        self.assertEqual(role_packs.soul_problems(builder_soul, {"builder-runbook"}, role=role_packs.pack("builder"), vault="none"), [])
+
+    def test_soul_blocks_affirmative_other_disabled_tools_but_allows_prohibitions(self):
+        writer = role_packs.pack("writer")
+        writer_soul = GOOD_SOUL.replace("researcher-runbook", "writer-runbook")
+        bad = writer_soul + "\nUse the browser to check references and call `execute_code` to format drafts.\n"
+        problems = role_packs.soul_problems(bad, {"writer-runbook"}, role=writer, vault="read")
+        self.assertTrue(any("browser" in p and "code_execution" in p for p in problems), problems)
+        good = writer_soul + "\nNever use the browser and do not call `execute_code`.\n"
+        self.assertEqual(role_packs.soul_problems(good, {"writer-runbook"}, role=writer, vault="read"), [])
+
+    def test_soul_blocks_affirmative_second_brain_writes_on_read_only_and_none_but_allows_prohibitions(self):
+        researcher = role_packs.pack("researcher")
+        for affirmative in (
+            "Write notes directly to the Second Brain.",
+            "Write notes directly to the **Second Brain**.",
+            "Write notes directly to the owner's Second Brain.",
+            "Update the owner's Second Brain with your report.",
+            "Save your findings into the Second Brain.",
+            "Edit Second Brain notes directly.",
+            "Edit markdown files inside the Second Brain.",
+            "Create new files inside the vault.",
+            "Overwrite Second Brain notes.",
+            "Update vault notes with every summary.",
+            "Create new pages in the Obsidian vault.",
+            "Append to the daily note in the Second Brain.",
+            "Use `second-brain-writes` to save summaries.",
+            "When writing to the Second Brain, always include frontmatter.",
+            "After saving notes to the Second Brain, tell the chief.",
+        ):
+            with self.subTest(vault="read", affirmative=affirmative):
+                problems = role_packs.soul_problems(GOOD_SOUL + f"\n{affirmative}\n", {"researcher-runbook"}, role=researcher, vault="read")
+                self.assertTrue(any("Second Brain" in p and "read only" in p for p in problems), problems)
+
+        for allowed in (
+            "Never write to the Second Brain, hand off to the chief.",
+            "Do not modify vault notes.",
+            "You have read-only access to the Second Brain and cannot save notes there.",
+            "Never save directly to the Second Brain; put findings in your hand-off.",
+            "Never:\n- run terminal commands\n- write notes to the Second Brain",
+            "You do not:\n- use the terminal\n- edit vault notes",
+            "Hand off findings so the chief can save them to the Second Brain.",
+            "Hand off findings so the chief can directly write to the Second Brain.",
+            "Leave writing to the Second Brain to the chief.",
+            "Ask the chief to update the Second Brain with your summary.",
+            "Read notes from the Second Brain and save your report to your working folder.",
+            "Write a summary of notes in the Second Brain and hand it off to the chief.",
+            "Write a report with links to the Second Brain.",
+            "Write a brief referencing notes in the Second Brain.",
+            "Write briefs grounded in the Second Brain.",
+            "If asked to write notes to the Second Brain, refuse and hand off to the chief.",
+            "If you need to write to the Second Brain, ask the chief.",
+            "When you need to write to the Second Brain, ask the chief.",
+        ):
+            with self.subTest(vault="read", allowed=allowed):
+                problems = role_packs.soul_problems(GOOD_SOUL + f"\n{allowed}\n", {"researcher-runbook"}, role=researcher, vault="read")
+                self.assertEqual(problems, [])
+
+        # Write-approved helper may be instructed to write to the Second Brain.
+        self.assertEqual(
+            role_packs.soul_problems(
+                GOOD_SOUL + "\nWrite notes directly to the Second Brain.\n",
+                {"researcher-runbook", "second-brain-writes"},
+                role=researcher,
+                vault="write",
+            ),
+            [],
+        )
+
+        # Builder (vault=none) cannot be told to write OR read the Second Brain, but prohibitions pass.
+        builder = role_packs.pack("builder")
+        builder_soul = GOOD_SOUL.replace("researcher-runbook", "builder-runbook")
+        write_probs = role_packs.soul_problems(builder_soul + "\nSave notes to the Second Brain.\n", {"builder-runbook"}, role=builder, vault="none")
+        self.assertTrue(any("no Second Brain access" in p for p in write_probs), write_probs)
+        read_probs = role_packs.soul_problems(builder_soul + "\nSearch the Second Brain for specs.\n", {"builder-runbook"}, role=builder, vault="none")
+        self.assertTrue(any("no Second Brain access" in p for p in read_probs), read_probs)
+        ok_probs = role_packs.soul_problems(
+            builder_soul + "\nYou have no Second Brain access; never read or write to the Second Brain.\n",
+            {"builder-runbook"},
+            role=builder,
+            vault="none",
+        )
+        self.assertEqual(ok_probs, [])
 
 
 class SetupTestCase(unittest.TestCase):
@@ -183,6 +349,77 @@ class SetupTests(SetupTestCase):
         self.assertEqual(got["vault"], "none", "no Second Brain set up: nothing shared")
         self.assertIn("skills/helper-role/researcher-runbook/SKILL.md", got["written"]["files"])
         self.assertEqual(got["written"]["config"]["agent.disabled_toolsets"], ["computer_use", "image_gen", "tts", "cronjob", "terminal"])
+        self.assertNotIn("gateway", self.config)
+        self.assertNotIn("kanban", self.config)
+        self.assertNotIn("gateway.standalone", got["written"]["config"])
+        self.assertNotIn("kanban.dispatch_in_gateway", got["written"]["config"])
+
+    def test_minted_helper_stays_in_chiefs_gateway_routine_tick_set(self):
+        """Regression for 4140b97: persisting gateway.standalone: true made profiles_to_serve(multiplex=True)
+        skip minted helpers, so Chief's gateway never ticked their routines (compat chat controls failed)."""
+        second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
+        profiles_root = self.root / "profiles"
+        chief_home = profiles_root / "chief"
+        chief_home.mkdir(parents=True, exist_ok=True)
+        # Provision marks chief itself standalone; helpers must stay non-standalone.
+        (chief_home / "config.yaml").write_text(yaml.safe_dump({"gateway": {"standalone": True}}), encoding="utf-8")
+
+        def _profile_is_standalone(home: Path) -> bool:
+            # Mirrors hermes_cli/profiles.py:1029-1085 (profile_is_standalone / _standalone_truthy).
+            cfg_path = home / "config.yaml"
+            if not cfg_path.is_file():
+                return False
+            raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            gw = raw.get("gateway") if isinstance(raw, dict) else None
+            val = gw.get("standalone") if isinstance(gw, dict) else None
+            if isinstance(val, str):
+                return val.strip().lower() in ("1", "true", "yes", "on")
+            return bool(val)
+
+        def _profiles_to_serve(include_standalone: bool = False) -> list[tuple[str, Path]]:
+            # Mirrors hermes_cli/profiles.py:1099-1125 (profiles_to_serve(multiplex=True)).
+            served: list[tuple[str, Path]] = [("default", self.root)]
+            for entry in sorted(p for p in profiles_root.iterdir() if p.is_dir() and (p / "config.yaml").is_file()):
+                if include_standalone or not _profile_is_standalone(entry):
+                    served.append((entry.name, entry))
+            return served
+
+        def _cron_tick_profile_homes(active: str = "chief") -> list[tuple[str, Path]]:
+            # Mirrors gateway/run.py:1508-1534 (_multiplex_profile_homes + _cron_tick_profile_homes).
+            homes = _profiles_to_serve(include_standalone=False)
+            if not any(name == active for name, _home in homes):
+                homes.append((active, profiles_root / active))
+            return homes
+
+        for role_type in role_packs.role_types():
+            with self.subTest(role=role_type):
+                self.config = {"model": {"provider": "nova"}}
+                self.write_config()
+                with patch.object(second_brain, "share_with", lambda home, level=None: False):
+                    got = role_packs.setup(
+                        self.home,
+                        {"role": role_packs.pack(role_type), "vault": "none", "routine": None, "display_name": "Ada"},
+                    )
+                disk_cfg = yaml.safe_load((self.home / "config.yaml").read_text(encoding="utf-8")) or {}
+                self.assertIsNot((disk_cfg.get("gateway") or {}).get("standalone"), True)
+                self.assertIsNot((disk_cfg.get("kanban") or {}).get("dispatch_in_gateway"), False)
+                self.assertNotIn("gateway.standalone", got["written"]["config"])
+                self.assertNotIn("kanban.dispatch_in_gateway", got["written"]["config"])
+                self.assertFalse(_profile_is_standalone(self.home))
+                served_names = [name for name, _home in _profiles_to_serve()]
+                ticked_names = [name for name, _home in _cron_tick_profile_homes(active="chief")]
+                self.assertIn("ada", served_names, "minted helper must stay in profiles_to_serve(multiplex=True)")
+                self.assertIn("ada", ticked_names, "Chief's gateway cron ticker must tick the minted helper's routines")
+                self.assertIn("chief", ticked_names, "Chief itself is ticked via active-profile fallback")
+
+        # Negative control: the exact 4140b97 config drops the helper out of Chief's cron tick set.
+        (self.home / "config.yaml").write_text(
+            yaml.safe_dump({"model": {"provider": "nova"}, "gateway": {"standalone": True}, "kanban": {"dispatch_in_gateway": False}}),
+            encoding="utf-8",
+        )
+        self.assertTrue(_profile_is_standalone(self.home))
+        self.assertNotIn("ada", [name for name, _home in _profiles_to_serve()])
+        self.assertNotIn("ada", [name for name, _home in _cron_tick_profile_homes(active="chief")])
 
     def test_only_a_read_only_helper_starts_without_the_terminal(self):
         researcher, writer = role_packs.pack("researcher"), role_packs.pack("writer")
@@ -252,6 +489,179 @@ class SetupTests(SetupTestCase):
         self.assertEqual(self.config["plugins"]["entries"]["chief-dashboard-bridge"]["settings"]["mode"], "worker")
         with self.assertRaises(role_packs.RolePackError):
             role_packs.turn_on_guards("chief")
+
+
+class FirstCardTests(SetupTestCase):
+    def _record(self) -> dict:
+        return {
+            "id": "ada",
+            "displayName": "Ada",
+            "roleLabel": "Researcher",
+            "mintedAt": 1700000000.0,
+            "firstCard": {"id": "", "title": "Summarize one paper."},
+            "acceptance": ["cites two sources", "lists open questions"],
+        }
+
+    def _install_kanban_fakes(self, *, notify_fn=None, env_values=None):
+        created: list[dict] = []
+        closed: list[bool] = []
+
+        class _FakeConn:
+            def close(self):
+                closed.append(True)
+
+        fake_conn = _FakeConn()
+
+        def _create_task(conn, **kwargs):
+            created.append({"conn": conn, **kwargs})
+            return "t_first01"
+
+        fake_module(self, "hermes_cli.kanban_db", create_task=_create_task)
+        fake_module(self, "hermes_cli.kanban_db_connect", connect=lambda path: fake_conn)
+        fake_module(self, "hermes_cli.config", load_config=lambda: json.loads(json.dumps(self.config)), load_env=lambda: dict(env_values or {}))
+        if notify_fn is not None:
+            fake_module(self, "hermes_cli.kanban_db_notify", add_notify_sub=notify_fn)
+        else:
+            old = sys.modules.pop("hermes_cli.kanban_db_notify", _MISSING)
+            if old is not _MISSING:
+                self.addCleanup(sys.modules.__setitem__, "hermes_cli.kanban_db_notify", old)
+        p = patch.object(data, "chief_config_scope", lambda: contextlib.nullcontext())
+        p.start()
+        self.addCleanup(p.stop)
+        return fake_conn, created, closed
+
+    def test_first_card_sets_bounded_goal_max_turns_and_subscribes_chiefs_chat(self):
+        subs: list[dict] = []
+        fake_conn, created, closed = self._install_kanban_fakes(
+            notify_fn=lambda conn, **kwargs: subs.append({"conn": conn, **kwargs}),
+        )
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("COMMAND_CENTER_HOME_CHANNEL", None)
+            task_id = role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(task_id, "t_first01")
+        self.assertEqual(closed, [True])
+        self.assertEqual(len(created), 1)
+        self.assertIs(created[0]["goal_mode"], True)
+        self.assertEqual(created[0]["goal_max_turns"], role_packs.FIRST_CARD_MAX_TURNS)
+        self.assertGreaterEqual(created[0]["goal_max_turns"], 1)
+        self.assertLessEqual(created[0]["goal_max_turns"], 12)
+        self.assertEqual(
+            subs,
+            [
+                {
+                    "conn": fake_conn,
+                    "task_id": "t_first01",
+                    "platform": "command_center",
+                    "chat_id": "owner",
+                    "chat_type": "dm",
+                    "user_id": "owner",
+                    "notifier_profile": "chief",
+                    "delivery_mode": "notify+wake",
+                }
+            ],
+        )
+
+    def test_first_card_honors_custom_home_channel_from_env_or_chief_dotenv(self):
+        subs: list[dict] = []
+        self._install_kanban_fakes(
+            notify_fn=lambda conn, **kwargs: subs.append(kwargs),
+            env_values={"COMMAND_CENTER_HOME_CHANNEL": "home-from-dotenv"},
+        )
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("COMMAND_CENTER_HOME_CHANNEL", None)
+            role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(subs[-1]["chat_id"], "home-from-dotenv")
+        self.assertEqual(subs[-1]["user_id"], "home-from-dotenv")
+
+        with patch.dict(os.environ, {"COMMAND_CENTER_HOME_CHANNEL": "home-from-env"}, clear=False):
+            role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(subs[-1]["chat_id"], "home-from-env")
+        self.assertEqual(subs[-1]["user_id"], "home-from-env")
+
+    def test_first_card_degrades_gracefully_when_notify_api_is_absent_or_fails(self):
+        # Missing kanban_db_notify module (older/stubbed Hermes): card still created cleanly.
+        _, created, closed = self._install_kanban_fakes(notify_fn=None)
+        task_id = role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(task_id, "t_first01")
+        self.assertEqual(len(created), 1)
+        self.assertEqual(closed, [True])
+
+        # Failing add_notify_sub logs warning but does not fail card creation.
+        def _boom(*_a, **_kw):
+            raise RuntimeError("notify table missing")
+
+        self._install_kanban_fakes(notify_fn=_boom)
+        with self.assertLogs("chief-dashboard-bridge", level="WARNING"):
+            task_id = role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(task_id, "t_first01")
+
+    def test_first_card_uses_per_role_or_explicit_bounded_turn_budget_and_setup_never_silently_sets_effort(self):
+        _, created, _ = self._install_kanban_fakes(notify_fn=None)
+        for role_type, expected_turns in (("researcher", 8), ("builder", 10), ("writer", 6), ("operator", 6), ("reviewer", 6)):
+            rec = {**self._record(), "roleType": role_type}
+            role_packs.create_first_card(rec, self.root / "workspaces" / "ada", ["researcher-runbook"])
+            self.assertEqual(created[-1]["goal_max_turns"], expected_turns, role_type)
+        # Explicit bounded turnBudget on the record wins over the role default.
+        role_packs.create_first_card({**self._record(), "roleType": "builder", "turnBudget": 4}, self.root / "workspaces" / "ada", ["builder-runbook"])
+        self.assertEqual(created[-1]["goal_max_turns"], 4)
+        # Role pack setup NEVER silently writes reasoning_effort or reasoning_overrides (suggestedEffort is a hint only).
+        second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
+        with patch.object(second_brain, "share_with", lambda home, level=None: False):
+            role_packs.setup(self.home, {"role": role_packs.pack("builder"), "vault": "none", "routine": None, "display_name": "Ada"})
+        self.assertEqual(self.config["model"], {"provider": "nova"})
+        self.assertNotIn("reasoning_effort", self.config.get("agent") or {})
+        self.assertNotIn("reasoning_overrides", self.config.get("agent") or {})
+
+    def test_second_card_after_first_card_done_remains_dispatchable_by_chiefs_gateway(self):
+        second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
+        with patch.object(second_brain, "share_with", lambda home, level=None: False):
+            role_packs.setup(self.home, {"role": role_packs.pack("researcher"), "vault": "none", "routine": None, "display_name": "Ada"})
+        chief_home = self.root / "profiles" / "chief"
+        chief_home.mkdir(parents=True, exist_ok=True)
+        (chief_home / "config.yaml").write_text(yaml.safe_dump({"gateway": {"standalone": True}}), encoding="utf-8")
+
+        chief_cfg = yaml.safe_load((chief_home / "config.yaml").read_text(encoding="utf-8")) or {}
+        helper_cfg = yaml.safe_load((self.home / "config.yaml").read_text(encoding="utf-8")) or {}
+        # Chief's gateway runs _kanban_dispatcher_watcher unless kanban.dispatch_in_gateway is False.
+        self.assertIsNot((chief_cfg.get("kanban") or {}).get("dispatch_in_gateway", True), False)
+        self.assertNotIn("dispatch_profiles", chief_cfg.get("kanban") or {})
+        # The minted helper does not persist gateway.standalone: true or kanban.dispatch_in_gateway: false.
+        self.assertIsNot((helper_cfg.get("gateway") or {}).get("standalone"), True)
+        self.assertIsNot((helper_cfg.get("kanban") or {}).get("dispatch_in_gateway"), False)
+
+        # After card 1 is done, card 2 for the same helper is picked up cleanly by Chief's ready-lane query.
+        db_path = self.root / "kanban.db"
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    assignee TEXT,
+                    claim_lock TEXT,
+                    priority INTEGER DEFAULT 0,
+                    created_at REAL DEFAULT 0
+                );
+                CREATE TABLE task_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    kind TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute("INSERT INTO tasks (id, status, assignee, claim_lock, created_at) VALUES ('t_first01', 'done', 'ada', NULL, 1.0)")
+            conn.execute("INSERT INTO task_events (task_id, kind) VALUES ('t_first01', 'completed')")
+            conn.execute("INSERT INTO tasks (id, status, assignee, claim_lock, created_at) VALUES ('t_second02', 'ready', 'ada', NULL, 2.0)")
+            conn.commit()
+            ready_rows = conn.execute(
+                "SELECT id, assignee FROM tasks WHERE status = 'ready' AND claim_lock IS NULL ORDER BY priority DESC, created_at ASC"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(ready_rows, [("t_second02", "ada")])
+        self.assertTrue((self.root / "profiles" / "ada" / "config.yaml").is_file())
+        self.assertEqual(role_packs.first_card_state("t_first01"), "passed")
 
 
 class ProbationTests(SetupTestCase):
@@ -356,16 +766,18 @@ WORKER_CHILD = textwrap.dedent(
     sys.modules[NAME] = module; spec.loader.exec_module(module)
 
     class Ctx:
-        def __init__(self): self.hooks, self.sections = [], []
+        def __init__(self): self.hooks, self.hook_fns, self.sections = [], [], []
         def get_config(self, key, default=None): return mode if key == "mode" else default
-        def register_hook(self, name, fn): self.hooks.append((name, fn.__module__.rsplit(".", 1)[-1]))
+        def register_hook(self, name, fn):
+            self.hooks.append((name, fn.__module__.rsplit(".", 1)[-1]))
+            self.hook_fns.append((name, fn.__module__.rsplit(".", 1)[-1], fn.__name__))
         def register_system_prompt_section(self, name, fn, max_chars=0): self.sections.append(name)
 
     ctx = Ctx()
     module._running_in_gateway = lambda: False
     module.register(ctx)
     fleet = sys.modules[NAME + ".fleet"] if NAME + ".fleet" in sys.modules else None
-    print(json.dumps({"hooks": ctx.hooks, "sections": ctx.sections, "fleet_guard": bool(fleet and fleet.guard["active"])}))
+    print(json.dumps({"hooks": ctx.hooks, "hook_fns": ctx.hook_fns, "sections": ctx.sections, "fleet_guard": bool(fleet and fleet.guard["active"])}))
     """
 )
 
@@ -396,6 +808,10 @@ class WorkerModeTests(unittest.TestCase):
         names = [h for h in got["hooks"]]
         self.assertIn(["pre_tool_call", "fleet"], names)
         self.assertIn(["on_skill_lifecycle", "skill_events"], names)
+        fns = [h for h in got["hook_fns"]]
+        pre_idx = fns.index(["pre_tool_call", "fleet", "pre_tool_call"])
+        ask_idx = fns.index(["pre_tool_call", "fleet", "ask_pre_tool_call"])
+        self.assertEqual(ask_idx, pre_idx + 1, "fleet pre_tool_call validation must run right before ask_pre_tool_call")
         self.assertIn("chief-critical-facts", got["sections"])
         self.assertTrue(got["fleet_guard"])
 
@@ -636,6 +1052,312 @@ class HelperResultsTests(unittest.TestCase):
             self.assertIn("Three new papers.", out)
             self.assertEqual(sorted(p.name for p in (inbox / "handed").glob("*.json")), ["a.json", "b.json"])
             self.assertEqual(json.loads(self.run_script(Path(temp))[-1]), {"wakeAgent": False})
+
+
+class VaultAccessChangeTests(unittest.TestCase):
+    """Owner-confirmed Second Brain access changes (none / read / write) after helper creation."""
+
+    def setUp(self):
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=RUNTIME)
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.chief = self.root / "profiles" / "chief"
+        self.chief.mkdir(parents=True)
+        self.vault = self.root / "Second Brain"
+        (self.vault / "Work").mkdir(parents=True)
+        self.second_brain = importlib.import_module("test_role_packs_plugin.second_brain")
+        self.fleet = importlib.import_module("test_role_packs_plugin.fleet")
+
+        # Seed toolkit on Chief with read-side and write-side skills.
+        tk = self.chief / "skills" / self.second_brain.TOOLKIT
+        for name in ("obsidian-find", "obsidian-recap", "obsidian-daily"):
+            skill_dir = tk / "vault" / name
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(f"---\nname: {name}\n---\n# {name}\n", encoding="utf-8")
+
+        self.configs: dict[Path, dict] = {self.chief: {}}
+        self.envs: dict[Path, dict[str, str]] = {self.chief: {}}
+        self.usage: dict[Path, dict[str, dict]] = {}
+        self.current_home: list[Path] = [self.chief]
+
+        @contextlib.contextmanager
+        def scoped(home):
+            prev = self.current_home[0]
+            self.current_home[0] = Path(home)
+            try:
+                yield
+            finally:
+                self.current_home[0] = prev
+
+        def _sync_env_file(home: Path) -> None:
+            env = self.envs.setdefault(home, {})
+            lines = [f"{k}={v}\n" for k, v in sorted(env.items())]
+            (home / ".env").write_text("".join(lines), encoding="utf-8")
+
+        def _sync_cfg_file(home: Path) -> None:
+            cfg = self.configs.setdefault(home, {})
+            (home / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+            data.forget_yaml(home / "config.yaml")
+
+        def _save_cfg(key, value):
+            home = self.current_home[0]
+            node = self.configs.setdefault(home, {})
+            parts = key.split(".")
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            node[parts[-1]] = json.loads(json.dumps(value))
+            _sync_cfg_file(home)
+            return True
+
+        def _save_env(key, value):
+            home = self.current_home[0]
+            self.envs.setdefault(home, {})[key] = value
+            _sync_env_file(home)
+
+        def _remove_env(key):
+            home = self.current_home[0]
+            self.envs.setdefault(home, {}).pop(key, None)
+            _sync_env_file(home)
+
+        def _set_flag(flag):
+            def setter(name, on):
+                home = self.current_home[0]
+                self.usage.setdefault(home, {}).setdefault(name, {})[flag] = on
+                (home / "skills").mkdir(parents=True, exist_ok=True)
+                (home / "skills" / ".usage.json").write_text(json.dumps(self.usage[home]), encoding="utf-8")
+                return True
+
+            return setter
+
+        fake_module(self, "cli", save_config_value=_save_cfg)
+        fake_module(self, "hermes_cli")
+        fake_module(
+            self,
+            "hermes_cli.config",
+            load_config=lambda: json.loads(json.dumps(self.configs.setdefault(self.current_home[0], {}))),
+            load_env=lambda: dict(self.envs.setdefault(self.current_home[0], {})),
+            save_env_value=_save_env,
+            remove_env_value=_remove_env,
+        )
+        fake_module(self, "tools")
+        fake_module(
+            self,
+            "tools.skill_usage",
+            set_pinned=_set_flag("pinned"),
+            set_locked=_set_flag("locked"),
+            get_record=lambda n: self.usage.get(self.current_home[0], {}).get(n, {}),
+        )
+        for target, name, value in (
+            (data, "install_root", lambda: self.root),
+            (persona, "profile_scope", scoped),
+            (persona, "profile_home", lambda n: self.root / "profiles" / n),
+        ):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+        vault_guard._state.update(key=None, read_only=False, vault=None)
+        self.addCleanup(vault_guard._state.update, key=None, read_only=False, vault=None)
+        env_patch = patch.dict(os.environ)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop("OBSIDIAN_VAULT_PATH", None)
+
+    def _configure_vault(self) -> None:
+        self.envs[self.chief]["OBSIDIAN_VAULT_PATH"] = str(self.vault)
+        (self.chief / ".env").write_text(f"OBSIDIAN_VAULT_PATH={self.vault}\n", encoding="utf-8")
+
+    def _make_helper(self, helper_id: str, *, role_type: str = "researcher", vault: str = "none", vault_asked: str | None = None, minted: bool = True) -> Path:
+        home = self.root / "profiles" / helper_id
+        home.mkdir(parents=True, exist_ok=True)
+        role = role_packs.pack(role_type)
+        off = role_packs.tools_off(role, vault)
+        self.configs[home] = {"model": {"provider": "nova"}, "agent": {"disabled_toolsets": list(off)}}
+        (home / "config.yaml").write_text(yaml.safe_dump(self.configs[home]), encoding="utf-8")
+        self.envs[home] = {"NOVA_API_KEY": "synthetic-key"}
+        (home / ".env").write_text("NOVA_API_KEY=synthetic-key\n", encoding="utf-8")
+        if minted:
+            role_packs.write_record(
+                {
+                    "id": helper_id,
+                    "displayName": helper_id.title(),
+                    "roleType": role_type,
+                    "roleLabel": role["label"],
+                    "mintedAt": 1700000000.0,
+                    "vault": vault,
+                    "vaultAsked": vault_asked if vault_asked is not None else vault,
+                    "toolsOff": list(off),
+                    "firstCard": {"id": "", "title": "First job"},
+                    "acceptance": ["check 1", "check 2"],
+                }
+            )
+        return home
+
+    def test_refuses_without_owner_confirmation_and_refuses_chief_legacy_or_unconfigured_vault(self):
+        self._configure_vault()
+        nova = self._make_helper("nova", role_type="researcher", vault="none", vault_asked="read")
+        legacy = self._make_helper("legacy-bot", minted=False)
+
+        # Missing or non-True owner_confirmed is strictly refused.
+        for bad_flag in (False, "true", 1, None):
+            with self.subTest(owner_confirmed=bad_flag), self.assertRaises(role_packs.RolePackError):
+                role_packs.set_vault_access("nova", "read", owner_confirmed=bad_flag)  # type: ignore[arg-type]
+        with self.assertRaises(role_packs.RolePackError):
+            role_packs.set_vault_access("nova", "read")
+        self.assertEqual(role_packs.read_record("nova")["vault"], "none")
+        self.assertNotIn("OBSIDIAN_VAULT_PATH", self.envs[nova])
+
+        # Chief, invalid levels, and pre-0.1.59 helpers (no mint record) are refused and untouched.
+        with self.assertRaises(role_packs.RolePackError):
+            role_packs.set_vault_access("chief", "read", owner_confirmed=True)
+        with self.assertRaises(role_packs.RolePackError):
+            role_packs.set_vault_access("nova", "admin", owner_confirmed=True)
+        with self.assertRaises(role_packs.RolePackError):
+            role_packs.set_vault_access("legacy-bot", "read", owner_confirmed=True)
+        self.assertIsNone(role_packs.read_record("legacy-bot"))
+        self.assertNotIn("OBSIDIAN_VAULT_PATH", self.envs[legacy])
+
+        # Unconfigured Second Brain refuses read/write and surfaces vaultConfigured=False in setup_view.
+        self.envs[self.chief].pop("OBSIDIAN_VAULT_PATH", None)
+        self.assertFalse(role_packs.setup_view("nova", nova)["vaultConfigured"])
+        for level in ("read", "write"):
+            with self.subTest(level=level), self.assertRaises(role_packs.RolePackError):
+                role_packs.set_vault_access("nova", level, owner_confirmed=True)
+        self.assertEqual(role_packs.read_record("nova")["vault"], "none")
+
+    def test_no_llm_tool_can_change_vault_access_and_helper_cannot_edit_own_mint_record(self):
+        self._configure_vault()
+        nova = self._make_helper("nova", role_type="researcher", vault="read")
+        tool_names = [name for name, _schema, _handler, _emoji in self.fleet.TOOLS]
+        for name in tool_names:
+            self.assertNotIn("vault", name.lower(), f"LLM tool must never change vault access: {name}")
+            self.assertNotIn("second_brain", name.lower(), f"LLM tool must never change vault access: {name}")
+
+        # A read-only helper trying to overwrite its own mint record or config is blocked by vault_guard.
+        with patch.object(vault_guard, "_home", lambda: nova):
+            for target in (
+                role_packs.record_path("nova"),
+                nova / "config.yaml",
+                nova / "plugins" / "chief-dashboard-bridge" / "vault_guard.py",
+            ):
+                blocked = vault_guard.pre_tool_call("write_file", {"path": str(target), "content": '{"vault": "write"}'})
+                self.assertIsNotNone(blocked)
+                assert blocked is not None
+                self.assertEqual(blocked["action"], "block")
+                self.assertEqual(blocked["message"], vault_guard.GUARD_MESSAGE)
+            patched = vault_guard.pre_tool_call("patch", {"path": "", "patch": f"*** Update File: {role_packs.record_path('nova')}\n@@\n-read\n+write"})
+            self.assertIsNotNone(patched)
+            assert patched is not None
+            self.assertEqual(patched["action"], "block")
+
+    def test_raise_and_lower_keep_vault_guard_and_terminal_lockout_in_step_immediately(self):
+        self._configure_vault()
+        forge = self._make_helper("forge", role_type="builder", vault="none")
+        note = str(self.vault / "Work" / "note.md")
+        self.assertNotIn("terminal", self.configs[forge]["agent"]["disabled_toolsets"])
+        self.assertTrue(role_packs.setup_view("forge", forge)["vaultConfigured"])
+
+        with patch.object(vault_guard, "_home", lambda: forge):
+            # 1. none -> read: locks out terminal and activates vault_guard immediately
+            res = role_packs.set_vault_access("forge", "read", owner_confirmed=True)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["vault"], "read")
+            self.assertEqual(res["setup"]["vault"], "read")
+            self.assertIn("terminal", self.configs[forge]["agent"]["disabled_toolsets"])
+            self.assertEqual(self.envs[forge]["OBSIDIAN_VAULT_PATH"], str(self.vault))
+            self.assertTrue((forge / "skills" / "note-taking" / "second-brain" / "SKILL.md").is_file())
+            self.assertFalse((forge / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").exists())
+            self.assertEqual(vault_guard.pre_tool_call("write_file", {"path": note, "content": "x"})["action"], "block")
+            self.assertEqual(vault_guard.pre_tool_call("terminal", {"command": "ls"})["action"], "block")
+            self.assertEqual(vault_guard.pre_tool_call("mcp__obsidian__append_note", {"filepath": "x.md"})["action"], "block")
+            with self.assertRaises(role_packs.RolePackError) as refused:
+                role_packs.set_tool("forge", "terminal", True)
+            self.assertEqual(str(refused.exception), role_packs.TERMINAL_WARNING)
+
+            # 2. read -> write: unlocks terminal in drawer without silently enabling it, lifts vault_guard
+            res = role_packs.set_vault_access("forge", "write", owner_confirmed=True)
+            self.assertEqual(res["vault"], "write")
+            self.assertTrue((forge / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").is_file())
+            self.assertIn("terminal", self.configs[forge]["agent"]["disabled_toolsets"], "never silently re-enable terminal")
+            term_entry = next(t for t in res["setup"]["toolsOff"] if t["toolset"] == "terminal")
+            self.assertNotIn("locked", term_entry)
+            self.assertNotIn("warning", term_entry)
+            self.assertIsNone(vault_guard.pre_tool_call("write_file", {"path": note, "content": "x"}))
+            self.assertIsNone(vault_guard.pre_tool_call("terminal", {"command": "ls"}))
+            # Owner can now explicitly add terminal back in drawer.
+            role_packs.set_tool("forge", "terminal", True)
+            self.assertNotIn("terminal", self.configs[forge]["agent"]["disabled_toolsets"])
+
+            # 3. write -> read: IMMEDIATELY locks out terminal and blocks writes/terminal/MCP in vault_guard
+            res = role_packs.set_vault_access("forge", "read", owner_confirmed=True)
+            self.assertEqual(res["vault"], "read")
+            self.assertIn("terminal", self.configs[forge]["agent"]["disabled_toolsets"])
+            self.assertFalse((forge / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").exists())
+            self.assertEqual(vault_guard.pre_tool_call("write_file", {"path": note, "content": "x"})["action"], "block")
+            self.assertEqual(vault_guard.pre_tool_call("patch", {"path": "", "patch": f"*** Update File: {note}\n@@\n-a\n+b"})["action"], "block")
+            self.assertEqual(vault_guard.pre_tool_call("terminal", {"command": "ls"})["action"], "block")
+            self.assertEqual(vault_guard.pre_tool_call("process_manage", {"action": "write"})["action"], "block")
+            self.assertEqual(vault_guard.pre_tool_call("mcp__obsidian__append_note", {"filepath": "x.md"})["action"], "block")
+            with self.assertRaises(role_packs.RolePackError):
+                role_packs.set_tool("forge", "terminal", True)
+
+            # 4. read -> none: strips vault access, preserves other .env keys and disabled tools
+            res = role_packs.set_vault_access("forge", "none", owner_confirmed=True)
+            self.assertEqual(res["vault"], "none")
+            self.assertNotIn("OBSIDIAN_VAULT_PATH", self.envs[forge])
+            self.assertEqual(self.envs[forge]["NOVA_API_KEY"], "synthetic-key")
+            self.assertFalse((forge / "skills" / "note-taking" / "second-brain" / "SKILL.md").exists())
+            self.assertFalse(vault_guard.read_only())
+            for tool in ("computer_use", "tts", "cronjob", "terminal"):
+                self.assertIn(tool, self.configs[forge]["agent"]["disabled_toolsets"], "never auto-enable disabled tools")
+
+            # 5. none -> write direct jump: shares write access cleanly
+            role_packs.set_tool("forge", "terminal", True)
+            res = role_packs.set_vault_access("forge", "write", owner_confirmed=True)
+            self.assertEqual(res["vault"], "write")
+            self.assertEqual(self.envs[forge]["OBSIDIAN_VAULT_PATH"], str(self.vault))
+            self.assertNotIn("terminal", self.configs[forge]["agent"]["disabled_toolsets"])
+            # write -> none strips everything cleanly
+            res = role_packs.set_vault_access("forge", "none", owner_confirmed=True)
+            self.assertEqual(res["vault"], "none")
+            self.assertNotIn("OBSIDIAN_VAULT_PATH", self.envs[forge])
+            self.assertFalse((forge / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").exists())
+
+    def test_provision_tend_helpers_never_changes_vault_or_terminal_settings(self):
+        import importlib.util
+
+        self._configure_vault()
+        nova = self._make_helper("nova", role_type="researcher", vault="none", vault_asked="read")
+        role_packs.set_vault_access("nova", "read", owner_confirmed=True)
+        # Mark curator and current worker plugin so tend_helpers is a pure no-op.
+        self.configs[nova]["curator"] = {"archive_after_days": 90}
+        self.configs[nova]["plugins"] = {
+            "enabled": ["chief-dashboard-bridge"],
+            "entries": {"chief-dashboard-bridge": {"settings": {"mode": "worker"}}},
+        }
+        (nova / "config.yaml").write_text(yaml.safe_dump(self.configs[nova]), encoding="utf-8")
+        (nova / "plugins" / "chief-dashboard-bridge").mkdir(parents=True, exist_ok=True)
+        (nova / "plugins" / "chief-dashboard-bridge" / "plugin.yaml").write_text("version: current\n", encoding="utf-8")
+        src = self.root / "src"
+        (src / "chief-dashboard-bridge").mkdir(parents=True)
+        (src / "chief-dashboard-bridge" / "plugin.yaml").write_text("version: current\n", encoding="utf-8")
+
+        spec = importlib.util.spec_from_file_location("provision_check", ROOT / "apps/desktop/python/provision.py")
+        assert spec and spec.loader
+        provision = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(provision)
+        writes: list[tuple] = []
+        fake_module(self, "hermes_cli.config_backend", write_config_key=lambda path, key, value: writes.append((Path(path).parent.name, key, value)))
+
+        cfg_before = (nova / "config.yaml").read_bytes()
+        env_before = (nova / ".env").read_bytes()
+        rec_before = role_packs.record_path("nova").read_bytes()
+        provision.tend_helpers(self.chief, src)
+        self.assertEqual(writes, [])
+        self.assertEqual((nova / "config.yaml").read_bytes(), cfg_before)
+        self.assertEqual((nova / ".env").read_bytes(), env_before)
+        self.assertEqual(role_packs.record_path("nova").read_bytes(), rec_before)
 
 
 if __name__ == "__main__":

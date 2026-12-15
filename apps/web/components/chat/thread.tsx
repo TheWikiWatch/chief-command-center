@@ -220,6 +220,7 @@ export function Thread({
   waitingApproval,
   connected,
   authFailed,
+  hasHelpers = false,
   onSuggestion,
   onCancelQueued,
   onRetryQueued,
@@ -246,6 +247,8 @@ export function Thread({
   waitingApproval: boolean;
   connected: boolean;
   authFailed?: boolean;
+  /** Whether the install already has specialist helpers (returning/adopted) vs a fresh install with 0 helpers. */
+  hasHelpers?: boolean;
   onSuggestion: (text: string) => void;
   /** Takes a message waiting in the outbox back out (lib/outbox.ts). */
   onCancelQueued?: (queueId: string) => void;
@@ -418,7 +421,7 @@ export function Thread({
         {messages.length === 0 && loading ? (
           <ThreadSkeleton />
         ) : messages.length === 0 ? (
-          <ChatEmptyState chief={chief} connected={connected} authFailed={authFailed} onSuggestion={onSuggestion} />
+          <ChatEmptyState chief={chief} connected={connected} authFailed={authFailed} hasHelpers={hasHelpers} onSuggestion={onSuggestion} />
         ) : (
           <div ref={content} className="mx-auto flex max-w-3xl flex-col">
             {header}
@@ -931,20 +934,28 @@ function ThinkingRow({ chief, waitingApproval, since, step }: { chief: Person | 
 }
 
 const SUGGESTIONS = ["What's on my plate today?", "Give me a fleet status", "What did you finish since yesterday?"];
+const COLD_START_SUGGESTIONS = [
+  "Let me introduce myself and what I'm working on",
+  "Help me set up my Second Brain with key facts",
+  "Help me create my first specialist helper",
+];
 
 function ChatEmptyState({
   chief,
   connected,
   authFailed,
+  hasHelpers,
   onSuggestion,
 }: {
   chief: Person | undefined;
   connected: boolean;
   authFailed?: boolean;
+  hasHelpers: boolean;
   onSuggestion: (text: string) => void;
 }) {
   const assistant = useAssistantName();
   const offline = !connected || authFailed;
+  const suggestions = hasHelpers ? SUGGESTIONS : COLD_START_SUGGESTIONS;
   return (
     <motion.div
       className="flex min-h-full flex-col items-center justify-center px-6 py-10 text-center"
@@ -969,9 +980,13 @@ function ChatEmptyState({
       ) : (
         <>
           <h2 className="mt-6 text-title text-fg">Say hi to {assistant}</h2>
-          <p className="mt-2 max-w-xs text-body text-fg-3">Nothing here yet. Ask for a brief, hand over a task, or hold the mic and talk.</p>
+          <p className="mt-2 max-w-xs text-body text-fg-3">
+            {hasHelpers
+              ? "Nothing here yet. Ask for a brief, hand over a task, or hold the mic and talk."
+              : "Nothing here yet. Introduce yourself, hand over a task, or hold the mic and talk."}
+          </p>
           <div className="mt-6 flex flex-wrap justify-center gap-2">
-            {SUGGESTIONS.map((s, i) => (
+            {suggestions.map((s, i) => (
               <motion.button
                 key={s}
                 type="button"

@@ -91,12 +91,37 @@ export type SkillRework = {
   lastAt: number | null;
 };
 
+export type RoleSkillStatus = {
+  skill: string;
+  loaded: boolean;
+  pinned: boolean;
+  present: boolean;
+};
+
+export type NewHelperProbation = "pending" | "passed" | "needs work" | string;
+
+/** A helper minted within the probation window (learning_ledger.py `new_helpers`). */
+export type NewHelperRow = {
+  desk: string;
+  name: string;
+  roleType: string;
+  bornAt: number;
+  days: number;
+  probation: NewHelperProbation;
+  firstCard: string;
+  daysToFirstDone: number | null;
+  rework: number;
+  roleSkills: RoleSkillStatus[];
+  vault?: string;
+  templateVersion?: number | string | null;
+};
+
 /** What the owner did about a flag: looked and found it fine, or asked the chief. */
 export type FlagAck = { action: "fine" | "asked"; at: number };
 
 export type Flag = {
   id: string;
-  kind: "churn" | "bloat" | "memory" | "worse" | "proposal" | string;
+  kind: "churn" | "bloat" | "memory" | "worse" | "proposal" | "helper" | string;
   severity: "danger" | "warn" | "info" | string;
   title: string;
   detail: string;
@@ -164,6 +189,8 @@ export type FleetHealth = {
   ageSeconds: number;
   desks: DeskCard[];
   skills?: SkillSummary[];
+  /** Helpers minted in the probation window; absent on older reports. */
+  newHelpers?: NewHelperRow[];
   changes: SkillChange[];
   changes7d: number;
   runtime: Runtime;
@@ -242,9 +269,53 @@ export function flagMessage(f: Flag): string | null {
       return `${head} Please review ${f.desk ? `${f.desk}'s` : "that"} memory and tell me what's stale or duplicated. ${once} Consolidating merges duplicates and drops stale facts.`;
     case "worse":
       return `${head} Please look at the net change to that skill${skill} and tell me whether you'd revert it. I can revert it from Fleet Health.`;
+    case "helper": {
+      const subject = flagSubject(f);
+      const who = f.desk ? `helper ${f.desk}` : "that new helper";
+      if (subject.startsWith("helper-idle:")) {
+        return `${head} Please check what's blocking ${who}'s first job and tell me whether the card needs narrowing, a missing permission, or a SOUL tweak. Don't change its setup until you tell me what you found.`;
+      }
+      if (subject.startsWith("role-skill-archived:")) {
+        return `${head} Please check why ${who}'s pinned role skill${skill} was removed or archived, and tell me whether to restore it or update the role. Don't restore or edit anything until we agree.`;
+      }
+      if (subject.startsWith("role-skill-unused:")) {
+        return `${head} Please check ${who}'s SOUL and recent cards to see why its role skill${skill} hasn't been loaded, and tell me whether the SOUL should point to it or the skill doesn't fit the role. ${once}`;
+      }
+      return `${head} Please review ${who}'s setup${skill} and recent cards and tell me what needs attention. ${once}`;
+    }
     default:
       return null;
   }
+}
+
+/**
+ * Resolve a flag's `skill` reference against the report's `skills` list.
+ * Matches exact `skills[].key` first (`scope/skill` or `scope:skill`), then colon/slash
+ * equivalence, then legacy bare skill names (strictly scoped to `desk` when provided).
+ */
+export function resolveSkillKey(skills: SkillSummary[] | undefined, skill: string | undefined, desk?: string): string | null {
+  if (!skill || !skills?.length) return null;
+  const exact = skills.find((s) => s.key === skill);
+  if (exact) return exact.key;
+
+  const sep = skill.indexOf(":");
+  if (sep > 0) {
+    const scope = skill.slice(0, sep);
+    const rest = skill.slice(sep + 1);
+    const scoped = skills.find((s) => s.scope === scope && (s.skill === rest || s.name === rest || s.key === `${scope}/${rest}`));
+    if (scoped) return scoped.key;
+  }
+
+  const matchesBare = (s: SkillSummary) =>
+    s.skill === skill || s.name === skill || s.key.endsWith(`/${skill}`) || s.key.endsWith(`:${skill}`);
+
+  if (desk) {
+    const inDesk = skills.find((s) => s.scope === desk && matchesBare(s));
+    if (inDesk) return inDesk.key;
+    return null;
+  }
+  const anyScope = skills.find(matchesBare);
+  return anyScope ? anyScope.key : null;
 }
 
 export const percent = (n: number | null | undefined) => (n == null ? "–" : `${Math.round(n * 100)}%`);

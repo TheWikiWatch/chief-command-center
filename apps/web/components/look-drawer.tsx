@@ -21,7 +21,21 @@ import { StatusPill } from "@/components/workforce-pane";
 import { fetchPeek } from "@/lib/bridge";
 import { EASE, SPRING } from "@/lib/motion";
 import { splitTitle } from "@/lib/names";
-import { formatBornDate, formatProbation, formatRoleType, hasMintDetails, probationTone, type FaceLook, type HelperSetup, type Peek, type Person } from "@/lib/types";
+import {
+  formatBornDate,
+  formatProbation,
+  formatRoleType,
+  hasMintDetails,
+  probationTone,
+  VAULT_LEVEL_DESCRIPTIONS,
+  VAULT_LEVEL_LABELS,
+  VAULT_LEVELS,
+  type FaceLook,
+  type HelperSetup,
+  type Peek,
+  type Person,
+  type VaultLevel,
+} from "@/lib/types";
 import { LAYER } from "@/lib/layers";
 import { btn } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/surface";
@@ -315,7 +329,16 @@ function DrawerBody({
           ))}
         </dl>
         {peek.description ? <p className="whitespace-pre-wrap text-body text-fg-2">{peek.description}</p> : null}
-        {peek.setup ? <BirthFacts setup={peek.setup} /> : hasMintDetails(person) ? <MintSummary person={person} /> : null}
+        {peek.setup ? (
+          <BirthFacts
+            setup={peek.setup}
+            profile={!person.isChief && !retired ? person.id : undefined}
+            helperName={splitTitle(person.name).name || person.name}
+            onChanged={!person.isChief && !retired ? onChanged : undefined}
+          />
+        ) : hasMintDetails(person) ? (
+          <MintSummary person={person} />
+        ) : null}
         {!person.isChief && !retired ? <RetireRow person={person} onRetired={onRetired} /> : null}
       </div>
     );
@@ -359,7 +382,17 @@ function probationPillClass(tone: "ok" | "warn" | "danger" | ""): string {
 }
 
 /** A role-pack helper's birth: its role, born date, probation (first job) and what it got. */
-export function BirthFacts({ setup }: { setup: HelperSetup }) {
+export function BirthFacts({
+  setup,
+  profile,
+  helperName,
+  onChanged,
+}: {
+  setup: HelperSetup;
+  profile?: string;
+  helperName?: string;
+  onChanged?: () => void;
+}) {
   const roleType = formatRoleType(setup.roleType, setup.roleLabel);
   const born = formatBornDate(setup.bornAt);
   const probation = formatProbation(setup.probation);
@@ -375,7 +408,7 @@ export function BirthFacts({ setup }: { setup: HelperSetup }) {
     ["Kept skills", setup.pinned.join(", ") || "—"],
   ];
   return (
-    <section aria-label="Role pack" className="space-y-2">
+    <section aria-label="Role pack" className="space-y-3">
       <dl className="divide-y divide-line overflow-hidden rounded-card border border-line bg-card">
         {rows.map(([k, v]) => (
           <div key={k} className="flex gap-3 px-4 py-3">
@@ -384,6 +417,7 @@ export function BirthFacts({ setup }: { setup: HelperSetup }) {
           </div>
         ))}
       </dl>
+      {profile && onChanged ? <VaultAccessControl profile={profile} helperName={helperName} setup={setup} onChanged={onChanged} /> : null}
       {setup.acceptance.length ? (
         <ul className="list-disc space-y-1 pl-5 text-callout text-fg-2">
           {setup.acceptance.map((check) => (
@@ -392,6 +426,150 @@ export function BirthFacts({ setup }: { setup: HelperSetup }) {
         </ul>
       ) : null}
     </section>
+  );
+}
+
+/** Owner-confirmed Second Brain access control (None / Read / Write) for a role-pack helper. */
+export function VaultAccessControl({
+  profile,
+  helperName,
+  setup,
+  onChanged,
+}: {
+  profile: string;
+  helperName?: string;
+  setup: HelperSetup;
+  onChanged: () => void;
+}) {
+  const [draft, setDraft] = useState<{ profile: string; from: VaultLevel; to: VaultLevel } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [errState, setErrState] = useState<{ profile: string; from: VaultLevel; text: string } | null>(null);
+  const current = setup.vault;
+  const vaultConfigured = setup.vaultConfigured !== false;
+  const pending = draft && draft.profile === profile && draft.from === current && draft.to !== current ? draft.to : null;
+  const error = errState && errState.profile === profile && errState.from === current ? errState.text : "";
+  const selected = pending ?? current;
+  const who = helperName ? `${helperName}'s` : "this helper's";
+
+  const selectLevel = (next: VaultLevel) => {
+    if (busy) return;
+    if (!vaultConfigured && next !== "none") return;
+    setErrState(null);
+    setDraft(next === current ? null : { profile, from: current, to: next });
+  };
+
+  const onRadioKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const enabled = VAULT_LEVELS.filter((lvl) => vaultConfigured || lvl === "none");
+    if (enabled.length <= 1) return;
+    const at = enabled.indexOf(selected);
+    let next = -1;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (at + 1) % enabled.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (at - 1 + enabled.length) % enabled.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = enabled.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    const target = enabled[next];
+    selectLevel(target);
+    const radios = e.currentTarget.closest('[role="radiogroup"]')?.querySelectorAll<HTMLElement>('[role="radio"]:not([disabled])');
+    radios?.[next]?.focus();
+  };
+
+  const terminalStaysOff = pending === "write" && setup.toolsOff.some((t) => t.toolset === "terminal" && t.off);
+
+  return (
+    <div className="space-y-2.5 rounded-card border border-line bg-card px-4 py-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-callout font-medium text-fg">Second Brain access</p>
+        <p className="text-caption text-fg-3">{VAULT[current] ?? "No access"}</p>
+      </div>
+      <div role="radiogroup" aria-label="Second Brain access" className="flex gap-1 rounded-full bg-well p-1">
+        {VAULT_LEVELS.map((level) => {
+          const active = selected === level;
+          const disabled = busy || (!vaultConfigured && level !== "none");
+          return (
+            <button
+              key={level}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              tabIndex={active ? 0 : -1}
+              disabled={disabled}
+              onKeyDown={onRadioKey}
+              onClick={() => selectLevel(level)}
+              className={`press min-h-11 flex-1 rounded-full px-3 text-callout font-medium transition-colors duration-fast disabled:cursor-not-allowed disabled:opacity-50 ${
+                active ? "bg-raised text-fg shadow-[var(--elev-1),inset_0_0_0_1px_var(--line-2)]" : "text-fg-3 hover:text-fg-2"
+              }`}
+            >
+              {VAULT_LEVEL_LABELS[level]}
+            </button>
+          );
+        })}
+      </div>
+      {!vaultConfigured ? (
+        <p className="text-caption text-fg-3">Set up your Second Brain first before giving this helper Read or Write access.</p>
+      ) : current === "none" && (setup.vaultAsked === "read" || setup.vaultAsked === "write") && !pending ? (
+        <p className="text-caption text-fg-3">
+          Asked for {VAULT_LEVEL_LABELS[setup.vaultAsked]} when created; stays at None until you confirm.
+        </p>
+      ) : null}
+      {pending && pending !== current ? (
+        <div role="region" aria-label="Confirm Second Brain access change" className="space-y-2.5 rounded-card border border-line-2 bg-canvas px-3.5 py-3">
+          <p className="text-callout font-medium text-fg">
+            Change {who} Second Brain access from {VAULT_LEVEL_LABELS[current]} to {VAULT_LEVEL_LABELS[pending]}?
+          </p>
+          <p className="text-callout text-fg-2">{VAULT_LEVEL_DESCRIPTIONS[pending]}</p>
+          {terminalStaysOff ? (
+            <p className="text-caption text-fg-3">Its terminal stays off unless you add it back under Tools.</p>
+          ) : null}
+          {error ? (
+            <p role="alert" className="text-callout text-danger">
+              {error}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              className={btn("primary", "md")}
+              onClick={async () => {
+                setBusy(true);
+                setErrState(null);
+                try {
+                  const res = await fleetApi.setVault(profile, pending, true);
+                  if (!res.ok) throw new Error(res.error || "Couldn't change Second Brain access.");
+                  setDraft(null);
+                  showToast({
+                    title: "Second Brain access updated",
+                    body: `${helperName || "Helper"}: ${VAULT_LEVEL_LABELS[pending]}`,
+                    tone: "ok",
+                    icon: "check",
+                  });
+                  onChanged();
+                } catch (e) {
+                  setErrState({ profile, from: current, text: friendlyError(e, "Couldn't change Second Brain access.") });
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? "Saving…" : "Confirm"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className={btn("secondary", "md")}
+              onClick={() => {
+                setDraft(null);
+                setErrState(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

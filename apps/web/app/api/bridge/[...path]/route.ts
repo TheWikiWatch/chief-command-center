@@ -251,6 +251,44 @@ function names(value: unknown) {
   return Array.isArray(value) ? value.filter(item => typeof item === "string") : [];
 }
 
+function vaultLevel(value: unknown): "none" | "read" | "write" | undefined {
+  return value === "none" || value === "read" || value === "write" ? value : undefined;
+}
+
+function sanitizeSetup(value: unknown) {
+  if (!record(value)) return undefined;
+  const bornAt = typeof value.bornAt === "number" && Number.isFinite(value.bornAt) ? value.bornAt : null;
+  const probation = value.probation === "passed" || value.probation === "needs work" || value.probation === "pending" || value.probation === "" ? value.probation : "";
+  const vault = vaultLevel(value.vault) ?? "none";
+  const vaultAsked = vaultLevel(value.vaultAsked);
+  const toolsOff = Array.isArray(value.toolsOff)
+    ? value.toolsOff.flatMap((entry) => {
+        if (!record(entry)) return [];
+        const toolset = text(entry.toolset);
+        const label = text(entry.label);
+        if (!toolset || !label || typeof entry.off !== "boolean") return [];
+        const warning = text(entry.warning);
+        const locked = typeof entry.locked === "boolean" ? entry.locked : undefined;
+        return [{ toolset, label, off: entry.off, ...(warning ? { warning } : {}), ...(locked !== undefined ? { locked } : {}) }];
+      })
+    : [];
+  return {
+    roleType: text(value.roleType) ?? "",
+    roleLabel: text(value.roleLabel) ?? "",
+    bornAt,
+    probation,
+    firstJob: text(value.firstJob) ?? "",
+    acceptance: names(value.acceptance),
+    vault,
+    ...(vaultAsked ? { vaultAsked } : {}),
+    ...(typeof value.vaultConfigured === "boolean" ? { vaultConfigured: value.vaultConfigured } : {}),
+    pinned: names(value.pinned),
+    toolsOff,
+    reportTo: text(value.reportTo) ?? "chief",
+    guards: Boolean(value.guards),
+  };
+}
+
 async function profileResponse(upstream: Response, id: string) {
   if (upstream.status !== 200) {
     await upstream.body?.cancel().catch(() => undefined);
@@ -265,6 +303,7 @@ async function profileResponse(upstream: Response, id: string) {
   const flavor = record(data.flavor) ? data.flavor : {};
   const job = record(data.job) ? data.job : null;
   const started = job?.startedAt ?? job?.started_at;
+  const setup = sanitizeSetup(data.setup);
   return Response.json({
     ok: true, id,
     description: text(data.description),
@@ -289,5 +328,6 @@ async function profileResponse(upstream: Response, id: string) {
       taskId: text(job.taskId ?? job.task_id),
       startedAt: typeof started === "number" && Number.isFinite(started) ? started : text(started),
     },
+    ...(setup ? { setup } : {}),
   }, { headers });
 }

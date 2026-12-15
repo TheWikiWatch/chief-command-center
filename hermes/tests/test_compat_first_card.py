@@ -548,6 +548,7 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
         try:
             conn.executescript(
                 """
+                DROP TABLE IF EXISTS kanban_notify_subs;
                 DROP TABLE IF EXISTS task_events;
                 DROP TABLE IF EXISTS task_runs;
                 DROP TABLE IF EXISTS tasks;
@@ -559,7 +560,8 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
                     worker_pid INTEGER,
                     completed_at REAL,
                     current_run_id INTEGER,
-                    last_failure_error TEXT
+                    last_failure_error TEXT,
+                    goal_max_turns INTEGER
                 );
                 CREATE TABLE task_runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -576,14 +578,29 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
                     task_id TEXT NOT NULL,
                     kind TEXT NOT NULL
                 );
+                CREATE TABLE kanban_notify_subs (
+                    task_id TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    chat_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL DEFAULT '',
+                    chat_type TEXT,
+                    notifier_profile TEXT,
+                    delivery_mode TEXT NOT NULL DEFAULT 'notify',
+                    PRIMARY KEY (task_id, platform, chat_id, thread_id)
+                );
                 """
             )
             for role, cid in cards.items():
                 status = "blocked" if role == "reviewer" else "ready"
                 conn.execute(
-                    "INSERT INTO tasks (id, status, assignee, claim_lock, worker_pid, completed_at, current_run_id, last_failure_error) "
-                    "VALUES (?, ?, ?, NULL, NULL, NULL, NULL, NULL)",
+                    "INSERT INTO tasks (id, status, assignee, claim_lock, worker_pid, completed_at, current_run_id, last_failure_error, goal_max_turns) "
+                    "VALUES (?, ?, ?, NULL, NULL, NULL, NULL, NULL, 8)",
                     (cid, status, f"{role[:5]}-desk"),
+                )
+                conn.execute(
+                    "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, chat_type, notifier_profile, delivery_mode) "
+                    "VALUES (?, 'command_center', 'owner', '', 'dm', 'chief', 'notify+wake')",
+                    (cid,),
                 )
             # Mirror phase_helper("reviewer"): one closed blocked run, now unclaimed.
             conn.execute(
@@ -1089,19 +1106,20 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
             folder.mkdir(parents=True, exist_ok=True)
         (payload / "manifest.json").write_text(json.dumps({"runtime": {"sitePackages": "site", "repoDir": "repo"}}), encoding="utf-8")
         (chief_home / "config.yaml").write_text("model:\n  provider: local-model\n", encoding="utf-8", newline="\n")
-        (helper_home / "config.yaml").write_text(
-            "providers:\n  local-model:\n    base_url: http://127.0.0.1:9/v1\nmodel:\n  provider: local-model\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        original_helper_cfg = "providers:\n  local-model:\n    base_url: http://127.0.0.1:9/v1\nmodel:\n  provider: local-model\n"
+        (helper_home / "config.yaml").write_text(original_helper_cfg, encoding="utf-8", newline="\n")
+        original_helper_bytes = (helper_home / "config.yaml").read_bytes()
         db_path = hermes_root / "kanban.db"
         fake_role_packs = types.SimpleNamespace(
             setup_view=lambda _hid, _home: {"probation": "passed"},
             first_card_state=lambda _cid: "passed",
         )
+        isolation_seen: list[bool] = []
 
         def _make_fake_run(card_id: str, mode: str):
             def _fake_run(**_kwargs):
+                in_flight_text = (helper_home / "config.yaml").read_text(encoding="utf-8")
+                isolation_seen.append("standalone: true" in in_flight_text and "dispatch_in_gateway: false" in in_flight_text)
                 proc = self._spawn_sleeper(10.0)
                 harness.stop_pid(proc.pid, proc=proc, timeout=5.0)
                 _mark_card_done(db_path, card_id)
@@ -1123,6 +1141,11 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
 
             return _fake_run
 
+        real_check_second_card = harness.check_second_card_dispatchable
+
+        def _check_second_card_with_stub_probe(path: Path, **kw):
+            return real_check_second_card(path, **kw, dispatch_probe=lambda _db, hid: (True, f"spawned second card for {hid}"))
+
         for transport, expected_label, host_breakaway in (
             ("gateway", "breakaway", "1"),
             ("in_process_fallback", "fallback", "0"),
@@ -1131,6 +1154,7 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
             cards = self._make_full_team_db()
             (sandbox / "tmp" / "e2e-state.json").write_text(json.dumps({"cards": cards}), encoding="utf-8")
             contract.failures.clear()
+            isolation_seen.clear()
 
             env_patch = {
                 "HERMES_HOME": str(chief_home),
@@ -1144,16 +1168,134 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
                 mock.patch.object(contract, "bridge", return_value=lambda mod: fake_role_packs if mod == "role_packs" else None),
                 mock.patch.object(contract, "_load_first_card_harness", return_value=harness),
                 mock.patch.object(harness, "run_first_card_e2e", side_effect=_make_fake_run(cards["researcher"], transport)),
+                mock.patch.object(harness, "check_second_card_dispatchable", side_effect=_check_second_card_with_stub_probe),
                 contextlib.redirect_stdout(buf),
             ):
                 contract.phase_first_card()
 
             lines = buf.getvalue().splitlines()
             self.assertEqual(contract.failures, [], lines)
+            self.assertEqual(isolation_seen, [True], "with_helper_gateway_isolation must wrap HelperGateway during phase_first_card")
+            self.assertEqual((helper_home / "config.yaml").read_bytes(), original_helper_bytes)
+            self.assertIn("ok   researcher: minted config stays non-standalone before first-card run", lines)
+            self.assertIn("ok   researcher: first-card run restores helper config.yaml byte-for-byte", lines)
+            self.assertIn("ok   researcher: a second ready card stays eligible for chief's gateway dispatcher", lines)
             expected_ok_line = f"ok   first-card run mode: {expected_label} (transport={transport}, host_breakaway={host_breakaway})"
             self.assertIn(expected_ok_line, lines)
             self.assertIn("ok   first-card run leaves the other helpers' cards untouched", lines)
             self._assert_other_four_cards_untouched(db_path, cards)
+
+    def test_second_card_dispatchable_after_first_card_completes(self):
+        """Proves Chief's embedded kanban dispatcher picks up a helper's SECOND ready card after card 1 finishes."""
+        cards = self._make_full_team_db()
+        _mark_card_done(self.db_path, cards["researcher"])
+        # Mirror Hermes's priority + created_at ordering columns so we can test 1-slot cap ordering against older siblings.
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("ALTER TABLE tasks ADD COLUMN priority INTEGER DEFAULT 0")
+            conn.execute("ALTER TABLE tasks ADD COLUMN created_at REAL DEFAULT 1.0")
+            conn.commit()
+        finally:
+            conn.close()
+        (self.chief_home / "config.yaml").write_text("gateway:\n  standalone: true\nmodel:\n  provider: local-model\n", encoding="utf-8", newline="\n")
+        (self.helper_home / "config.yaml").write_text("model:\n  provider: local-model\n", encoding="utf-8", newline="\n")
+
+        fake_pkg = types.ModuleType("hermes_cli")
+        fake_connect = types.ModuleType("hermes_cli.kanban_db_connect")
+        fake_connect.connect = lambda path: sqlite3.connect(path)  # type: ignore[attr-defined]
+        seen_priorities: list[int] = []
+
+        def _create_task(conn, *, title, body=None, assignee=None, priority=0, **_kw):
+            cid = "t_second_probe"
+            seen_priorities.append(int(priority))
+            conn.execute(
+                "INSERT INTO tasks (id, status, assignee, claim_lock, worker_pid, completed_at, current_run_id, last_failure_error, goal_max_turns, priority, created_at) "
+                "VALUES (?, 'ready', ?, NULL, NULL, NULL, NULL, NULL, 8, ?, 999.0)",
+                (cid, assignee, int(priority)),
+            )
+            conn.commit()
+            return cid
+
+        fake_kb = types.ModuleType("hermes_cli.kanban_db")
+        fake_kb.create_task = _create_task  # type: ignore[attr-defined]
+
+        def _dispatch_once(conn, *, dry_run=False, board=None):
+            # Simulate elevated memory pressure (spawn_budget=1) with Hermes's ORDER BY priority DESC, created_at ASC:
+            # the temporary second card must sort ahead of older priority=0 sibling cards.
+            rows = conn.execute(
+                "SELECT id, assignee FROM tasks WHERE status = 'ready' AND claim_lock IS NULL ORDER BY priority DESC, created_at ASC LIMIT 1"
+            ).fetchall()
+            return types.SimpleNamespace(
+                spawned=[(tid, assignee, "") for tid, assignee in rows],
+                skipped_nonspawnable=[],
+                respawn_guarded=[],
+            )
+
+        fake_dispatch = types.ModuleType("hermes_cli.kanban_db_dispatch")
+        fake_dispatch.dispatch_once = _dispatch_once  # type: ignore[attr-defined]
+
+        fake_pkg.kanban_db = fake_kb  # type: ignore[attr-defined]
+        fake_pkg.kanban_db_dispatch = fake_dispatch  # type: ignore[attr-defined]
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "hermes_cli": fake_pkg,
+                "hermes_cli.kanban_db": fake_kb,
+                "hermes_cli.kanban_db_connect": fake_connect,
+                "hermes_cli.kanban_db_dispatch": fake_dispatch,
+            },
+        ):
+            got = harness.check_second_card_dispatchable(
+                self.db_path,
+                helper_id="resea-desk",
+                chief_home=self.chief_home,
+                helper_home=self.helper_home,
+                hermes_root=self.root,
+            )
+            self.assertTrue(got["ok"], got)
+            self.assertTrue(seen_priorities and seen_priorities[0] > 0, seen_priorities)
+            self.assertTrue(got["chiefDispatchEnabled"])
+            self.assertTrue(got["helperNonStandalone"])
+            self.assertTrue(got["helperDispatchDefault"])
+            self.assertTrue(got["secondCardPickedUp"])
+            # Probe card must be cleaned up so the board holds only the original 5 cards.
+            conn = sqlite3.connect(self.db_path)
+            try:
+                remaining = {r[0] for r in conn.execute("SELECT id FROM tasks").fetchall()}
+            finally:
+                conn.close()
+            self.assertNotIn("t_second_probe", remaining)
+
+            # Negative control: persisted standalone=true or dispatch_in_gateway=false on helper fails the check.
+            (self.helper_home / "config.yaml").write_text(
+                "gateway:\n  standalone: true\nkanban:\n  dispatch_in_gateway: false\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            bad_helper = harness.check_second_card_dispatchable(
+                self.db_path,
+                helper_id="resea-desk",
+                chief_home=self.chief_home,
+                helper_home=self.helper_home,
+                hermes_root=self.root,
+            )
+            self.assertFalse(bad_helper["ok"])
+            self.assertFalse(bad_helper["helperNonStandalone"])
+            self.assertFalse(bad_helper["helperDispatchDefault"])
+
+            # Negative control: Chief disabling dispatch_in_gateway fails the check.
+            (self.helper_home / "config.yaml").write_text("model:\n  provider: local-model\n", encoding="utf-8", newline="\n")
+            (self.chief_home / "config.yaml").write_text("kanban:\n  dispatch_in_gateway: false\n", encoding="utf-8", newline="\n")
+            bad_chief = harness.check_second_card_dispatchable(
+                self.db_path,
+                helper_id="resea-desk",
+                chief_home=self.chief_home,
+                helper_home=self.helper_home,
+                hermes_root=self.root,
+            )
+            self.assertFalse(bad_chief["ok"])
+            self.assertFalse(bad_chief["chiefDispatchEnabled"])
 
     def test_spawned_children_do_not_inherit_parent_stdio_pipes(self):
         """Proves HelperGateway.start() never leaks the parent's stdout/stderr pipes to a surviving child."""
@@ -1257,9 +1399,19 @@ class MintE2EContractStaticTests(_BoundedTestCase):
         self.assertNotIn("complete_task", helper_src)
         self.assertIn("block_task", helper_src)
 
-        # phase_first_card isolates the helper gateway, logs run mode, cleans up in finally, and asserts sibling cards stay untouched.
+        # phase_mint checks non-standalone minted config, profiles_to_serve inclusion, bounded goal_max_turns, and Chief's chat notify sub.
+        mint_src = ast.get_source_segment(source, funcs["phase_mint"]) or ""
+        self.assertIn("dispatch_in_gateway", mint_src)
+        self.assertIn("profiles_to_serve", mint_src)
+        self.assertIn("goal_max_turns", mint_src)
+        self.assertIn("kanban_notify_subs", mint_src)
+
+        # phase_first_card scopes with_helper_gateway_isolation strictly to HelperGateway, asserts byte-for-byte restore,
+        # checks second-card dispatchability, logs run mode, cleans up in finally, and asserts sibling cards stay untouched.
         first_card_src = ast.get_source_segment(source, funcs["phase_first_card"]) or ""
         self.assertIn("with_helper_gateway_isolation", first_card_src)
+        self.assertIn("restores helper config.yaml byte-for-byte", first_card_src)
+        self.assertIn("check_second_card_dispatchable", first_card_src)
         self.assertIn("first-card run mode:", first_card_src)
         self.assertIn("first-card run leaves the other helpers' cards untouched", first_card_src)
         self.assertIn("finally:", first_card_src)

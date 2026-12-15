@@ -1300,3 +1300,60 @@ class DraftPathTests(LivePathTests):
         self.assertIsNone(ended["draft"])
         self.assertEqual(ended["draftSig"], "")
         self.assertIsNone(chat_state.draft("owner"))
+
+
+class FleetVaultRouteTests(unittest.TestCase):
+    """POST /fleet/vault strictly requires owner_confirmed=True and routes to role_packs.set_vault_access."""
+
+    def _post(self, bridge, payload: dict) -> dict:
+        handler_class = server._make_handler(bridge)
+        raw = json.dumps(payload).encode("utf-8")
+        h = object.__new__(handler_class)
+        h.path, h.command, h.client_address = "/fleet/vault", "POST", ("127.0.0.1", 1)
+        h.headers = {"Content-Length": str(len(raw)), "Authorization": "Bearer test"}
+        h.rfile = types.SimpleNamespace(read=lambda n: raw[:n])
+        out: dict = {}
+        h._reject = lambda code, msg: out.update(code=code, body={"ok": False, "error": msg})
+        h._json = lambda body, code=200: out.update(code=code, body=body)
+        h._log_action = lambda *a, **kw: None
+        h.do_POST()
+        return out
+
+    def test_route_refuses_without_owner_confirmed_true_and_accepts_confirmed_request(self):
+        bridge = server.BridgeServer(token="test", port=0, session_key_override="", inject=lambda *_: False)
+        role_packs = importlib.import_module("test_bridge_plugin.role_packs")
+        calls: list[tuple] = []
+
+        def fake_set(profile: str, level: str, *, owner_confirmed: bool = False):
+            calls.append((profile, level, owner_confirmed))
+            if profile == "legacy":
+                raise role_packs.RolePackError("This helper has no role pack record, so its Second Brain access stays as it is.")
+            return {"ok": True, "vault": level, "setup": {"vault": level, "vaultConfigured": True}}
+
+        with patch.object(role_packs, "set_vault_access", fake_set):
+            for bad_body in (
+                {"profile": "nova", "level": "read"},
+                {"profile": "nova", "level": "read", "owner_confirmed": False},
+                {"profile": "nova", "level": "read", "owner_confirmed": "true"},
+                {"profile": "nova", "level": "read", "owner_confirmed": 1},
+            ):
+                with self.subTest(body=bad_body):
+                    res = self._post(bridge, bad_body)
+                    self.assertEqual(res["code"], 403)
+                    self.assertFalse(res["body"]["ok"])
+            self.assertEqual(calls, [], "unconfirmed requests must never reach set_vault_access")
+
+            ok_profile = self._post(bridge, {"profile": "nova", "level": "write", "owner_confirmed": True})
+            self.assertEqual(ok_profile["code"], 200)
+            self.assertEqual(ok_profile["body"], {"ok": True, "vault": "write", "setup": {"vault": "write", "vaultConfigured": True}})
+
+            ok_id = self._post(bridge, {"id": "nova", "level": "read", "owner_confirmed": True})
+            self.assertEqual(ok_id["code"], 200)
+            self.assertEqual(ok_id["body"]["vault"], "read")
+
+            refused = self._post(bridge, {"profile": "legacy", "level": "read", "owner_confirmed": True})
+            self.assertEqual(refused["code"], 200)
+            self.assertFalse(refused["body"]["ok"])
+            self.assertIn("no role pack record", refused["body"]["error"])
+
+        self.assertEqual(calls, [("nova", "write", True), ("nova", "read", True), ("legacy", "read", True)])

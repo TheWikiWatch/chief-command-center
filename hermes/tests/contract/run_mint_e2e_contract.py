@@ -283,6 +283,9 @@ def phase_chief() -> None:
     check("the bridge's approval hook is registered in the chief", fleet.guard["active"] is True)
     saved = providers.save_endpoint("Local model", "http://127.0.0.1:9/v1", "tiny-local", "")
     check("the chief has a model (a local endpoint, never called)", saved.get("ok") is True, saved)
+    alt_secret = "synthetic-e2e-alt-secret-12345"
+    alt_saved = providers.save_endpoint("Alt local", "http://127.0.0.1:10/v1", "alt-local", alt_secret, make_default=False)
+    check("the chief has a second connected local endpoint for model-at-mint checks", alt_saved.get("ok") is True, alt_saved)
     seeded = second_brain.seed_soul("chief")
     check("the chief's SOUL is seeded", (Path(os.environ["HERMES_HOME"]) / "SOUL.md").is_file(), seeded)
     vault = sandbox() / "Second Brain"  # the owner's own folder, outside Hermes
@@ -291,7 +294,7 @@ def phase_chief() -> None:
     armed = learning.ensure()
     check("Fleet Health's jobs are armed, the helper-results job with them", "Fleet: helper results" in armed.get("jobs", []), armed)
     check("Fleet Health has a first report", learning.run_now().get("ok") is True)
-    save_state(vault=str(vault))
+    save_state(vault=str(vault), altProvider=str(alt_saved.get("provider") or ""), altSecret=alt_secret)
 
 
 def phase_mint() -> None:
@@ -302,6 +305,42 @@ def phase_mint() -> None:
     handler = {name: h for name, _s, h, _e in fleet.TOOLS}["fleet_mint"]
     root = hermes_root()
     bad = mint_args("researcher") | {"id": "bad-desk", "soul": soul_for("researcher") + "Use skill `ghost-skill` too.\n"}
+    bad_action, bad_msg = get_pre_tool_call_directive("fleet_mint", bad)
+    check(
+        "an invalid fleet_mint is blocked by pre_tool_call before the approval sheet",
+        bad_action == "block" and "ghost-skill" in (bad_msg or ""),
+        (bad_action, bad_msg),
+    )
+    bad_role_action, bad_role_msg = get_pre_tool_call_directive("fleet_mint", mint_args("researcher") | {"id": "bad-role", "role_type": "poet"})
+    check(
+        "an invalid role_type is blocked by pre_tool_call before the approval sheet",
+        bad_role_action == "block" and "role type" in (bad_role_msg or "").lower(),
+        (bad_role_action, bad_role_msg),
+    )
+    bad_contra = mint_args("researcher") | {
+        "id": "bad-contra",
+        "soul": soul_for("researcher") + "\nRun terminal commands to check repos and write notes directly to the Second Brain.\n",
+    }
+    contra_action, contra_msg = get_pre_tool_call_directive("fleet_mint", bad_contra)
+    check(
+        "a SOUL contradicting disabled terminal or read-only Second Brain is blocked before approval",
+        contra_action == "block" and "terminal" in (contra_msg or "").lower() and "second brain" in (contra_msg or "").lower(),
+        (contra_action, contra_msg),
+    )
+    bad_prov_action, bad_prov_msg = get_pre_tool_call_directive(
+        "fleet_mint", mint_args("researcher") | {"id": "bad-prov", "provider": "ghost", "model": "ghost-1"}
+    )
+    check(
+        "an unconnected provider is blocked by pre_tool_call before the approval sheet",
+        bad_prov_action == "block" and "isn't connected" in (bad_prov_msg or ""),
+        (bad_prov_action, bad_prov_msg),
+    )
+    bad_eff_action, bad_eff_msg = get_pre_tool_call_directive("fleet_mint", mint_args("researcher") | {"id": "bad-eff", "reasoning_effort": "ultra"})
+    check(
+        "an unsupported reasoning_effort is blocked by pre_tool_call before the approval sheet",
+        bad_eff_action == "block" and "reasoning effort" in (bad_eff_msg or "").lower(),
+        (bad_eff_action, bad_eff_msg),
+    )
     refused = json.loads(handler(bad))
     check("a SOUL naming a skill the bot won't have is refused", refused.get("ok") is False and "ghost-skill" in refused.get("error", ""), refused)
     check("the refused mint left nothing behind", not (root / "profiles" / "bad-desk").exists() and role_packs.read_record("bad-desk") is None)
@@ -315,12 +354,15 @@ def phase_mint() -> None:
         level = "write" if role == "writer" else pack["vault"]
         for line in (
             f"Role type: {pack['label']}",
+            "Model: same as Chief (",
+            f"Reasoning effort: same as Chief (role suggests {role_packs.suggested_effort(pack)})",
             f"Use for: {args['use_for']}",
             "Not for: anything another desk owns",
             fleet.VAULT_SHEET[level],
             "Tools left out: " + ", ".join(role_packs.toolset_label(t) for t in role_packs.tools_off(pack, level)),
             "Its scheduled results: to the chief, who checks them; failures straight to you",
             f"First job: {args['first_task']}",
+            f"Turn budget: up to {role_packs.turn_budget_for(pack)} turns (first job)",
             "Done when 2: every claim or change has its evidence",
         ):
             check(f"{role}: the sheet says {line[:50]}", line in sheet, sheet[:600])
@@ -366,6 +408,25 @@ def phase_mint() -> None:
         check(f"{role}: results go to the chief", record.get("reportTo") == "chief")
         missing = [f for f in record.get("written", {}).get("files", []) if f.endswith("/") is False and not (home / f).exists()]
         check(f"{role}: every file the record lists was written", not missing, missing)
+        import yaml
+
+        helper_cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
+        check(
+            f"{role}: minted config stays non-standalone and keeps default kanban dispatch",
+            (helper_cfg.get("gateway") or {}).get("standalone") is not True and (helper_cfg.get("kanban") or {}).get("dispatch_in_gateway") is not False,
+            {"gateway": helper_cfg.get("gateway"), "kanban": helper_cfg.get("kanban")},
+        )
+        check(
+            f"{role}: default mint never silently sets reasoning_overrides or reasoning_effort",
+            not (helper_cfg.get("agent") or {}).get("reasoning_overrides") and not (helper_cfg.get("agent") or {}).get("reasoning_effort"),
+            helper_cfg.get("agent"),
+        )
+        written_cfg = (record.get("written") or {}).get("config") or {}
+        check(
+            f"{role}: the record does not persist gateway.standalone or kanban.dispatch_in_gateway",
+            "gateway.standalone" not in written_cfg and "kanban.dispatch_in_gateway" not in written_cfg,
+            written_cfg,
+        )
         card_id = (record.get("firstCard") or {}).get("id")
         cards[role] = card_id
         import sqlite3
@@ -374,6 +435,7 @@ def phase_mint() -> None:
         try:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (card_id,)).fetchone()
+            subs = [dict(r) for r in conn.execute("SELECT * FROM kanban_notify_subs WHERE task_id = ?", (card_id,)).fetchall()]
         finally:
             conn.close()
         check(f"{role}: its first card is on the board", row is not None and row["assignee"] == HELPER[role], dict(row) if row else card_id)
@@ -381,16 +443,42 @@ def phase_mint() -> None:
             check(
                 f"{role}: the first card is in goal mode with the checks", bool(row["goal_mode"]) and all(c in (row["body"] or "") for c in args["acceptance"])
             )
+            turns = row["goal_max_turns"]
+            expected_turns = role_packs.turn_budget_for(pack)
+            check(
+                f"{role}: the first card has a bounded goal_max_turns",
+                isinstance(turns, int) and 1 <= turns <= 12 and turns == expected_turns,
+                (turns, expected_turns),
+            )
+            chief_sub = next(
+                (
+                    s
+                    for s in subs
+                    if s.get("platform") == "command_center"
+                    and s.get("chat_id") == "owner"
+                    and s.get("chat_type") == "dm"
+                    and s.get("notifier_profile") == "chief"
+                    and s.get("delivery_mode") == "notify+wake"
+                ),
+                None,
+            )
+            check(f"{role}: the first card subscribes chief's chat for notifications", chief_sub is not None, subs)
             check(f"{role}: the first card loads the role skill", RUNBOOK[role] in str(row["skills"] or ""), row["skills"])
     workers = {w["id"]: w for w in fleet.roster()["workers"]}
     for role in ROLES:
         w = workers.get(HELPER[role], {})
         check(f"{role}: routing text has use for and not for", "Use for:" in w.get("description", "") and "Not for:" in w.get("description", ""), w)
         check(f"{role}: the roster shows its role type and probation", w.get("roleType") == role and w.get("probation") == "pending", w)
-    from hermes_cli.profiles import list_profiles
+    from hermes_cli.profiles import list_profiles, profiles_to_serve
 
     described = {p.name: p.description for p in list_profiles()}
     check("Hermes's orchestrator sees the routing text", all("Use for:" in (described.get(HELPER[r]) or "") for r in ROLES), described)
+    served = {p_name for p_name, _p_home in profiles_to_serve(multiplex=True)}
+    check(
+        "every minted helper is in profiles_to_serve so chief's gateway ticks its routines",
+        all(HELPER[r] in served for r in ROLES),
+        sorted(served),
+    )
     people = {p["id"]: p for p in data.list_roster()["people"]}
     check("the dashboard roster shows each helper's role type", all(people.get(HELPER[r], {}).get("roleType") == r for r in ROLES))
     peek = data.profile_peek(HELPER["writer"])
@@ -405,6 +493,52 @@ def phase_mint() -> None:
         (read_only.get("terminal") or {}).get("warning") == role_packs.TERMINAL_WARNING and (read_only.get("terminal") or {}).get("locked") is True,
         read_only,
     )
+    # Item 6: connected alternate endpoint + explicit reasoning effort + turn budget at mint (then cleaned up so ROLES stays exact).
+    state = load_state()
+    alt_provider = str(state.get("altProvider") or "")
+    alt_secret = str(state.get("altSecret") or "")
+    if alt_provider:
+        alt_args = mint_args("researcher") | {
+            "id": "alt-desk",
+            "display_name": "Nora",
+            "soul": soul_for("researcher").replace("Ada", "Nora"),
+            "provider": alt_provider,
+            "model": "alt-local",
+            "reasoning_effort": "low",
+            "turn_budget": 4,
+        }
+        alt_action, alt_sheet = get_pre_tool_call_directive("fleet_mint", alt_args)
+        alt_sheet = alt_sheet or ""
+        check(
+            "custom connected model + effort asks on the approval sheet without leaking secrets",
+            alt_action == "approve"
+            and f"Model: {alt_provider} / alt-local (uses your existing Alt local connection)" in alt_sheet
+            and "Reasoning effort: low" in alt_sheet
+            and "Turn budget: up to 4 turns (first job)" in alt_sheet
+            and (not alt_secret or alt_secret not in alt_sheet),
+            alt_sheet[:600],
+        )
+        alt_made = json.loads(handler(alt_args))
+        check("custom connected model + effort mint succeeds", alt_made.get("ok") is True, alt_made)
+        if alt_made.get("ok"):
+            import yaml
+
+            alt_home = root / "profiles" / "alt-desk"
+            alt_cfg = yaml.safe_load((alt_home / "config.yaml").read_text(encoding="utf-8")) or {}
+            alt_rec = role_packs.read_record("alt-desk") or {}
+            check(
+                "custom minted helper gets chosen model and reasoning_overrides at birth",
+                (alt_cfg.get("model") or {}).get("provider") == alt_provider
+                and (alt_cfg.get("model") or {}).get("default") == "alt-local"
+                and ((alt_cfg.get("agent") or {}).get("reasoning_overrides") or {}).get("alt-local") == "low"
+                and alt_rec.get("turnBudget") == 4,
+                {"model": alt_cfg.get("model"), "agent": alt_cfg.get("agent"), "turnBudget": alt_rec.get("turnBudget")},
+            )
+            role_packs.archive_card(str((alt_rec.get("firstCard") or {}).get("id") or ""))
+            retired_alt = fleet.retire("alt-desk", owner_confirmed=True)
+            if retired_alt.get("ok"):
+                fleet.remove_archive(str(retired_alt.get("archive") or ""))
+
     save_state(cards=cards)
 
 
@@ -557,6 +691,17 @@ def phase_first_card() -> None:
     sb = sandbox()
 
     db_path = root / "kanban.db"
+    import sqlite3
+    import yaml
+
+    helper_cfg_path = helper_home / "config.yaml"
+    helper_cfg_before = helper_cfg_path.read_bytes()
+    helper_cfg = yaml.safe_load(helper_cfg_before.decode("utf-8")) or {}
+    check(
+        "researcher: minted config stays non-standalone before first-card run",
+        (helper_cfg.get("gateway") or {}).get("standalone") is not True and (helper_cfg.get("kanban") or {}).get("dispatch_in_gateway") is not False,
+        {"gateway": helper_cfg.get("gateway"), "kanban": helper_cfg.get("kanban")},
+    )
     other_roles = tuple(role for role in ROLES if role != "researcher")
     other_before = {role: harness.read_card_snapshot(db_path, cards[role]) for role in other_roles}
     helper_env = sandbox_env(sb, payload, helper_home)
@@ -584,8 +729,8 @@ def phase_first_card() -> None:
                 return rc == 0, f"rc={rc} out={out[-400:]} err={err[-600:]}"
 
             with (
-                harness.with_helper_model_url(helper_home / "config.yaml", "http://127.0.0.1:9/v1", model.base_url),
-                harness.with_helper_gateway_isolation(helper_home / "config.yaml"),
+                harness.with_helper_model_url(helper_cfg_path, "http://127.0.0.1:9/v1", model.base_url),
+                harness.with_helper_gateway_isolation(helper_cfg_path),
                 harness.with_dispatch_profiles(chief_home / "config.yaml", [helper_id]),
             ):
                 outcome = harness.run_first_card_e2e(
@@ -607,6 +752,13 @@ def phase_first_card() -> None:
         for pid in outcome.get("started_pids") or []:
             if isinstance(pid, int) and harness.pid_alive(pid):
                 harness.stop_pid(pid, timeout=10.0)
+
+    helper_cfg_after = helper_cfg_path.read_bytes()
+    check(
+        "researcher: first-card run restores helper config.yaml byte-for-byte",
+        helper_cfg_after == helper_cfg_before,
+        {"beforeLen": len(helper_cfg_before), "afterLen": len(helper_cfg_after)},
+    )
 
     mode = str(outcome.get("mode") or "")
     run_label = str(outcome.get("mode_label") or harness.first_card_mode_label(mode))
@@ -630,6 +782,17 @@ def phase_first_card() -> None:
         "researcher: first card completed on the board",
         task.get("status") == "done" and task.get("completed_at") is not None and run_row.get("outcome") == "completed" and "completed" in events,
         board_state,
+    )
+    conn = sqlite3.connect(db_path, timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        sub_rows = [dict(r) for r in conn.execute("SELECT * FROM kanban_notify_subs WHERE task_id = ?", (card_id,)).fetchall()]
+    finally:
+        conn.close()
+    check(
+        "researcher: chief's chat notify subscription stayed intact through first-card run",
+        any(s.get("platform") == "command_center" and s.get("chat_id") == "owner" and s.get("notifier_profile") == "chief" for s in sub_rows),
+        sub_rows,
     )
     view = role_packs.setup_view(helper_id, helper_home) or {}
     check(
@@ -677,6 +840,14 @@ def phase_first_card() -> None:
         all(other_states.get(r) == "ready" for r in ("writer", "builder", "operator")) and other_states.get("reviewer") == "blocked",
         other_states,
     )
+    second_card = harness.check_second_card_dispatchable(
+        db_path,
+        helper_id=helper_id,
+        chief_home=chief_home,
+        helper_home=helper_home,
+        hermes_root=root,
+    )
+    check("researcher: a second ready card stays eligible for chief's gateway dispatcher", second_card.get("ok") is True, second_card)
 
 
 def phase_first_card_fallback_worker(card_id: str, helper_id: str, model_url: str) -> None:
@@ -1011,7 +1182,7 @@ def phase_after() -> None:
 def phase_legacy() -> None:
     """A helper made before role packs: created the way 0.1.58 minted (no record, the Second Brain shared whole)."""
     load = bridge()
-    second_brain = load("second_brain")
+    second_brain, role_packs = load("second_brain"), load("role_packs")
     from hermes_cli.profiles import create_profile
 
     home = Path(create_profile("old-desk", no_alias=True, no_skills=True, description="An older helper."))
@@ -1022,7 +1193,20 @@ def phase_legacy() -> None:
     external = (cfg.get("skills") or {}).get("external_dirs") or []
     check("a helper without a record keeps the old Second Brain sharing", shared and any(str(e).endswith("obsidian-second-brain") for e in external), external)
     check("and has no write guard taken away", (home / "skills" / "note-taking" / "second-brain-writes" / "SKILL.md").is_file())
-    save_state(legacyConfig=cfg)
+    # Snapshot every minted helper immediately before `provision again` (after addback/vault/after have run).
+    root = hermes_root()
+    pre_update_helpers = {}
+    for role in ROLES:
+        hcfg = yaml.safe_load((root / "profiles" / HELPER[role] / "config.yaml").read_text(encoding="utf-8")) or {}
+        rec = role_packs.read_record(HELPER[role]) or {}
+        pre_update_helpers[role] = {
+            "model": hcfg.get("model"),
+            "reasoning_effort": (hcfg.get("agent") or {}).get("reasoning_effort"),
+            "reasoning_overrides": (hcfg.get("agent") or {}).get("reasoning_overrides"),
+            "disabled_toolsets": (hcfg.get("agent") or {}).get("disabled_toolsets"),
+            "vault": rec.get("vault"),
+        }
+    save_state(legacyConfig=cfg, preUpdateHelpers=pre_update_helpers)
 
 
 def phase_tended() -> None:
@@ -1045,7 +1229,33 @@ def phase_tended() -> None:
             f"{role}: keeps its worker-mode guards after the update",
             (entry.get("settings") or {}).get("mode") == "worker" and (home / "plugins" / "chief-dashboard-bridge" / "role_packs.py").is_file(),
         )
+        check(
+            f"{role}: stays non-standalone and keeps default kanban dispatch after the update",
+            (cfg.get("gateway") or {}).get("standalone") is not True and (cfg.get("kanban") or {}).get("dispatch_in_gateway") is not False,
+            {"gateway": cfg.get("gateway"), "kanban": cfg.get("kanban")},
+        )
         check(f"{role}: its tool preset survives the update", (cfg.get("agent") or {}).get("disabled_toolsets"))
+        expected_pre = (state.get("preUpdateHelpers") or {}).get(role) or {}
+        if expected_pre:
+            rec_path = root / "fleet" / "records" / f"{HELPER[role]}.json"
+            rec_after = json.loads(rec_path.read_text(encoding="utf-8")) if rec_path.is_file() else {}
+            check(
+                f"{role}: update tending leaves model, effort, vault access, and disabled toolsets unchanged",
+                cfg.get("model") == expected_pre.get("model")
+                and (cfg.get("agent") or {}).get("reasoning_effort") == expected_pre.get("reasoning_effort")
+                and (cfg.get("agent") or {}).get("reasoning_overrides") == expected_pre.get("reasoning_overrides")
+                and (cfg.get("agent") or {}).get("disabled_toolsets") == expected_pre.get("disabled_toolsets")
+                and rec_after.get("vault") == expected_pre.get("vault"),
+                {"before": expected_pre, "after": {"model": cfg.get("model"), "agent": cfg.get("agent"), "vault": rec_after.get("vault")}},
+            )
+    from hermes_cli.profiles import profiles_to_serve
+
+    served = {p_name for p_name, _p_home in profiles_to_serve(multiplex=True)}
+    check(
+        "all minted helpers remain in profiles_to_serve after the update",
+        all(HELPER[r] in served for r in ROLES),
+        sorted(served),
+    )
 
 
 def phase_curator() -> None:

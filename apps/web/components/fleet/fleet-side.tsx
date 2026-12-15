@@ -1,5 +1,6 @@
 "use client";
 
+import { useId } from "react";
 import { AnimatePresence, motion } from "motion/react";
 
 import { BotFace, faceProps } from "@/components/bot-face";
@@ -12,19 +13,103 @@ import type { Person } from "@/lib/types";
 
 /* The Fleet beside the orbit (a wide desktop pane): the crew at a glance, and what happened this session. */
 
-/** Ideas for a first specialist; picking one fills the message box (never sends). */
-export const SPECIALIST_IDEAS = [
-  { label: "A researcher", ask: "Bring on a researcher who digs into questions for me and reports back with sources." },
-  { label: "A writer", ask: "Bring on a writer who drafts my emails, posts and replies in my voice." },
-  { label: "A planner", ask: "Bring on a planner who keeps an eye on my week and tells me what to do first." },
+export type RolePackId = "researcher" | "writer" | "builder" | "operator" | "reviewer";
+
+export type RolePackStarter = {
+  readonly id: RolePackId;
+  readonly label: string;
+  readonly tagline: string;
+  readonly ask: string;
+};
+
+function interviewPrompt(roleType: RolePackId, roleLabel: string, focus: string): string {
+  return `I'd like to bring on a ${roleLabel} specialist (role type: ${roleType}) who ${focus}. Please use your fleet-builder skill to interview me first: ask what it's for and not for, its first real job, and 2–5 completion checks, then show me the draft SOUL, provider, possible costs and its Second Brain access for approval before you mint anything.`;
+}
+
+/** The 5 real role packs from role_packs.json; picking one starts a fleet-builder interview. */
+export const ROLE_PACK_STARTERS: readonly RolePackStarter[] = [
+  {
+    id: "researcher",
+    label: "Researcher",
+    tagline: "Finds and checks information, with sources",
+    ask: interviewPrompt("researcher", "Researcher", "finds and checks information with sources"),
+  },
+  {
+    id: "writer",
+    label: "Writer",
+    tagline: "Drafts and edits text to your brief and style",
+    ask: interviewPrompt("writer", "Writer", "drafts and edits text to my brief and style"),
+  },
+  {
+    id: "builder",
+    label: "Builder",
+    tagline: "Makes and tests code, media or tools",
+    ask: interviewPrompt("builder", "Builder", "makes and changes code, media or tools with a check that passes"),
+  },
+  {
+    id: "operator",
+    label: "Operator",
+    tagline: "Runs and watches a service or schedule",
+    ask: interviewPrompt("operator", "Operator", "runs and watches a service or schedule"),
+  },
+  {
+    id: "reviewer",
+    label: "Reviewer",
+    tagline: "Checks work against a checklist and flags gaps",
+    ask: interviewPrompt("reviewer", "Reviewer", "checks work against a checklist and says what passes and what doesn't"),
+  },
 ] as const;
+
+/** Alias kept for existing callers and tests. */
+export const SPECIALIST_IDEAS = ROLE_PACK_STARTERS;
+
+/** Shared 5-pack role starter picker used by both FleetInvite and TeamSheet. */
+export function RolePackStarterPicker({
+  onPick,
+  disabled = false,
+  columns = "responsive",
+}: {
+  onPick: (starter: RolePackStarter) => void;
+  disabled?: boolean;
+  columns?: "responsive" | "single";
+}) {
+  const baseId = useId();
+  return (
+    <div
+      role="group"
+      aria-label="Role pack starters"
+      className={columns === "responsive" ? "grid grid-cols-1 gap-2 sm:grid-cols-2" : "grid grid-cols-1 gap-2"}
+    >
+      {ROLE_PACK_STARTERS.map((starter, index) => {
+        const descId = `${baseId}-${starter.id}`;
+        const spanLast = columns === "responsive" && index === ROLE_PACK_STARTERS.length - 1;
+        return (
+          <button
+            key={starter.id}
+            type="button"
+            disabled={disabled}
+            aria-label={starter.label}
+            aria-describedby={descId}
+            className={`press flex min-h-11 w-full flex-col items-start justify-center gap-0.5 rounded-ctl border border-line-2 bg-fill-1 px-3 py-2 text-left transition-colors duration-fast hover:border-line-3 hover:bg-fill-2 disabled:cursor-not-allowed disabled:opacity-60${spanLast ? " sm:col-span-2" : ""}`}
+            onClick={() => onPick(starter)}
+          >
+            <span className="text-callout font-medium text-fg">{starter.label}</span>
+            <span id={descId} className="text-caption text-fg-3">
+              {starter.tagline}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 /** A Fleet with fewer than two specialists: an invitation to bring one on. */
 export function FleetInvite({ onAsk, floating = false }: { onAsk: (text: string) => void; floating?: boolean }) {
   const assistant = useAssistantName();
   return (
     <motion.div
-      className={floating ? "w-[min(30rem,calc(100%-2rem))] rounded-sheet border border-line-2 bg-raised/95 p-4 shadow-e3" : "rounded-card border border-line bg-card p-4"}
+      className={floating ? "w-[min(34rem,calc(100%-2rem))] rounded-sheet border border-line-2 bg-raised/95 p-4 shadow-e3" : "rounded-card border border-line bg-card p-4"}
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0, transition: { delay: 0.5, duration: 0.36, ease: EASE.enter } }}
     >
@@ -32,18 +117,11 @@ export function FleetInvite({ onAsk, floating = false }: { onAsk: (text: string)
         <SparklesIcon size={17} className="text-accent-text" />
         Ask {assistant} to bring on a specialist
       </p>
-      <p className="mt-1 text-callout text-fg-3">A specialist takes one kind of work off your plate, and {assistant} hands it over.</p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {SPECIALIST_IDEAS.map((idea) => (
-          <button
-            key={idea.label}
-            type="button"
-            className="press min-h-10 rounded-full border border-line-2 bg-fill-1 px-3.5 text-callout text-fg hover:border-line-3 hover:bg-fill-2"
-            onClick={() => onAsk(idea.ask)}
-          >
-            {idea.label}
-          </button>
-        ))}
+      <p className="mt-1 text-callout text-fg-3">
+        A specialist takes one kind of work off your plate. Pick a role pack and {assistant} will interview you first.
+      </p>
+      <div className="mt-3">
+        <RolePackStarterPicker onPick={(starter) => onAsk(starter.ask)} columns={floating ? "responsive" : "single"} />
       </div>
     </motion.div>
   );

@@ -3,8 +3,8 @@
 import { friendlyError } from "@/lib/request";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence } from "motion/react";
-import { CircleAlertIcon, ClockIcon, SparklesIcon } from "@/components/icons";
-import { fetchFleetHealth, flagSubject, markFlagsSeen, refreshFleetHealth, type Flag, type FleetHealth as Health } from "@/lib/fleet-health";
+import { CircleAlertIcon, ClockIcon, SparklesIcon, UsersIcon } from "@/components/icons";
+import { fetchFleetHealth, flagSubject, markFlagsSeen, refreshFleetHealth, resolveSkillKey, type Flag, type FleetHealth as Health } from "@/lib/fleet-health";
 import { splitTitle } from "@/lib/names";
 import { poll } from "@/lib/poll";
 import { share } from "@/lib/share";
@@ -13,6 +13,7 @@ import type { Person } from "@/lib/types";
 import { useAssistantName } from "@/lib/identity";
 import { DeskRow } from "@/components/fleet-health/desks";
 import { AllClear, FlagRow, LookedAt, type FlagMove } from "@/components/fleet-health/flags";
+import { NewHelpers } from "@/components/fleet-health/new-helpers";
 import { RefreshButton, RuntimeCard, Section, Tile } from "@/components/fleet-health/parts";
 import { EmptyState } from "@/components/ui/surface";
 import { Proposals } from "@/components/fleet-health/proposals";
@@ -132,8 +133,9 @@ export function FleetHealth({
   const skills = data.skills;
 
   function showSkill(key: string) {
-    setOpenSkill(key);
-    window.requestAnimationFrame(() => document.getElementById(skillAnchor(key))?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    const resolved = resolveSkillKey(skills, key) || key;
+    setOpenSkill(resolved);
+    window.requestAnimationFrame(() => document.getElementById(skillAnchor(resolved))?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
   return (
@@ -159,7 +161,7 @@ export function FleetHealth({
             <ul className="space-y-2">
               <AnimatePresence initial={false}>
                 {flags.map((f) => (
-                  <FlagRow key={f.id} flag={f} onShowSkill={showSkill} onSendToChief={onSendToChief} onMoved={onMoved} />
+                  <FlagRow key={f.id} flag={f} skills={skills} onShowSkill={showSkill} onSendToChief={onSendToChief} onMoved={onMoved} />
                 ))}
               </AnimatePresence>
             </ul>
@@ -170,12 +172,26 @@ export function FleetHealth({
         </Section>
       ) : null}
 
-      <Section title="Desks" count={active.length} hint="Last 7 days · cards done per week">
-        <ul className="overflow-hidden rounded-card border border-line bg-card">
-          {active.map((d) => (
-            <DeskRow key={d.desk} card={d} person={byId.get(d.desk)} />
-          ))}
-        </ul>
+      <NewHelpers helpers={data.newHelpers} byId={byId} />
+
+      <Section title="Desks" count={active.length} hint={active.length ? "Last 7 days · cards done per week" : undefined}>
+        {active.length ? (
+          <ul className="overflow-hidden rounded-card border border-line bg-card">
+            {active.map((d) => (
+              <DeskRow key={d.desk} card={d} person={byId.get(d.desk)} />
+            ))}
+          </ul>
+        ) : (
+          <EmptyState
+            icon={<UsersIcon size={20} />}
+            title={idle.length ? "No active desks in 30 days" : "No desk activity yet"}
+            className="max-w-none rounded-card border border-dashed border-line-2 py-6"
+          >
+            {idle.length
+              ? "Scorecards appear here once a desk finishes or picks up a card."
+              : `Once ${assistant} and any helpers start finishing cards, Fleet Health tracks completed work, memory usage, skill edits, and new-helper probation here.`}
+          </EmptyState>
+        )}
         {idle.length ? (
           <p className="mt-2 px-1 text-caption text-fg-3">
             No work in 30 days: {idle.map((d) => displayDesk(d.desk, byId.get(d.desk))).join(", ")}

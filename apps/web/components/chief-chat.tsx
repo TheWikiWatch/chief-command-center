@@ -17,7 +17,9 @@ import { Composer, type PendingFile } from "@/components/chat/composer";
 import { Thread } from "@/components/chat/thread";
 import { PreviousConversations } from "@/components/chat/previous-conversations";
 import { GoalStatus, readSessionGoal } from "@/components/chat/goal-status";
-import { CheckIcon, PaperclipIcon, XIcon } from "@/components/icons";
+import { CheckIcon, PaperclipIcon, XIcon, ZapIcon } from "@/components/icons";
+import { btn } from "@/components/ui/button";
+import { openSettings } from "@/lib/settings-nav";
 import { type MicStatus } from "@/components/mic-button";
 import { meterStream } from "@/lib/audio-level";
 import { fx } from "@/lib/fx";
@@ -99,6 +101,8 @@ export function ChiefChat({
   onOpenSettings,
   threadSwitcher,
   onOpenStatus,
+  missingModel,
+  onConnectModel,
 }: {
   chief: Person | undefined;
   /** The fleet, for faces on follow-up reminders. */
@@ -117,6 +121,10 @@ export function ChiefChat({
   /** The thread switcher shown in the chat header (threads: separate conversations with the chief). */
   threadSwitcher?: ReactNode;
   onOpenStatus?: () => void;
+  /** Setup status loaded and the chief still has no working model (e.g. "Set up later"): show a calm guardrail bar. */
+  missingModel?: boolean;
+  /** Opens the model setup flow directly from the no-model guardrail bar. */
+  onConnectModel?: () => void;
 }) {
   const assistant = useAssistantName();
   const lookAtRef = useRef(lookAtEl);
@@ -1122,6 +1130,7 @@ export function ChiefChat({
   const lastYou = voiceOpen ? lastText(visible, (m) => m.role === "user" && !isMachineNote(chatTone(m))) : "";
   const lastReply = voiceOpen ? lastText(visible, (m) => m.role === "assistant" && chatTone(m) === "reply") : "";
 
+  const hasHelpers = useMemo(() => people.some((p) => !p.isChief), [people]);
   // Files can be added while the chief is offline too: they wait in the outbox with the message.
   const canAttach = !authFailed;
   const draggingFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types || []).includes("Files");
@@ -1215,6 +1224,7 @@ export function ChiefChat({
         waitingApproval={!!approval}
         connected={connected}
         authFailed={authFailed}
+        hasHelpers={hasHelpers}
         onSuggestion={(s) => setText(s)}
         notices={notices}
         activity={activity}
@@ -1347,6 +1357,25 @@ export function ChiefChat({
               className="press min-h-11 shrink-0 rounded-full px-2.5 font-medium text-fg-2 hover:text-fg disabled:opacity-50"
             >
               {resettingModel ? "Switching back…" : "Back to your usual model"}
+            </button>
+          </div>
+        ) : null}
+        {missingModel && connected && !authFailed ? (
+          <div
+            role="region"
+            aria-label="Model setup"
+            className="mx-3 mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line-2 bg-card px-3.5 py-2.5"
+          >
+            <ZapIcon size={16} className="shrink-0 text-accent-text" />
+            <p className="min-w-0 flex-1 text-callout text-fg-2">
+              {assistant} needs a model before it can reply.
+            </p>
+            <button
+              type="button"
+              onClick={() => (onConnectModel ? onConnectModel() : openSettings("models"))}
+              className={btn("primary", "md", "shrink-0")}
+            >
+              Connect a model
             </button>
           </div>
         ) : null}

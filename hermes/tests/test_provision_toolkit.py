@@ -117,6 +117,16 @@ class HelperTendingTests(unittest.TestCase):
             (home / "plugins" / "chief-dashboard-bridge" / "plugin.yaml").write_text("version: old\n", encoding="utf-8")
         return home
 
+    def mint_record(self, name, record=None):
+        records_dir = self.chief.parent.parent / "fleet" / "records"
+        records_dir.mkdir(parents=True, exist_ok=True)
+        path = records_dir / f"{name}.json"
+        if isinstance(record, str):
+            path.write_text(record, encoding="utf-8")
+        else:
+            path.write_text(json.dumps(record if record is not None else {"id": name, "roleType": "researcher"}), encoding="utf-8")
+        return path
+
     def test_existing_helpers_get_only_the_safe_changes(self):
         worker = {"plugins": {"enabled": ["chief-dashboard-bridge"], "entries": {"chief-dashboard-bridge": {"settings": {"mode": "worker"}}}}}
         ada = self.helper("ada", {"model": {"provider": "x"}})
@@ -129,6 +139,41 @@ class HelperTendingTests(unittest.TestCase):
         self.assertFalse((ada / "plugins").exists(), "a helper without the guards doesn't get them by an update")
         self.assertIn("helper nova: guards updated", changed)
         self.assertNotIn("helper nova: guards updated", provision.tend_helpers(self.chief, self.src), "a current copy is left as it is")
+
+    def test_tending_leaves_minted_worker_with_curator_and_routine_byte_identical(self):
+        self.assertFalse(hasattr(provision, "_has_mint_record"))
+        worker = {"plugins": {"enabled": ["chief-dashboard-bridge"], "entries": {"chief-dashboard-bridge": {"settings": {"mode": "worker"}}}}}
+        # Minted helper in worker mode with curator.archive_after_days already set AND a scheduled routine:
+        # config.yaml and cron/jobs.json must stay byte-identical across tend_helpers() / update.
+        otto = self.helper("otto", {**worker, "curator": {"archive_after_days": 90}}, plugin=True)
+        # Current plugin copy so even guards sync is a no-op.
+        (otto / "plugins" / "chief-dashboard-bridge" / "plugin.yaml").write_text("version: new\n", encoding="utf-8")
+        self.mint_record("otto")
+        cron_jobs = otto / "cron" / "jobs.json"
+        cron_jobs.parent.mkdir(parents=True)
+        cron_jobs.write_text(
+            json.dumps({"jobs": [{"id": "j1", "name": "Otto: uptime", "schedule": "0 9 * * *", "prompt": "Check site.", "deliver": "local"}]}),
+            encoding="utf-8",
+        )
+        otto_cfg_before = (otto / "config.yaml").read_bytes()
+        otto_cron_before = cron_jobs.read_bytes()
+
+        # Another minted worker helper without curator.archive_after_days still gets ONLY curator.archive_after_days: 90,
+        # never gateway.standalone or kanban.dispatch_in_gateway.
+        self.helper("ada-minted", {**worker, "model": {"provider": "x"}}, plugin=True)
+        self.mint_record("ada-minted")
+        # Legacy helper with curator already set stays completely untouched.
+        legacy = self.helper("legacy-plain", {"model": {"provider": "x"}, "curator": {"archive_after_days": 90}})
+        legacy_cfg_before = (legacy / "config.yaml").read_bytes()
+
+        changed = provision.tend_helpers(self.chief, self.src)
+        self.assertEqual(self.writes, [("ada-minted", "curator.archive_after_days", 90)])
+        self.assertEqual((otto / "config.yaml").read_bytes(), otto_cfg_before, "minted worker config.yaml must stay byte-identical on update")
+        self.assertEqual(cron_jobs.read_bytes(), otto_cron_before, "scheduled routine must stay untouched on update")
+        self.assertEqual((legacy / "config.yaml").read_bytes(), legacy_cfg_before)
+        self.assertNotIn("gateway.standalone", [key for _, key, _ in self.writes])
+        self.assertNotIn("kanban.dispatch_in_gateway", [key for _, key, _ in self.writes])
+        self.assertFalse(any("gateway" in entry or "kanban" in entry for entry in changed), changed)
 
 
 class AdoptedInstallTests(unittest.TestCase):

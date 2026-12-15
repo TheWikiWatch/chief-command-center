@@ -433,6 +433,8 @@ it("a role-pack helper's drawer shows its birth and adds a left-out tool back", 
   expect(calls.filter((c) => c.path === "fleet/tools")[1].body).toEqual({ profile: "ada", toolset: "tts", on: false });
   expect(permittedOperation("bridge", "POST", ["fleet", "tools"])).toBe(true);
   expect(permittedOperation("bridge", "POST", ["fleet", "guards"])).toBe(true);
+  expect(permittedOperation("bridge", "POST", ["fleet", "vault"])).toBe(true);
+  expect(permittedOperation("bridge", "GET", ["fleet", "vault"])).toBe(false);
 });
 
 it("a read-only helper's terminal stays out, and the drawer says why", () => {

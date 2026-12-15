@@ -1223,6 +1223,104 @@ def run_first_card_e2e(
     }
 
 
+def check_second_card_dispatchable(
+    db_path: Path,
+    *,
+    helper_id: str,
+    chief_home: Path,
+    helper_home: Path,
+    hermes_root: Path,
+    dispatch_probe: Callable[[Path, str], tuple[bool, str]] | None = None,
+) -> dict[str, Any]:
+    """Prove Chief's embedded kanban dispatcher can pick up a SECOND ready card for *helper_id*.
+
+    Verifies Chief's gateway config keeps ``kanban.dispatch_in_gateway`` on (default True) without excluding
+    *helper_id*, verifies *helper_home*'s ``config.yaml`` does NOT persist ``gateway.standalone: true`` or
+    ``kanban.dispatch_in_gateway: false``, and runs a dry-run ``dispatch_once`` probe on a temporary second
+    ``ready`` card (cleaned up in ``finally`` so the board stays untouched).
+    """
+    import yaml
+
+    chief_cfg = yaml.safe_load((chief_home / "config.yaml").read_text(encoding="utf-8")) or {}
+    helper_cfg = yaml.safe_load((helper_home / "config.yaml").read_text(encoding="utf-8")) or {}
+    chief_kanban = chief_cfg.get("kanban") if isinstance(chief_cfg.get("kanban"), dict) else {}
+    helper_gw = helper_cfg.get("gateway") if isinstance(helper_cfg.get("gateway"), dict) else {}
+    helper_kanban = helper_cfg.get("kanban") if isinstance(helper_cfg.get("kanban"), dict) else {}
+
+    chief_dispatch_enabled = chief_kanban.get("dispatch_in_gateway", True) is not False
+    if "dispatch_profiles" in chief_kanban:
+        raw_profiles = chief_kanban["dispatch_profiles"]
+        if isinstance(raw_profiles, (list, tuple)):
+            allowed = {str(p).strip().lower() for p in raw_profiles if str(p).strip()}
+        elif isinstance(raw_profiles, str):
+            allowed = {p.strip().lower() for p in raw_profiles.split(",") if p.strip()}
+        else:
+            allowed = set()
+        chief_allows_helper = helper_id.strip().lower() in allowed
+    else:
+        chief_allows_helper = True
+
+    helper_non_standalone = helper_gw.get("standalone") is not True
+    helper_dispatch_default = helper_kanban.get("dispatch_in_gateway") is not False
+
+    if dispatch_probe is not None:
+        picked_up, detail = dispatch_probe(db_path, helper_id)
+    else:
+        from hermes_cli import kanban_db, kanban_db_dispatch
+        from hermes_cli.kanban_db_connect import connect
+
+        prev_kanban_home = os.environ.get("HERMES_KANBAN_HOME")
+        os.environ["HERMES_KANBAN_HOME"] = str(hermes_root)
+        conn = connect(db_path)
+        second_id = ""
+        try:
+            second_id = str(
+                kanban_db.create_task(
+                    conn,
+                    title=f"Second job probe: {helper_id}",
+                    body="Verify Chief's gateway dispatcher picks up a helper's second card after its first card finishes.",
+                    assignee=helper_id,
+                    created_by="chief",
+                    workspace_kind="dir",
+                    workspace_path=str(helper_home),
+                    priority=100,
+                )
+            )
+            res = kanban_db_dispatch.dispatch_once(conn, dry_run=True, board="default")
+            spawned_match = any(item[0] == second_id and item[1] == helper_id for item in (getattr(res, "spawned", None) or []))
+            skipped = second_id in (getattr(res, "skipped_nonspawnable", None) or [])
+            guarded = any(item[0] == second_id for item in (getattr(res, "respawn_guarded", None) or []))
+            picked_up = spawned_match and not skipped and not guarded
+            detail = (
+                f"second_id={second_id} spawned={getattr(res, 'spawned', [])} "
+                f"skipped_nonspawnable={getattr(res, 'skipped_nonspawnable', [])} "
+                f"respawn_guarded={getattr(res, 'respawn_guarded', [])}"
+            )
+        finally:
+            if second_id:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("DELETE FROM task_events WHERE task_id = ?", (second_id,))
+                    conn.execute("DELETE FROM task_runs WHERE task_id = ?", (second_id,))
+                    conn.execute("DELETE FROM kanban_notify_subs WHERE task_id = ?", (second_id,))
+                    conn.execute("DELETE FROM tasks WHERE id = ?", (second_id,))
+                    conn.commit()
+            conn.close()
+            if prev_kanban_home is None:
+                os.environ.pop("HERMES_KANBAN_HOME", None)
+            else:
+                os.environ["HERMES_KANBAN_HOME"] = prev_kanban_home
+
+    return {
+        "ok": bool(chief_dispatch_enabled and chief_allows_helper and helper_non_standalone and helper_dispatch_default and picked_up),
+        "chiefDispatchEnabled": chief_dispatch_enabled,
+        "chiefAllowsHelper": chief_allows_helper,
+        "helperNonStandalone": helper_non_standalone,
+        "helperDispatchDefault": helper_dispatch_default,
+        "secondCardPickedUp": picked_up,
+        "detail": detail,
+    }
+
+
 def run_card_in_process_worker(*, card_id: str, helper_id: str, helper_home: Path, hermes_root: Path, model_url: str) -> dict[str, Any]:
     """TEST-ONLY in-process kanban worker fallback (called inside a helper-scoped subprocess).
 

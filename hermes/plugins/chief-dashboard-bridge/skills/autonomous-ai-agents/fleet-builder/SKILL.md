@@ -41,6 +41,7 @@ Never edit a profile's folders, `.env` or `config.yaml` by hand, and never copy 
    - **Its first real task:** small, real, checkable against those checks.
    - What it works on: files, a website, a service. That decides its working folder.
    - **The Second Brain:** read only is the default (a builder gets none). Ask for **write** only when its job is writing notes, and say so: the owner sees it ticked on the approval sheet.
+   - **Model, reasoning effort, and turn budget (optional):** by default a new bot starts on the exact same model and effort as yours — never silently pick a different model. If the owner wants a different model or thinking level at birth, call `fleet_models` first and pick only from an already-connected provider (`provider` + `model`) and a supported `reasoning_effort`. Role packs carry a suggested effort (shown only as a hint) and a bounded first-job `turn_budget` (1–12 turns).
    - An operator may start with its own scheduled check (`routine`: name, schedule, what to check). Its results come to you, not to the owner.
 2. **Draft a one-screen SOUL** (template 2). It opens with the identity line and has these headings, exactly:
    - "You are <Name>, <role>." (the first line)
@@ -52,8 +53,8 @@ Never edit a profile's folders, `.env` or `config.yaml` by hand, and never copy 
    - (Voice is optional.)
 
    Give it a human first name. No pasted model persona, no secrets, no machine paths that might change. Name only skills it will have: its role's skills, `hermes-agent`, and the Second Brain's at its level. The mint refuses a SOUL that names any other.
-3. **Show the owner the draft, with the plan:** id, name, role type, use for / not for, the acceptance checks, the first task, the Second Brain level, the model (by default the same as yours) and its working folder. Wait for a clear yes. Changes go back to step 2.
-4. **Mint** with `fleet_mint`, passing the exact signed SOUL and the plan. The app then asks the owner on its approval sheet, which shows everything above plus the tools its role leaves out. One approval covers it all.
+3. **Show the owner the draft, with the plan:** id, name, role type, use for / not for, the acceptance checks, the first task (and its turn budget), the Second Brain level, the model and reasoning effort (by default the same as yours; if different, say which connected provider it will use) and its working folder. Wait for a clear yes. Changes go back to step 2.
+4. **Mint** with `fleet_mint`, passing the exact signed SOUL and the plan (including `provider`, `model`, `reasoning_effort`, or `turn_budget` only when chosen). The app then asks the owner on its approval sheet, which shows everything above — including the model, effort, turn budget, which existing provider connection will be shared on Approve, and the tools its role leaves out. One approval covers it all.
 5. **What the mint gives it:** its role skills (pinned, so the curator never puts them away), the role's tool preset (the owner can add tools back in its drawer, but never the terminal for a read-only helper), the app's guards in its own runs, and its **first card** on the board in goal mode with the acceptance checks. You don't need to create that card.
 6. **Probation.** It is on probation until its first card is done and you've checked the result against the checks. If the card comes back blocked or sent back, narrow the task or fix the brief; don't pile on more work. Around day 14, read its line in Fleet Health (`newHelpers`: first job, rework, role skills used) and tell the owner in two lines whether it is earning its place.
 7. Tell the owner what now exists, in two lines. The bot appears in the Fleet tab.
