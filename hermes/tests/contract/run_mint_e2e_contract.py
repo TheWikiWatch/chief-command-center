@@ -366,6 +366,20 @@ def phase_mint() -> None:
         check(f"{role}: results go to the chief", record.get("reportTo") == "chief")
         missing = [f for f in record.get("written", {}).get("files", []) if f.endswith("/") is False and not (home / f).exists()]
         check(f"{role}: every file the record lists was written", not missing, missing)
+        import yaml
+
+        helper_cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
+        check(
+            f"{role}: minted config isolates its gateway and turns off embedded kanban dispatch",
+            (helper_cfg.get("gateway") or {}).get("standalone") is True and (helper_cfg.get("kanban") or {}).get("dispatch_in_gateway") is False,
+            {"gateway": helper_cfg.get("gateway"), "kanban": helper_cfg.get("kanban")},
+        )
+        written_cfg = (record.get("written") or {}).get("config") or {}
+        check(
+            f"{role}: the record tracks gateway and kanban isolation",
+            written_cfg.get("gateway.standalone") is True and written_cfg.get("kanban.dispatch_in_gateway") is False,
+            written_cfg,
+        )
         card_id = (record.get("firstCard") or {}).get("id")
         cards[role] = card_id
         import sqlite3
@@ -374,6 +388,7 @@ def phase_mint() -> None:
         try:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (card_id,)).fetchone()
+            subs = [dict(r) for r in conn.execute("SELECT * FROM kanban_notify_subs WHERE task_id = ?", (card_id,)).fetchall()]
         finally:
             conn.close()
         check(f"{role}: its first card is on the board", row is not None and row["assignee"] == HELPER[role], dict(row) if row else card_id)
@@ -381,6 +396,25 @@ def phase_mint() -> None:
             check(
                 f"{role}: the first card is in goal mode with the checks", bool(row["goal_mode"]) and all(c in (row["body"] or "") for c in args["acceptance"])
             )
+            turns = row["goal_max_turns"]
+            check(
+                f"{role}: the first card has a bounded goal_max_turns",
+                isinstance(turns, int) and 1 <= turns <= 12 and turns == role_packs.FIRST_CARD_MAX_TURNS,
+                turns,
+            )
+            chief_sub = next(
+                (
+                    s
+                    for s in subs
+                    if s.get("platform") == "command_center"
+                    and s.get("chat_id") == "owner"
+                    and s.get("chat_type") == "dm"
+                    and s.get("notifier_profile") == "chief"
+                    and s.get("delivery_mode") == "notify+wake"
+                ),
+                None,
+            )
+            check(f"{role}: the first card subscribes chief's chat for notifications", chief_sub is not None, subs)
             check(f"{role}: the first card loads the role skill", RUNBOOK[role] in str(row["skills"] or ""), row["skills"])
     workers = {w["id"]: w for w in fleet.roster()["workers"]}
     for role in ROLES:
@@ -557,6 +591,15 @@ def phase_first_card() -> None:
     sb = sandbox()
 
     db_path = root / "kanban.db"
+    import sqlite3
+    import yaml
+
+    helper_cfg = yaml.safe_load((helper_home / "config.yaml").read_text(encoding="utf-8")) or {}
+    check(
+        "researcher: minted config already isolates its gateway without any test shim",
+        (helper_cfg.get("gateway") or {}).get("standalone") is True and (helper_cfg.get("kanban") or {}).get("dispatch_in_gateway") is False,
+        {"gateway": helper_cfg.get("gateway"), "kanban": helper_cfg.get("kanban")},
+    )
     other_roles = tuple(role for role in ROLES if role != "researcher")
     other_before = {role: harness.read_card_snapshot(db_path, cards[role]) for role in other_roles}
     helper_env = sandbox_env(sb, payload, helper_home)
@@ -585,7 +628,6 @@ def phase_first_card() -> None:
 
             with (
                 harness.with_helper_model_url(helper_home / "config.yaml", "http://127.0.0.1:9/v1", model.base_url),
-                harness.with_helper_gateway_isolation(helper_home / "config.yaml"),
                 harness.with_dispatch_profiles(chief_home / "config.yaml", [helper_id]),
             ):
                 outcome = harness.run_first_card_e2e(
@@ -630,6 +672,17 @@ def phase_first_card() -> None:
         "researcher: first card completed on the board",
         task.get("status") == "done" and task.get("completed_at") is not None and run_row.get("outcome") == "completed" and "completed" in events,
         board_state,
+    )
+    conn = sqlite3.connect(db_path, timeout=10.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        sub_rows = [dict(r) for r in conn.execute("SELECT * FROM kanban_notify_subs WHERE task_id = ?", (card_id,)).fetchall()]
+    finally:
+        conn.close()
+    check(
+        "researcher: chief's chat notify subscription stayed intact through first-card run",
+        any(s.get("platform") == "command_center" and s.get("chat_id") == "owner" and s.get("notifier_profile") == "chief" for s in sub_rows),
+        sub_rows,
     )
     view = role_packs.setup_view(helper_id, helper_home) or {}
     check(
@@ -1044,6 +1097,11 @@ def phase_tended() -> None:
         check(
             f"{role}: keeps its worker-mode guards after the update",
             (entry.get("settings") or {}).get("mode") == "worker" and (home / "plugins" / "chief-dashboard-bridge" / "role_packs.py").is_file(),
+        )
+        check(
+            f"{role}: keeps its gateway and kanban isolation after the update",
+            (cfg.get("gateway") or {}).get("standalone") is True and (cfg.get("kanban") or {}).get("dispatch_in_gateway") is False,
+            {"gateway": cfg.get("gateway"), "kanban": cfg.get("kanban")},
         )
         check(f"{role}: its tool preset survives the update", (cfg.get("agent") or {}).get("disabled_toolsets"))
 

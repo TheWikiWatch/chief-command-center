@@ -234,11 +234,26 @@ def _helper_homes(home: Path) -> list[Path]:
     return sorted(p for p in home.parent.iterdir() if p.is_dir() and p != home and (p / "config.yaml").is_file())
 
 
+def _has_mint_record(home: Path, helper_name: str) -> bool:
+    """True only when `<root>/fleet/records/<helper_name>.json` exists and names this helper."""
+    record_path = home.parent.parent / "fleet" / "records" / f"{helper_name}.json"
+    if not record_path.is_file():
+        return False
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("id") == helper_name
+
+
 def tend_helpers(home: Path, plugins_src: Path) -> list[str]:
     """What an update does to the helpers, all of it plainly safe (docs/PROGRESS.md 0.1.59's migration note):
 
     - a helper that runs the bridge in worker mode (minted with a role pack, or the owner turned its guards on) gets
       the new plugin copy, so its guards stay current; one without it is left alone;
+    - a minted role-pack helper (one that BOTH runs in `mode: worker` AND has `<root>/fleet/records/<id>.json`) gets
+      `gateway.standalone: true` and `kanban.dispatch_in_gateway: false` only when those keys are unset, so helpers
+      without a mint record stay untouched and explicit owner choices are kept;
     - a helper whose config doesn't set `curator.archive_after_days` gets 90 (Hermes's default is 30): the curator
       only ever keeps its skills longer. A value the owner set is kept.
     Nothing else in a helper changes."""
@@ -255,9 +270,19 @@ def tend_helpers(home: Path, plugins_src: Path) -> list[str]:
         plugins = raw.get("plugins") if isinstance(raw.get("plugins"), dict) else {}
         entry = (plugins.get("entries") or {}).get(BRIDGE) if isinstance(plugins.get("entries"), dict) else None
         settings = entry.get("settings") if isinstance(entry, dict) and isinstance(entry.get("settings"), dict) else {}
-        if settings.get("mode") == "worker" and (helper / "plugins" / BRIDGE).is_dir():
+        is_worker = settings.get("mode") == "worker"
+        if is_worker and (helper / "plugins" / BRIDGE).is_dir():
             if sync_plugin(plugins_src / BRIDGE, helper / "plugins" / BRIDGE):
                 out.append(f"helper {helper.name}: guards updated")
+        if is_worker and _has_mint_record(home, helper.name):
+            gateway = raw.get("gateway") if isinstance(raw.get("gateway"), dict) else {}
+            if "standalone" not in gateway:
+                write_config_key(helper / "config.yaml", "gateway.standalone", True)
+                out.append(f"helper {helper.name}: gateway standalone")
+            kanban = raw.get("kanban") if isinstance(raw.get("kanban"), dict) else {}
+            if "dispatch_in_gateway" not in kanban:
+                write_config_key(helper / "config.yaml", "kanban.dispatch_in_gateway", False)
+                out.append(f"helper {helper.name}: kanban dispatch off")
         curator = raw.get("curator") if isinstance(raw.get("curator"), dict) else {}
         if "archive_after_days" not in curator:
             write_config_key(helper / "config.yaml", "curator.archive_after_days", CURATOR_ARCHIVE_DAYS)

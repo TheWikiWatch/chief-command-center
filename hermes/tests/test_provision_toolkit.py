@@ -117,6 +117,16 @@ class HelperTendingTests(unittest.TestCase):
             (home / "plugins" / "chief-dashboard-bridge" / "plugin.yaml").write_text("version: old\n", encoding="utf-8")
         return home
 
+    def mint_record(self, name, record=None):
+        records_dir = self.chief.parent.parent / "fleet" / "records"
+        records_dir.mkdir(parents=True, exist_ok=True)
+        path = records_dir / f"{name}.json"
+        if isinstance(record, str):
+            path.write_text(record, encoding="utf-8")
+        else:
+            path.write_text(json.dumps(record if record is not None else {"id": name, "roleType": "researcher"}), encoding="utf-8")
+        return path
+
     def test_existing_helpers_get_only_the_safe_changes(self):
         worker = {"plugins": {"enabled": ["chief-dashboard-bridge"], "entries": {"chief-dashboard-bridge": {"settings": {"mode": "worker"}}}}}
         ada = self.helper("ada", {"model": {"provider": "x"}})
@@ -129,6 +139,57 @@ class HelperTendingTests(unittest.TestCase):
         self.assertFalse((ada / "plugins").exists(), "a helper without the guards doesn't get them by an update")
         self.assertIn("helper nova: guards updated", changed)
         self.assertNotIn("helper nova: guards updated", provision.tend_helpers(self.chief, self.src), "a current copy is left as it is")
+
+    def test_tending_isolates_only_minted_worker_helpers_and_preserves_overrides(self):
+        worker = {"plugins": {"enabled": ["chief-dashboard-bridge"], "entries": {"chief-dashboard-bridge": {"settings": {"mode": "worker"}}}}}
+        # Minted helper in worker mode with unset isolation keys: gets both keys.
+        self.helper("minted-unset", {**worker, "curator": {"archive_after_days": 90}}, plugin=True)
+        self.mint_record("minted-unset")
+        # Minted helper in worker mode where owner explicitly configured both keys: never overwritten.
+        self.helper(
+            "minted-owner",
+            {
+                **worker,
+                "curator": {"archive_after_days": 90},
+                "gateway": {"standalone": False},
+                "kanban": {"dispatch_in_gateway": True},
+            },
+            plugin=True,
+        )
+        self.mint_record("minted-owner")
+        # Minted helper NOT in worker mode (e.g. reverted pack): untouched.
+        self.helper(
+            "minted-off",
+            {
+                "plugins": {"entries": {"chief-dashboard-bridge": {"settings": {"mode": "off"}}}},
+                "curator": {"archive_after_days": 90},
+            },
+        )
+        self.mint_record("minted-off")
+        # Pre-0.1.59 helper with NO mint record (even if owner turned worker guards on): never gets isolation keys.
+        self.helper("legacy-plain", {"model": {"provider": "x"}, "curator": {"archive_after_days": 90}})
+        self.helper("legacy-worker", {**worker, "curator": {"archive_after_days": 90}}, plugin=True)
+        # Corrupt or mismatched mint record: treated as unminted, untouched.
+        self.helper("bad-rec", {**worker, "curator": {"archive_after_days": 90}}, plugin=True)
+        self.mint_record("bad-rec", "{not-json")
+        self.helper("wrong-id", {**worker, "curator": {"archive_after_days": 90}}, plugin=True)
+        self.mint_record("wrong-id", {"id": "someone-else"})
+
+        changed = provision.tend_helpers(self.chief, self.src)
+        self.assertEqual(
+            self.writes,
+            [
+                ("minted-unset", "gateway.standalone", True),
+                ("minted-unset", "kanban.dispatch_in_gateway", False),
+            ],
+        )
+        self.assertIn("helper minted-unset: gateway standalone", changed)
+        self.assertIn("helper minted-unset: kanban dispatch off", changed)
+        for untouched in ("minted-owner", "minted-off", "legacy-plain", "legacy-worker", "bad-rec", "wrong-id"):
+            self.assertFalse(
+                any(entry.startswith(f"helper {untouched}: gateway") or entry.startswith(f"helper {untouched}: kanban") for entry in changed),
+                f"{untouched} should not have gateway/kanban isolation changed: {changed}",
+            )
 
 
 class AdoptedInstallTests(unittest.TestCase):

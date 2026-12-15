@@ -548,6 +548,7 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
         try:
             conn.executescript(
                 """
+                DROP TABLE IF EXISTS kanban_notify_subs;
                 DROP TABLE IF EXISTS task_events;
                 DROP TABLE IF EXISTS task_runs;
                 DROP TABLE IF EXISTS tasks;
@@ -559,7 +560,8 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
                     worker_pid INTEGER,
                     completed_at REAL,
                     current_run_id INTEGER,
-                    last_failure_error TEXT
+                    last_failure_error TEXT,
+                    goal_max_turns INTEGER
                 );
                 CREATE TABLE task_runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -576,14 +578,29 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
                     task_id TEXT NOT NULL,
                     kind TEXT NOT NULL
                 );
+                CREATE TABLE kanban_notify_subs (
+                    task_id TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    chat_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL DEFAULT '',
+                    chat_type TEXT,
+                    notifier_profile TEXT,
+                    delivery_mode TEXT NOT NULL DEFAULT 'notify',
+                    PRIMARY KEY (task_id, platform, chat_id, thread_id)
+                );
                 """
             )
             for role, cid in cards.items():
                 status = "blocked" if role == "reviewer" else "ready"
                 conn.execute(
-                    "INSERT INTO tasks (id, status, assignee, claim_lock, worker_pid, completed_at, current_run_id, last_failure_error) "
-                    "VALUES (?, ?, ?, NULL, NULL, NULL, NULL, NULL)",
+                    "INSERT INTO tasks (id, status, assignee, claim_lock, worker_pid, completed_at, current_run_id, last_failure_error, goal_max_turns) "
+                    "VALUES (?, ?, ?, NULL, NULL, NULL, NULL, NULL, 8)",
                     (cid, status, f"{role[:5]}-desk"),
+                )
+                conn.execute(
+                    "INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, chat_type, notifier_profile, delivery_mode) "
+                    "VALUES (?, 'command_center', 'owner', '', 'dm', 'chief', 'notify+wake')",
+                    (cid,),
                 )
             # Mirror phase_helper("reviewer"): one closed blocked run, now unclaimed.
             conn.execute(
@@ -1090,7 +1107,8 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
         (payload / "manifest.json").write_text(json.dumps({"runtime": {"sitePackages": "site", "repoDir": "repo"}}), encoding="utf-8")
         (chief_home / "config.yaml").write_text("model:\n  provider: local-model\n", encoding="utf-8", newline="\n")
         (helper_home / "config.yaml").write_text(
-            "providers:\n  local-model:\n    base_url: http://127.0.0.1:9/v1\nmodel:\n  provider: local-model\n",
+            "providers:\n  local-model:\n    base_url: http://127.0.0.1:9/v1\nmodel:\n  provider: local-model\n"
+            "gateway:\n  standalone: true\nkanban:\n  dispatch_in_gateway: false\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -1143,6 +1161,7 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
                 mock.patch.dict(os.environ, env_patch, clear=False),
                 mock.patch.object(contract, "bridge", return_value=lambda mod: fake_role_packs if mod == "role_packs" else None),
                 mock.patch.object(contract, "_load_first_card_harness", return_value=harness),
+                mock.patch.object(harness, "with_helper_gateway_isolation", side_effect=AssertionError("test-only isolation shim must not be called")),
                 mock.patch.object(harness, "run_first_card_e2e", side_effect=_make_fake_run(cards["researcher"], transport)),
                 contextlib.redirect_stdout(buf),
             ):
@@ -1150,6 +1169,7 @@ class FirstCardHarnessLogicTests(_BoundedTestCase):
 
             lines = buf.getvalue().splitlines()
             self.assertEqual(contract.failures, [], lines)
+            self.assertIn("ok   researcher: minted config already isolates its gateway without any test shim", lines)
             expected_ok_line = f"ok   first-card run mode: {expected_label} (transport={transport}, host_breakaway={host_breakaway})"
             self.assertIn(expected_ok_line, lines)
             self.assertIn("ok   first-card run leaves the other helpers' cards untouched", lines)
@@ -1257,9 +1277,16 @@ class MintE2EContractStaticTests(_BoundedTestCase):
         self.assertNotIn("complete_task", helper_src)
         self.assertIn("block_task", helper_src)
 
-        # phase_first_card isolates the helper gateway, logs run mode, cleans up in finally, and asserts sibling cards stay untouched.
+        # phase_mint checks real minted isolation, bounded goal_max_turns, and Chief's chat notify sub.
+        mint_src = ast.get_source_segment(source, funcs["phase_mint"]) or ""
+        self.assertIn("dispatch_in_gateway", mint_src)
+        self.assertIn("goal_max_turns", mint_src)
+        self.assertIn("kanban_notify_subs", mint_src)
+
+        # phase_first_card proves real minted isolation without any test-only shim, logs run mode, cleans up in finally, and asserts sibling cards stay untouched.
         first_card_src = ast.get_source_segment(source, funcs["phase_first_card"]) or ""
-        self.assertIn("with_helper_gateway_isolation", first_card_src)
+        self.assertNotIn("with_helper_gateway_isolation", first_card_src)
+        self.assertIn("minted config already isolates its gateway without any test shim", first_card_src)
         self.assertIn("first-card run mode:", first_card_src)
         self.assertIn("first-card run leaves the other helpers' cards untouched", first_card_src)
         self.assertIn("finally:", first_card_src)

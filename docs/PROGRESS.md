@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-14 · Unreleased (0.1.63)
+
+Newly minted role-pack helpers now start with `gateway.standalone: true` and `kanban.dispatch_in_gateway: false` in their own config so their first job runs in isolation without folding the host gateway or dispatching sibling helpers' cards, and app updates backfill those keys only for existing minted worker-mode helpers whose owner hasn't set them (leaving older helpers untouched). First cards now carry a bounded 8-turn goal budget and subscribe Chief's Command Center chat (`command_center`, `notify+wake`) so you hear when a new helper finishes or blocks, proven in `run_mint_e2e_contract.py` without any test-only gateway isolation shim.
+
 ## 2026-12-14 · Unreleased (Item 7)
 
 The mint end-to-end compatibility check (`run_mint_e2e_contract.py`, run by `compat.py --only mint`) now executes a minted researcher helper's first kanban card end to end against a local loopback test model instead of marking it complete directly in SQLite. `compat.py` runs the contract inside a `JOB_OBJECT_LIMIT_BREAKAWAY_OK` Windows Job Object when the host permits breakaway, and the contract starts a scoped foreground `--sessions-only` helper gateway (with a documented test-only in-process `AIAgent` fallback if an enclosing job still blocks gateway startup) so `kanban_worker_client` no longer fails with `windows_breakaway_unavailable`.

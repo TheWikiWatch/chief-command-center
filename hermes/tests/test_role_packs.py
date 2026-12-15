@@ -183,6 +183,10 @@ class SetupTests(SetupTestCase):
         self.assertEqual(got["vault"], "none", "no Second Brain set up: nothing shared")
         self.assertIn("skills/helper-role/researcher-runbook/SKILL.md", got["written"]["files"])
         self.assertEqual(got["written"]["config"]["agent.disabled_toolsets"], ["computer_use", "image_gen", "tts", "cronjob", "terminal"])
+        self.assertIs(self.config["gateway"]["standalone"], True)
+        self.assertIs(self.config["kanban"]["dispatch_in_gateway"], False)
+        self.assertIs(got["written"]["config"]["gateway.standalone"], True)
+        self.assertIs(got["written"]["config"]["kanban.dispatch_in_gateway"], False)
 
     def test_only_a_read_only_helper_starts_without_the_terminal(self):
         researcher, writer = role_packs.pack("researcher"), role_packs.pack("writer")
@@ -252,6 +256,111 @@ class SetupTests(SetupTestCase):
         self.assertEqual(self.config["plugins"]["entries"]["chief-dashboard-bridge"]["settings"]["mode"], "worker")
         with self.assertRaises(role_packs.RolePackError):
             role_packs.turn_on_guards("chief")
+
+
+class FirstCardTests(SetupTestCase):
+    def _record(self) -> dict:
+        return {
+            "id": "ada",
+            "displayName": "Ada",
+            "roleLabel": "Researcher",
+            "mintedAt": 1700000000.0,
+            "firstCard": {"id": "", "title": "Summarize one paper."},
+            "acceptance": ["cites two sources", "lists open questions"],
+        }
+
+    def _install_kanban_fakes(self, *, notify_fn=None, env_values=None):
+        created: list[dict] = []
+        closed: list[bool] = []
+
+        class _FakeConn:
+            def close(self):
+                closed.append(True)
+
+        fake_conn = _FakeConn()
+
+        def _create_task(conn, **kwargs):
+            created.append({"conn": conn, **kwargs})
+            return "t_first01"
+
+        fake_module(self, "hermes_cli.kanban_db", create_task=_create_task)
+        fake_module(self, "hermes_cli.kanban_db_connect", connect=lambda path: fake_conn)
+        fake_module(self, "hermes_cli.config", load_config=lambda: json.loads(json.dumps(self.config)), load_env=lambda: dict(env_values or {}))
+        if notify_fn is not None:
+            fake_module(self, "hermes_cli.kanban_db_notify", add_notify_sub=notify_fn)
+        else:
+            old = sys.modules.pop("hermes_cli.kanban_db_notify", _MISSING)
+            if old is not _MISSING:
+                self.addCleanup(sys.modules.__setitem__, "hermes_cli.kanban_db_notify", old)
+        p = patch.object(data, "chief_config_scope", lambda: contextlib.nullcontext())
+        p.start()
+        self.addCleanup(p.stop)
+        return fake_conn, created, closed
+
+    def test_first_card_sets_bounded_goal_max_turns_and_subscribes_chiefs_chat(self):
+        subs: list[dict] = []
+        fake_conn, created, closed = self._install_kanban_fakes(
+            notify_fn=lambda conn, **kwargs: subs.append({"conn": conn, **kwargs}),
+        )
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("COMMAND_CENTER_HOME_CHANNEL", None)
+            task_id = role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(task_id, "t_first01")
+        self.assertEqual(closed, [True])
+        self.assertEqual(len(created), 1)
+        self.assertIs(created[0]["goal_mode"], True)
+        self.assertEqual(created[0]["goal_max_turns"], role_packs.FIRST_CARD_MAX_TURNS)
+        self.assertGreaterEqual(created[0]["goal_max_turns"], 1)
+        self.assertLessEqual(created[0]["goal_max_turns"], 12)
+        self.assertEqual(
+            subs,
+            [
+                {
+                    "conn": fake_conn,
+                    "task_id": "t_first01",
+                    "platform": "command_center",
+                    "chat_id": "owner",
+                    "chat_type": "dm",
+                    "user_id": "owner",
+                    "notifier_profile": "chief",
+                    "delivery_mode": "notify+wake",
+                }
+            ],
+        )
+
+    def test_first_card_honors_custom_home_channel_from_env_or_chief_dotenv(self):
+        subs: list[dict] = []
+        self._install_kanban_fakes(
+            notify_fn=lambda conn, **kwargs: subs.append(kwargs),
+            env_values={"COMMAND_CENTER_HOME_CHANNEL": "home-from-dotenv"},
+        )
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("COMMAND_CENTER_HOME_CHANNEL", None)
+            role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(subs[-1]["chat_id"], "home-from-dotenv")
+        self.assertEqual(subs[-1]["user_id"], "home-from-dotenv")
+
+        with patch.dict(os.environ, {"COMMAND_CENTER_HOME_CHANNEL": "home-from-env"}, clear=False):
+            role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(subs[-1]["chat_id"], "home-from-env")
+        self.assertEqual(subs[-1]["user_id"], "home-from-env")
+
+    def test_first_card_degrades_gracefully_when_notify_api_is_absent_or_fails(self):
+        # Missing kanban_db_notify module (older/stubbed Hermes): card still created cleanly.
+        _, created, closed = self._install_kanban_fakes(notify_fn=None)
+        task_id = role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(task_id, "t_first01")
+        self.assertEqual(len(created), 1)
+        self.assertEqual(closed, [True])
+
+        # Failing add_notify_sub logs warning but does not fail card creation.
+        def _boom(*_a, **_kw):
+            raise RuntimeError("notify table missing")
+
+        self._install_kanban_fakes(notify_fn=_boom)
+        with self.assertLogs("chief-dashboard-bridge", level="WARNING"):
+            task_id = role_packs.create_first_card(self._record(), self.root / "workspaces" / "ada", ["researcher-runbook"])
+        self.assertEqual(task_id, "t_first01")
 
 
 class ProbationTests(SetupTestCase):

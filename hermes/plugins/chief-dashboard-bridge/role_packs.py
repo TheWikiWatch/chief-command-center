@@ -13,9 +13,12 @@ routine, and the curator window (90 days). `fleet.mint` calls `setup()` after He
 - the tool preset (`agent.disabled_toolsets`);
 - the bridge plugin in **worker mode** (`plugins.entries.chief-dashboard-bridge.settings.mode: worker`): the mail
   and routine guards and the skill-use observer in the helper's own runs, nothing else;
+- gateway and dispatcher isolation (`gateway.standalone: true`, `kanban.dispatch_in_gateway: false`): the helper's own
+  sessions-only gateway stays strictly scoped to itself and never folds the host root or dispatches sibling cards;
 - an operator's routine (saved `local`; its results reach the chief through the routine relay).
 
-Then the first card (Hermes kanban, `goal_mode` with the acceptance checks) and the mint record
+Then the first card (Hermes kanban, `goal_mode` with a bounded turn budget, acceptance checks, and Chief's chat
+notification subscription) and the mint record
 `<root>/fleet/records/<id>.json`: who, when, the SOUL's sha-256, the template and pack versions, the acceptance checks,
 the owner's approval, and `written`, every file and setting the mint wrote. `undo_setup()` takes those back out, and
 retiring a bot moves the record into its archive sidecar, so removing or reverting a helper leaves nothing behind.
@@ -29,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import time
@@ -51,6 +55,7 @@ VAULT_LEVELS = ("none", "read", "write")
 ESSENTIAL_SKILLS = ("hermes-agent",)  # Hermes seeds these into a profile when it first runs, even one made with no skills
 RECORD_SCHEMA = 1
 WORKER_MODE = "worker"
+FIRST_CARD_MAX_TURNS = 8
 _SKIP_COPY = ("__pycache__", ".token", "*.tmp", "*.pyc")
 _SKILL_REF = re.compile(r"\bskills?\s+`([a-z0-9][a-z0-9._-]{1,63})`|`([a-z0-9][a-z0-9._-]{1,63})`\s+skill\b", re.I)
 _HEADING = re.compile(r"^#{1,3}\s+(.+?)\s*#*\s*$", re.M)
@@ -317,15 +322,62 @@ def card_body(record: dict[str, Any]) -> str:
     )
 
 
+def _chief_chat_id() -> str:
+    """Chief's Command Center home channel (`COMMAND_CENTER_HOME_CHANNEL` in env or chief's `.env`, else `"owner"`)."""
+    from . import identity
+
+    raw = (os.environ.get("COMMAND_CENTER_HOME_CHANNEL") or "").strip()
+    if raw:
+        return raw
+    try:
+        from hermes_cli.config import load_env
+
+        env = load_env() or {}
+        from_file = str(env.get("COMMAND_CENTER_HOME_CHANNEL") or "").strip()
+        if from_file:
+            return from_file
+    except Exception:
+        pass
+    return identity.owner_id()
+
+
+def _subscribe_first_card(conn: Any, task_id: str) -> bool:
+    """Subscribe Chief's Command Center chat to a helper's first card (best effort; older/stubbed Hermes never fails)."""
+    try:
+        from hermes_cli.kanban_db_notify import add_notify_sub
+    except (ImportError, AttributeError):
+        return False
+    if not callable(add_notify_sub):
+        return False
+    chat_id = _chief_chat_id()
+    try:
+        add_notify_sub(
+            conn,
+            task_id=task_id,
+            platform="command_center",
+            chat_id=chat_id,
+            chat_type="dm",
+            user_id=chat_id,
+            notifier_profile="chief",
+            delivery_mode="notify+wake",
+        )
+        return True
+    except Exception:
+        logger.warning("fleet: couldn't subscribe chief's chat to first card %s", task_id, exc_info=True)
+        return False
+
+
 def create_first_card(record: dict[str, Any], workdir: Path, skills: list[str]) -> str:
-    """The helper's first job on the app's board (`<root>/kanban.db`): goal mode, with the acceptance checks."""
+    """The helper's first job on the app's board (`<root>/kanban.db`): goal mode, bounded turns, acceptance checks,
+    and a Command Center notification subscription so Chief's chat hears when it finishes or blocks."""
     from hermes_cli import kanban_db
     from hermes_cli.kanban_db_connect import connect
 
+    max_turns = max(1, int(packs().get("firstCardMaxTurns") or FIRST_CARD_MAX_TURNS))
     with data.chief_config_scope():
         conn = connect(data.install_root() / "kanban.db")
         try:
-            return str(
+            task_id = str(
                 kanban_db.create_task(
                     conn,
                     title=f"First job: {record['firstCard']['title']}"[:200],
@@ -336,10 +388,13 @@ def create_first_card(record: dict[str, Any], workdir: Path, skills: list[str]) 
                     workspace_path=str(workdir),
                     skills=skills,
                     goal_mode=True,
+                    goal_max_turns=max_turns,
                     max_runtime_seconds=int(packs().get("firstCardMaxSeconds") or 3600),
                     idempotency_key=f"chief-first-job:{record['id']}:{int(record['mintedAt'])}",
                 )
             )
+            _subscribe_first_card(conn, task_id)
+            return task_id
         finally:
             conn.close()
 
@@ -389,6 +444,10 @@ def setup(home: Path, plan: dict[str, Any]) -> dict[str, Any]:
     for key in install_worker_plugin(home):
         written["config"][key] = WORKER_MODE if key.startswith("plugins.entries") else [PLUGIN_NAME]
     written["files"].append(f"plugins/{PLUGIN_NAME}/")
+    _save(home, "gateway.standalone", True)
+    written["config"]["gateway.standalone"] = True
+    _save(home, "kanban.dispatch_in_gateway", False)
+    written["config"]["kanban.dispatch_in_gateway"] = False
     routine = None
     if plan.get("routine"):
         if not role.get("routine"):
