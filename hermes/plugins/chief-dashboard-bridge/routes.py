@@ -354,6 +354,14 @@ def build(bridge) -> list[Route]:
         Route(P, "/stop", lambda r: bridge.control("stop", r.b("text"), _thread_body(r.body)), **A),
         Route(P, "/steer", lambda r: bridge.control("steer", r.b("text"), _thread_body(r.body)), **A),
         Route(P, "/retry", lambda r: bridge.control("retry", "", _thread_body(r.body)), **A),
+        # The owner's last message and everything after it, taken back (Hermes's /undo): `message` is its stored row.
+        Route(
+            P,
+            "/take-back",
+            lambda r: _guarded(lambda: bridge.take_back(r.body["message"] if type(r.body.get("message")) is int else 0, _thread_body(r.body))),
+            limit=4 * KB,
+            **A,
+        ),
         # A conversation Hermes paused after a restart cut a turn off: drop that turn and go on (Hermes's /discard).
         Route(P, "/discard", lambda r: bridge.control("discard", "", _thread_body(r.body)), **A),
         Route(P, "/model-reset", lambda r: bridge.control("model_reset", "", _thread_body(r.body)), **A),
@@ -369,7 +377,9 @@ def build(bridge) -> list[Route]:
             P,
             "/approve",
             lambda r: _guarded(
-                lambda: bridge.approve(str(r.body.get("request_id") or r.body.get("requestId") or ""), r.b("choice").strip().lower(), _thread_body(r.body))
+                lambda: bridge.approve(
+                    str(r.body.get("request_id") or r.body.get("requestId") or ""), r.b("choice").strip().lower(), _thread_body(r.body), r.b("reason")
+                )
             ),
             **A,
         ),
@@ -576,6 +586,9 @@ def build(bridge) -> list[Route]:
             limit=4 * KB,
             **A,
         ),
+        # The chief's backup model (Hermes's fallback_providers): who answers when its own model can't.
+        Route(G, "/fleet/backup", lambda r: _guarded(providers.backup)),
+        Route(P, "/fleet/backup", lambda r: _guarded(lambda: fleet.set_backup(r.b("provider"), r.b("model"))), limit=4 * KB, **A),
         Route(
             P,
             "/fleet/favorite",

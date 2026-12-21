@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-21 · Three things Hermes could do and the app couldn't
+
+- **Edit and send again:** the pencil under your last message takes it back into the message box, with the answer it got. It asks first and says that anything already done stays done. It's Hermes's `/undo`, and only for the message Hermes itself would remove: a stale screen can't take back the wrong one.
+- **Deny and say why:** a denial can carry a sentence ("use the other folder"), which the chief reads and can act on. Plain Deny is still one tap.
+- **A backup model:** Settings → Models & keys → "If it isn't available, use": who answers when a limit is reached or a provider is down. Off until you choose one, because your messages then go to that provider. The chat says when it was used.
+
+Left out on purpose: a context meter and a "tidy up" button (Hermes tidies by itself), and helpers resuming after a restart (it spends tokens with nobody watching).
+
 ## 2026-12-21 · Removed: the managed transfer controller
 
 About 9,000 lines that never shipped (a second updater for moving one install between engines, inactive since it was written) are gone, with their tests. They are kept under the tag `archive/managed-transfer`. The ordinary updater and Go back are unchanged.

@@ -14,7 +14,7 @@ import { chiefColor } from "@/lib/bot-identity";
 import { ChatHeader, type ChiefMood } from "@/components/chat/chat-header";
 import { FollowupCards, followupAsk, useFollowupWatch } from "@/components/chat/followup-cards";
 import { Composer, type PendingFile } from "@/components/chat/composer";
-import { Thread } from "@/components/chat/thread";
+import { stripMediaTags, Thread } from "@/components/chat/thread";
 import { PreviousConversations } from "@/components/chat/previous-conversations";
 import { GoalStatus, readSessionGoal } from "@/components/chat/goal-status";
 import { CheckIcon, PaperclipIcon, XIcon, ZapIcon } from "@/components/icons";
@@ -23,7 +23,7 @@ import { openSettings } from "@/lib/settings-nav";
 import { type MicStatus } from "@/components/mic-button";
 import { meterStream } from "@/lib/audio-level";
 import { fx } from "@/lib/fx";
-import { answerQuestion, chooseOption, fetchEarlier, fetchTranscript, fetchVoiceConfig, resetChatModel, resolveApproval, sendToChief, stopTurn, type OutboundAttachment } from "@/lib/bridge";
+import { answerQuestion, chooseOption, fetchEarlier, fetchTranscript, fetchVoiceConfig, resetChatModel, resolveApproval, sendToChief, stopTurn, takeBack, type OutboundAttachment } from "@/lib/bridge";
 import { VOICE_FALLBACK_EVENT } from "@/lib/voice-events";
 import { SHOW_APPROVAL_EVENT } from "@/lib/open-target";
 import { chatTone, isMachineNote } from "@/lib/chat-tone";
@@ -1041,14 +1041,27 @@ export function ChiefChat({
     }
   }
 
-  function chooseApproval(choice: ApprovalChoice) {
+  /** The owner's last message, taken back into the message box to change and send again. What the chief already did stays
+   * done; the row says so before it asks. */
+  const takeBackMessage = useCallback(async (m: ChatMessage) => {
+    const result = await takeBack(m.durableId ?? m.id);
+    if (!result.ok) throw new Error(result.error || "That didn't work. Check the chat before trying again.");
+    const typed = draft.get().trim();
+    const back = stripMediaTags(m.content || "").trim();
+    setText(typed ? `${back}\n\n${typed}` : back);
+    setSendNotice(m.attachments?.length ? "Taken back. Attach its files again before you send it." : "Taken back. Change it and send it again.");
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setSendNotice(""), 6000);
+  }, [draft, setText]);
+
+  function chooseApproval(choice: ApprovalChoice, reason?: string) {
     if (!approval || resolvingRef.current || thread !== currentChatThread()) return;
     if (!approvalChoices(approval)[choice]) return;
     const requestId = approval.requestId;
     resolvingRef.current = true;
     setResolving(true);
     setApprovalError("");
-    void resolveApproval(requestId, choice)
+    void (reason ? resolveApproval(requestId, choice, reason) : resolveApproval(requestId, choice))
       .then((result) => {
         if (!result.ok || !result.resolved) throw new Error(result.error || "That approval is no longer pending. Wait for the next update.");
         if (choice === "always") fx("confirm");
@@ -1235,6 +1248,7 @@ export function ChiefChat({
         onChoose={chooseOffered}
         onQuickReply={sendBody}
         onReport={reportSetup ? reportReply : undefined}
+        onTakeBack={connected && !authFailed && !busy && !generating && !approval && !question ? takeBackMessage : undefined}
         header={previous.length ? <PreviousConversations items={previous} chief={chief} phone={!!compact} /> : null}
       />
       <form onSubmit={onSubmit} className="shrink-0">

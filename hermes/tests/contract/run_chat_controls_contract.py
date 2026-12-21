@@ -291,6 +291,26 @@ def main() -> int:
         reply = wait(lambda: assistant_after(start, "You picked"), 45)
         check("the typed answer reached the turn", reply is not None and "teal please" in str(reply.get("content")), reply)
 
+        # Take back: the owner's last message leaves the chat with its answer, and only that one can go.
+        wait(lambda: not generating(), 60)
+        start = len(messages())
+        call("/send", {"text": "a message to take back", "client_id": "c-undo"})
+        answered = wait(lambda: assistant_after(start, "Hello from the local test model"), 60)
+        wait(lambda: not generating(), 30)
+        rows = messages()
+        mine = next((m for m in reversed(rows) if m.get("role") == "user"), {})
+        older = next((m for m in rows if m.get("role") == "user"), {})
+        check("the message to take back is answered", answered is not None and "take back" in str(mine.get("content")), rows[start:])
+        stale = call("/take-back", {"message": older.get("durableId") or older.get("id")})
+        check("an older message is refused", stale.get("ok") is False and stale.get("code") == "gone", stale)
+        gone = call("/take-back", {"message": mine.get("durableId") or mine.get("id")}, timeout=40)
+        check("the last message is taken back", gone.get("ok") is True, gone)
+        left = messages()
+        check("it leaves with its answer, and nothing else does", [m.get("content") for m in left] == [m.get("content") for m in rows[:start]], left[-3:])
+        check(
+            "Hermes's own words about it stay out of the chat", not any("Undid" in n.get("text", "") for n in call("/transcript?after=0").get("notices") or [])
+        )
+
         # Home-channel notices count from the start; busy notices only after the warm-up (see above).
         notices = call("/transcript?after=0").get("notices") or []
         flagged = [

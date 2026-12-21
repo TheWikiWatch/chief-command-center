@@ -8,6 +8,7 @@ import { matches } from "@/lib/palette-match";
 import {
   fleetApi,
   type AllModels,
+  type BackupModel as BackupModelState,
   type Effort,
   type FavoriteModel,
   type HelpersModel as HelpersModelState,
@@ -328,6 +329,7 @@ function ProfilePicker({ profile, provider, model, onChanged }: PickerProps) {
       ) : null}
 
       {current.model && (caps ? caps.reasoning : true) ? <ThinkingLevel profile={profile} model={current.model} canDisable={!!caps?.canDisable} /> : null}
+      {profile === "chief" && groups.length ? <BackupModel groups={groups} current={current} /> : null}
       {groups.length ? <HelpersModel profile={profile} groups={groups} bridgeConfirms={options?.confirmProviderGrants === true} /> : null}
     </div>
   );
@@ -621,6 +623,83 @@ function ThinkingLevel({ profile, model, canDisable }: { profile: string; model:
   );
 }
 
+/** Every offered model, by provider, for a select. `without` leaves one out (a model can't back itself up). */
+function ModelOptions({ groups, without }: { groups: ModelGroup[]; without?: FavoriteModel }) {
+  return groups.map((g) => (
+    <optgroup key={g.provider} label={g.name}>
+      {g.models
+        .filter((m) => !(without && g.provider === without.provider && m === without.model))
+        .map((m) => (
+          <option key={m} value={`${g.provider}\u0000${m}`}>
+            {m}
+          </option>
+        ))}
+    </optgroup>
+  ));
+}
+
+/** Who answers when the chief's own model can't: a limit reached, a provider down, a key that ran out (Hermes's
+ * `fallback_providers`). Off until the owner picks one, since it sends the conversation to that provider. */
+function BackupModel({ groups, current }: { groups: ModelGroup[]; current: FavoriteModel }) {
+  const id = useId();
+  const [state, setState] = useState<BackupModelState | null>(null);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    fleetApi
+      .backup()
+      .then((r) => live && r.ok && setState(r))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  if (!state) return null;
+  const value = state.model ? `${state.provider}\u0000${state.model}` : "";
+  const listed = groups.some((g) => g.provider === state.provider && g.models.includes(state.model)) && !same(state, current);
+  const provider = groups.find((g) => g.provider === state.provider);
+
+  async function save(next: string) {
+    const [slug = "", model = ""] = next ? next.split("\u0000") : [];
+    setSaving(true);
+    setError("");
+    try {
+      const res = await fleetApi.setBackup(slug, model);
+      if (!res.ok) throw new Error(res.error || "That didn't save.");
+      setState(res);
+    } catch (e) {
+      setError(friendlyError(e, "That didn't save."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1 pt-1">
+      <label htmlFor={id} className="block text-callout text-fg-2">
+        If it isn&rsquo;t available, use
+      </label>
+      <select id={id} value={value} disabled={saving} onChange={(e) => void save(e.target.value)} className={field({ extra: "w-full disabled:opacity-60" })}>
+        <option value="">Nothing: tell me instead</option>
+        {value && !listed ? <option value={value}>{state.model}{same(state, current) ? " (the usual model)" : " (no longer offered)"}</option> : null}
+        <ModelOptions groups={groups} without={current} />
+      </select>
+      <p className="text-caption text-fg-3">
+        {!value
+          ? "For when a limit is reached or a provider is down. One from a different provider helps most."
+          : same(state, current) || state.provider === current.provider
+            ? `Also from ${provider?.name || state.provider}, so it won't help when that provider is down. A different provider would.`
+            : "It takes over for that reply and the chat says so. Your messages go to its provider then."}
+        {state.more ? ` ${state.more} more set by hand ${state.more === 1 ? "comes" : "come"} after it.` : ""}
+      </p>
+      {error ? <Line tone="error">{error}</Line> : null}
+    </div>
+  );
+}
+
 /**
  * The model the bot's background helpers run on (the tasks it hands off: Hermes's `delegation.provider` and
  * `delegation.model`). By default they use the bot's own model; a cheaper or faster one keeps big jobs affordable.
@@ -689,15 +768,7 @@ function HelpersModel({ profile, groups, bridgeConfirms }: { profile: string; gr
       }} className={field({ extra: "w-full disabled:opacity-60" })}>
         <option value="">The same model</option>
         {value && !offered ? <option value={value}>{state.model} (no longer offered)</option> : null}
-        {groups.map((g) => (
-          <optgroup key={g.provider} label={g.name}>
-            {g.models.map((m) => (
-              <option key={m} value={`${g.provider}\u0000${m}`}>
-                {m}
-              </option>
-            ))}
-          </optgroup>
-        ))}
+        <ModelOptions groups={groups} />
       </select>
       <p className="text-caption text-fg-3">For the tasks it hands off to helpers. A faster or cheaper model keeps big jobs quick and affordable.</p>
       {pending ? (

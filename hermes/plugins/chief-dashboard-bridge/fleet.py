@@ -798,6 +798,17 @@ def set_helpers(profile: str, provider: str, model: str, *, confirm: bool = Fals
     return result
 
 
+def set_backup(provider: str, model: str) -> dict[str, Any]:
+    """The chief's backup model: one of the offered ones, or "" for none."""
+    provider, model = (provider or "").strip(), (model or "").strip()
+    if (provider or model) and not providers.offers(provider, model):
+        raise FleetError("That model isn't offered by a connected provider. Add the provider's key first.")
+    result = providers.set_backup(provider, model)
+    if result.get("ok"):
+        logger.info("fleet: the chief's backup model is %s", f"{provider}/{model}" if model else "off")
+    return result
+
+
 # ---------------------------------------------------------------- retire / restore
 
 

@@ -219,7 +219,9 @@ _BUSY = re.compile(
     r"|Hermes is restarting — your message is saved|Your message is saved and will be answered|Gateway [\w ]+? — queued for the next turn)"
     r"|⏩\s*(?:Steered into current run|Steer queued)|⚡\s*Interrupting current task|🗑️?\s*Discarded \d+ lost turn"
     # Hermes 0.23's first line about a refused message (agent/turn_recovery.py); its full reply follows as the refusal card.
-    r"|❌\s*The provider's safety filter refused this request)"
+    r"|❌\s*The provider's safety filter refused this request"
+    # Hermes's answer to a message taken back (`/undo`): the chat has already dropped it.
+    r"|↩️?\s*Undid \d+ turn)"
 )
 # Hermes 0.22.5 pauses a conversation whose turn a crash or a forced stop cut off: the next message is saved, not
 # answered, until the owner drops the lost turn (/discard) or starts fresh (gateway/session_ingress.pause_notice).

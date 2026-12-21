@@ -747,6 +747,61 @@ def set_helpers(slug: str, model: str, home: Path | None = None) -> dict[str, An
     return helpers(home)
 
 
+def _backup_chain(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The profile's usable fallbacks, in Hermes's order: `fallback_providers`, then the older `fallback_model`."""
+    out = []
+    for key in ("fallback_providers", "fallback_model"):
+        raw = cfg.get(key)
+        for item in raw if isinstance(raw, list) else [raw]:
+            if isinstance(item, dict) and str(item.get("provider") or "").strip() and str(item.get("model") or "").strip():
+                out.append(item)
+    return out
+
+
+def backup() -> dict[str, Any]:
+    """The model the chief switches to for a reply its own model can't give (a limit, an outage, an expired key):
+    Hermes's first fallback. `more` counts any others set by hand, which stay behind it."""
+    with chief_config_scope():
+        from hermes_cli.config import load_config
+
+        chain = _backup_chain(load_config() or {})
+    first = chain[0] if chain else {}
+    return {
+        "ok": True,
+        "provider": str(first.get("provider") or "").strip(),
+        "model": str(first.get("model") or "").strip(),
+        "more": max(0, len(chain) - 1),
+    }
+
+
+def set_backup(slug: str, model: str) -> dict[str, Any]:
+    """Choose the chief's backup model, or with both "" have none. Hermes reads it on the next message."""
+    slug, model = (slug or "").strip(), (model or "").strip()
+    if bool(slug) != bool(model) or (slug and not _SLUG.match(slug.lower())) or len(model) > 200:
+        return {"ok": False, "error": "Choose a provider and a model."}
+    with chief_config_scope():
+        from cli import save_config_value
+        from hermes_cli.config import get_config_path, read_user_config_raw
+
+        path = get_config_path()
+        raw = read_user_config_raw(path) or {}
+        main = subdict(raw, "model")
+        if slug and (slug, model) == (str(main.get("provider") or "").strip(), str(main.get("default") or main.get("model") or "").strip()):
+            return {"ok": False, "error": "That's already the usual model. Choose a different one as the backup."}
+        # The new choice takes the first place. Others set by hand keep theirs, except the same model twice.
+        rest = [e for e in _backup_chain(raw)[1:] if (e.get("provider"), e.get("model")) != (slug, model)] if slug else []
+        saved = save_config_value("fallback_providers", [{"provider": slug, "model": model}, *rest] if slug else [])
+        # The older key is read after this one: folded in above, or a backup just removed would come back from it.
+        if saved and raw.get("fallback_model"):
+            saved = save_config_value("fallback_model", None)
+        if not saved:
+            return {"ok": False, "error": "Couldn't save the backup model. Try again."}
+    from .data import forget_yaml
+
+    forget_yaml(path)
+    return backup()
+
+
 def _provider_material(slug: str) -> tuple[dict | None, dict[str, str]]:
     """Private, one-provider snapshot. Never include the result in a response or log."""
     from hermes_cli.config import load_env, read_user_config_raw

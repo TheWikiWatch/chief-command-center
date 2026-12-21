@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import {
   BookOpenIcon,
@@ -18,6 +18,7 @@ import {
   TerminalIcon,
   WrenchIcon,
 } from "@/components/icons";
+import { field } from "@/components/ui/field";
 import { HoldButton } from "@/components/ui/hold-button";
 import { Sheet } from "@/components/ui/sheet";
 import { revealCommand } from "@/lib/command-display";
@@ -50,7 +51,8 @@ export function ApprovalSheet({
   error: string;
   onMinimize: () => void;
   onExpand: () => void;
-  onChoose: (choice: ApprovalChoice) => void;
+  /** `reason` goes with a "deny" when the owner wrote one: the chief is told why, so it can try another way. */
+  onChoose: (choice: ApprovalChoice, reason?: string) => void;
 }) {
   const assistant = useAssistantName();
   // A mail action (mail_guard.py) shows who it goes to and what it says, not a command line.
@@ -138,6 +140,7 @@ export function ApprovalSheet({
                 Deny
               </button>
             </div>
+            {deny ? <DenyReason key={`why-${approval.requestId}`} assistant={assistant} disabled={resolving} onDeny={(why) => onChoose("deny", why)} /> : null}
             {always ? (
               <p className="text-caption text-fg-3">
                 {mail ? `Press and hold “Always allow” to let your bots ${mail.always} from now on.` : "Press and hold “Always allow” to trust this command pattern from now on."}
@@ -168,6 +171,47 @@ export function ApprovalSheet({
         ) : null}
       </AnimatePresence>
     </>
+  );
+}
+
+/** A quiet way to deny with a word on why ("use the other folder"), one step away from the plain Deny. */
+function DenyReason({ assistant, disabled, onDeny }: { assistant: string; disabled: boolean; onDeny: (reason: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [why, setWhy] = useState("");
+  const said = why.trim();
+  // The button that opened it is gone: the keyboard goes to the box it opened.
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (open) box.current?.focus();
+  }, [open]);
+  if (!open) {
+    return (
+      <button type="button" className="press -my-1 min-h-11 text-callout text-fg-2 underline underline-offset-2 hover:text-fg" disabled={disabled} onClick={() => setOpen(true)}>
+        Deny and say why
+      </button>
+    );
+  }
+  return (
+    // Not a form: the sheet sits inside the chat's own, and Enter here would send the draft in the message box too.
+    <div className="flex items-center gap-2">
+      <input
+        ref={box}
+        value={why}
+        maxLength={280}
+        onChange={(e) => setWhy(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (said && !disabled) onDeny(said);
+        }}
+        aria-label={`Why not? ${assistant} will read this`}
+        placeholder="What to do instead"
+        className={field({ extra: "min-h-11 min-w-0 flex-1" })}
+      />
+      <button type="button" className="approve-deny press shrink-0" disabled={disabled || !said} onClick={() => onDeny(said)}>
+        Deny and send
+      </button>
+    </div>
   );
 }
 

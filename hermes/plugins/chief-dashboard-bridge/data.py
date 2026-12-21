@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import json
@@ -1293,6 +1294,29 @@ def _shown(conn: sqlite3.Connection) -> str:
     return f"(active = 1 OR display_kind = '{_REFUSED}')" if "display_kind" in _message_columns(conn) else "active = 1"
 
 
+def last_owner_turn(session_key: str) -> int:
+    """The stored row Hermes's `/undo` would take back now (0: none, or this Hermes can't say). Hermes plans it itself:
+    results of background work, scheduled jobs and compaction notes are user rows too, but not the owner's words."""
+    db_path = chief_home() / "state.db"
+    if not session_key or not db_path.is_file():
+        return 0
+    try:
+        from persistence_assembly import open_persistence_reader
+
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        try:
+            sid = _message_session_id(conn, session_key)
+        finally:
+            conn.close()
+        if not sid:
+            return 0
+        with open_persistence_reader(chief_home(), patience_s=1, record_init_error=False) as reader:
+            return int(reader.messages.plan_user_turn_rewind(sid, -1).target_row_id)
+    except Exception as exc:
+        logger.debug("no turn to take back: %s", type(exc).__name__)
+        return 0
+
+
 def _displayed(conn: sqlite3.Connection) -> str:
     """What Load earlier reads: Hermes's display projection, live rows and the ones compaction archived. A row taken back
     (a rewind, `/undo`, a refused turn's tool steps) is neither."""
@@ -1908,7 +1932,33 @@ def pending_approval(session_key: str) -> dict[str, Any] | None:
         return None
 
 
-def resolve_approval(session_key: str, request_id: str, choice: str, *, actor=None, adapter=None) -> dict[str, Any]:
+_DENY_REASON_MAX = 280  # Hermes keeps this much of a `/deny <reason>`
+
+
+@contextlib.contextmanager
+def _deny_reason(api: Any, session_key: str, request_id: str, reason: str):
+    """Attach the owner's reason to the request while the card resolver answers it. That resolver (the one that checks
+    who is answering) takes no reason, and `/deny <reason>` goes around it, so the reason is set on the pending entry
+    under Hermes's own (re-entrant) lock, which the waiting tool call also needs before it can read the answer. A
+    refusal leaves the entry as it was. Yields whether the reason goes with the answer."""
+    lock, find = getattr(api, "_lock", None), getattr(api, "_entry_for_request", None)
+    if not reason or lock is None or not callable(find):
+        yield False
+        return
+    with lock:
+        entry: Any = find(session_key, request_id)
+        if entry is None or not hasattr(entry, "reason"):
+            yield False
+            return
+        before, entry.reason = entry.reason, reason
+        try:
+            yield True
+        finally:
+            if getattr(entry, "result", None) is None:
+                entry.reason = before
+
+
+def resolve_approval(session_key: str, request_id: str, choice: str, *, actor=None, adapter=None, reason: str = "") -> dict[str, Any]:
     allowed = {"once", "session", "always", "deny"}
     if not request_id.strip():
         return {"ok": False, "error": "request ID required"}
@@ -1924,6 +1974,8 @@ def resolve_approval(session_key: str, request_id: str, choice: str, *, actor=No
         if flag and not pending[flag]:
             return {"ok": False, "error": "This approval does not allow that choice."}
         api = _approval_api()
+        why = " ".join(str(reason or "").split())[:_DENY_REASON_MAX] if choice == "deny" else ""
+        told = False
         card: Callable[..., int] | None = getattr(api, "resolve_gateway_approval_card", None)
         if callable(card):
             # Detect 0.23.0's three-argument card *before* calling. Newer
@@ -1940,14 +1992,15 @@ def resolve_approval(session_key: str, request_id: str, choice: str, *, actor=No
                 extra = getattr(getattr(adapter, "config", None), "extra", None)
                 if not actor or extra is None:
                     return {"ok": False, "error": "Approval identity is unavailable."}
-                n = card(session_key, choice, request_id, actor_id=actor, extra=extra)
+                with _deny_reason(api, session_key, request_id, why) as told:
+                    n = card(session_key, choice, request_id, actor_id=actor, extra=extra)
         elif hasattr(api, "list_gateway_approval_authority"):
             return {"ok": False, "error": "Approval authorization is unavailable."}
         else:
             n = api.resolve_gateway_approval(session_key, choice, request_id=request_id)
         if not n:
             return {"ok": False, "error": "Approval expired or was refused by Hermes."}
-        return {"ok": True, "resolved": int(n)}
+        return {"ok": True, "resolved": int(n), **({"reasonSent": told} if why else {})}
     except Exception:
         logger.warning("resolve approval failed")
         return {"ok": False, "error": "resolve failed"}

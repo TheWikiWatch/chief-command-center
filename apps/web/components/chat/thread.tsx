@@ -14,6 +14,7 @@ import {
   CheckIcon,
   CopyIcon,
   MessageSquareWarningIcon,
+  PencilIcon,
   ChevronRightIcon,
   CircleAlertIcon,
   ListChecksIcon,
@@ -37,6 +38,7 @@ import type { ChatMessage, ChatNotice, PendingChoice, PendingQuestion, Person, R
 import { ConnectCards } from "@/components/chat/connect-card";
 import { AskedRow, ChoiceCard, FailedTurnMarker, NoticeBody, QuestionCard } from "@/components/chat/question";
 import { useAssistantName } from "@/lib/identity";
+import { friendlyError } from "@/lib/request";
 
 const OPTIMISTIC = 1e12;
 
@@ -65,7 +67,7 @@ function clock(ms: number) {
   return Number.isFinite(ms) ? new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
 }
 
-function stripMediaTags(content: string) {
+export function stripMediaTags(content: string) {
   return content.replace(/MEDIA:\s*.+?(?=\s+MEDIA:|$)/gi, "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
@@ -237,6 +239,7 @@ export function Thread({
   onChoose,
   onQuickReply,
   onReport,
+  onTakeBack,
   loading = false,
 }: {
   messages: ChatMessage[];
@@ -277,6 +280,8 @@ export function Thread({
   onQuickReply?: (text: string) => Promise<void>;
   /** The flag under a reply: report it as a problem to the developer (shown only when reports are set up). */
   onReport?: (m: ChatMessage) => void;
+  /** Take the owner's last message back into the message box; unset while that can't be done. */
+  onTakeBack?: (m: ChatMessage) => Promise<void>;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   // Pinned / idle rules live in lib/stick-to-bottom.ts.
@@ -292,6 +297,12 @@ export function Thread({
   // Sticky per message: once a message animates in, it keeps the same props so a re-render never cuts it short.
   const animated = useRef(new Set<number>());
   const rows = useMemo(() => buildRows(withNotices(messages, notices)), [messages, notices]);
+  // Only the newest thing said to the chief can be taken back, and only when the owner said it: Hermes's /undo removes
+  // the last one, with everything after it.
+  const takeable = useMemo(() => {
+    const last = [...messages].reverse().find((m) => m.role === "user");
+    return last && last.id < OPTIMISTIC && !last.refused && !last.steered && !last.delivery && chatTone(last) === "reply" ? last : undefined;
+  }, [messages]);
   const lastMsgRow = [...rows].reverse().find((r) => r.kind === "msg");
   // The oldest message id shown, and the scroll height before the last change (Load earlier anchoring).
   const oldest = useRef(0);
@@ -439,6 +450,7 @@ export function Thread({
                   onRetryQueued={onRetryQueued}
                   onQuickReply={(row.m.notice || row.m.failedTurn) && row === lastMsgRow ? onQuickReply : undefined}
                   onReport={onReport}
+                  onTakeBack={row.m === takeable ? onTakeBack : undefined}
                 />
               );
             })}
@@ -533,12 +545,13 @@ type RowProps = {
   onRetryQueued?: () => void;
   onQuickReply?: (text: string) => Promise<void>;
   onReport?: (m: ChatMessage) => void;
+  onTakeBack?: (m: ChatMessage) => Promise<void>;
 };
 
 /** Under a refused message when Hermes stored no notice of its own. */
 const REFUSED = "The model's safety filter refused this message, so it wasn't answered.";
 
-const MessageRow = memo(function MessageRow({ row, chief, animate, onCancelQueued, onRetryQueued, onQuickReply, onReport }: RowProps) {
+const MessageRow = memo(function MessageRow({ row, chief, animate, onCancelQueued, onRetryQueued, onQuickReply, onReport, onTakeBack }: RowProps) {
   const assistant = useAssistantName();
   const { m, first, last, mine } = row;
   const tone = chatTone(m);
@@ -597,7 +610,7 @@ const MessageRow = memo(function MessageRow({ row, chief, animate, onCancelQueue
   // Each message is an article that says who wrote it, for screen readers moving from one to the next.
   if (mine) {
     return (
-      <motion.article {...motionProps} style={{ originX: 1, originY: 1 }} className={`flex flex-col items-end ${first ? "mt-4" : "mt-1"}`}>
+      <motion.article {...motionProps} style={{ originX: 1, originY: 1 }} className={`group flex flex-col items-end ${first ? "mt-4" : "mt-1"}`}>
         <span className="sr-only">You</span>
         <div
           className={`owner-message max-w-[82%] rounded-sheet bg-well px-3.5 py-2 shadow-[inset_0_0_0_1px_rgb(var(--c-ink)/0.04)] [overflow-wrap:anywhere] ${m.refused ? "text-fg-3" : "text-fg"} ${last ? "rounded-br-md" : ""} ${m.id >= OPTIMISTIC ? "opacity-80" : ""}`}
@@ -612,6 +625,8 @@ const MessageRow = memo(function MessageRow({ row, chief, animate, onCancelQueue
           <p className="mt-1 max-w-[82%] pr-1 text-right text-caption text-fg-3">{m.refused.notice || REFUSED}</p>
         ) : m.delivery === "queued" ? (
           <QueuedFooter m={m} onCancel={onCancelQueued} onRetry={onRetryQueued} />
+        ) : onTakeBack ? (
+          <TakeBack time={time} onConfirm={() => onTakeBack(m)} />
         ) : last && time ? (
           <span className="mt-1 pr-1 text-caption text-fg-3">{m.id >= OPTIMISTIC ? (m.delivery === "sent" ? "Sent" : "Sending…") : time}</span>
         ) : null}
@@ -652,6 +667,7 @@ function sameRow(a: RowProps, b: RowProps) {
     a.onRetryQueued === b.onRetryQueued &&
     a.onQuickReply === b.onQuickReply &&
     a.onReport === b.onReport &&
+    a.onTakeBack === b.onTakeBack &&
     a.row.m === b.row.m &&
     a.row.first === b.row.first &&
     a.row.last === b.row.last &&
@@ -688,6 +704,70 @@ function QueuedFooter({ m, onCancel, onRetry }: { m: ChatMessage; onCancel?: (qu
 
 const ACTION =
   "press relative grid size-7 place-items-center rounded-full text-fg-3 transition-opacity duration-fast after:absolute after:-inset-2 after:content-[''] hover:bg-fill-2 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-70";
+
+/** Under the owner's last message: take it back to change it. It asks first, because the answer goes with it. */
+function TakeBack({ time, onConfirm }: { time: string; onConfirm: () => Promise<void> }) {
+  const assistant = useAssistantName();
+  const [state, setState] = useState<"idle" | "ask" | "busy">("idle");
+  const [error, setError] = useState("");
+  // The pencil is gone once it asks: the keyboard goes to the answer.
+  const yes = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (state === "ask") yes.current?.focus();
+  }, [state]);
+  if (state === "idle") {
+    return (
+      <div className="mt-1 flex min-h-7 items-center gap-1 pr-1">
+        <Tip label="Edit and send again" side="top">
+          <button type="button" aria-label="Edit your last message and send it again" className={`${ACTION} opacity-0`} onClick={() => setState("ask")}>
+            <PencilIcon size={14} />
+          </button>
+        </Tip>
+        {time ? <span className="text-caption text-fg-3">{time}</span> : null}
+      </div>
+    );
+  }
+  return (
+    <div className="mt-1.5 flex max-w-[82%] flex-wrap items-center justify-end gap-x-3 pr-1 text-caption text-fg-2">
+      <span role={error ? "alert" : undefined} className={error ? "text-danger" : undefined}>
+        {error || `Take this back to change it? ${assistant}'s answer goes too. Anything already done stays done.`}
+      </span>
+      <span className="flex gap-x-3">
+        <button
+          ref={yes}
+          type="button"
+          disabled={state === "busy"}
+          className="press min-h-11 font-medium text-accent-text hover:underline disabled:opacity-50"
+          onClick={() => {
+            setState("busy");
+            setError("");
+            // Done: the message leaves the chat, and this row with it.
+            onConfirm().then(
+              () => setState("idle"),
+              (e) => {
+                setError(friendlyError(e, "That didn't work. Check the chat before trying again."));
+                setState("ask");
+              },
+            );
+          }}
+        >
+          {state === "busy" ? "Taking it back…" : error ? "Try again" : "Take it back"}
+        </button>
+        <button
+          type="button"
+          disabled={state === "busy"}
+          className="press min-h-11 font-medium text-fg-2 hover:text-fg disabled:opacity-50"
+          onClick={() => {
+            setError("");
+            setState("idle");
+          }}
+        >
+          Keep it
+        </button>
+      </span>
+    </div>
+  );
+}
 
 /**
  * A reply's actions: copy its text (as written, markdown included) and read it aloud. They show on hover and

@@ -457,6 +457,67 @@ class BridgeTests(unittest.TestCase):
             self.assertTrue(bridge.fresh_start()["ok"])
         self.assertEqual(queued, ["/new", "/new", "/approve"])  # on when unset, as Hermes reads it
 
+    def test_only_the_message_hermes_would_take_back_is_taken_back(self):
+        queued, last = [], [7]
+
+        class Adapter:
+            _active_sessions: dict = {}
+
+            def queue_user_text(self, text, media=None, message_type="text"):
+                queued.append(text)
+                last[0] = 3  # Hermes runs it: the message before it is now the last one
+                return True
+
+        bridge = server.BridgeServer(token="test", port=0, session_key_override="", inject=lambda *_: False)
+        bridge.command_center_adapter = Adapter()
+        bind = {"sessionKey": "agent:main:command_center:dm:owner", "platform": "command_center"}
+        (self.home / "config.yaml").write_text(json.dumps({"approvals": {"destructive_slash_confirm": False}}), encoding="utf-8")
+        data.forget_yaml(self.home / "config.yaml")
+        with (
+            patch.object(data, "resolve_session_key", return_value=bind),
+            patch.object(server, "_live_command_center_adapter", return_value=None),
+            patch.object(data, "last_owner_turn", side_effect=lambda sk: last[0]),
+        ):
+            for stale in (0, 5, 8):
+                self.assertEqual(bridge.take_back(stale)["code"], "gone")
+            with patch.object(bridge, "generating", return_value=True):
+                self.assertEqual(bridge.take_back(7)["code"], "busy")
+            self.assertEqual(queued, [])
+            self.assertTrue(bridge.take_back(7)["ok"])
+        self.assertEqual(queued, ["/undo"])
+        self.assertTrue(server.chat_state.busy_line('↩️ Undid 1 turn(s) (2 message(s)).\nBacked up to: "x"'))
+
+    def test_a_reason_goes_with_a_denial_only_once_hermes_accepts_who_is_answering(self):
+        lock = threading.RLock()
+        entry = types.SimpleNamespace(data={}, card_deny_only=False, reason=None, result=None)
+        allowed, seen = [False], []
+
+        def card(session_key, choice, request_id, *, actor_id=None, extra=None):
+            seen.append((choice, actor_id, entry.reason))
+            if not allowed[0]:
+                return 0
+            entry.result = choice
+            return 1
+
+        api = types.SimpleNamespace(
+            _lock=lock,
+            _entry_for_request=lambda sk, rid: entry if (sk, rid) == ("owner", "r1") else None,
+            get_pending_gateway_approval=lambda sk: {"request_id": "r1", "command": "Example"},
+            resolve_gateway_approval_card=card,
+        )
+        adapter = types.SimpleNamespace(config=types.SimpleNamespace(extra={}))
+        with patch.object(data, "_approval_api", return_value=api):
+            refused = data.resolve_approval("owner", "r1", "deny", actor="me", adapter=adapter, reason="use the other folder")
+            self.assertFalse(refused["ok"])
+            self.assertIsNone(entry.reason, "a refused answer leaves the request as it was")
+            allowed[0] = True
+            told = data.resolve_approval("owner", "r1", "deny", actor="me", adapter=adapter, reason="  use the\nother folder ")
+            self.assertEqual((told["ok"], told["reasonSent"], entry.reason), (True, True, "use the other folder"))
+            entry.result, entry.reason = None, None
+            data.resolve_approval("owner", "r1", "once", actor="me", adapter=adapter, reason="never with a yes")
+            self.assertIsNone(entry.reason)
+        self.assertEqual([s[:2] for s in seen], [("deny", "me"), ("deny", "me"), ("once", "me")])
+
     def test_load_earlier_is_offered_only_when_there_is_something_earlier(self):
         with self.database() as conn:
             conn.execute("INSERT INTO messages VALUES (1, 'session_meta', '{}', '1.0', NULL, 's', 1)")

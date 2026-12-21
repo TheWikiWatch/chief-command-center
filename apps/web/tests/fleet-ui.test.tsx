@@ -461,3 +461,26 @@ it("an existing helper's guards are the owner's choice", async () => {
   await waitFor(() => expect(changed).toHaveBeenCalled());
   expect(calls.find((c) => c.path === "fleet/guards")?.body).toEqual({ profile: "ada" });
 });
+
+it("the chief's backup model can be picked, never the usual one, and a helper bot has none to pick", async () => {
+  let backup = { ok: true, provider: "", model: "", more: 0 };
+  const calls = route({
+    "fleet/models": () => MODELS,
+    "fleet/helpers": () => ({ ok: true, provider: "", model: "" }),
+    "fleet/backup": (b) => (b.provider !== undefined ? (backup = { ok: true, provider: String(b.provider), model: String(b.model), more: 0 }) : backup),
+  });
+  const view = render(<ModelPicker profile="chief" provider="openrouter" model="deepseek/deepseek-chat" />);
+  const select = (await screen.findByLabelText(/If it isn.t available, use/)) as HTMLSelectElement;
+  expect(select.value).toBe("");
+  expect([...select.options].map((o) => o.text)).toEqual(["Nothing: tell me instead", "anthropic/claude-opus", "tiny-local"]);
+  // Another model from the same provider is allowed, and says what it can't do.
+  fireEvent.change(select, { target: { value: "openrouter\u0000anthropic/claude-opus" } });
+  expect(await screen.findByText(/Also from OpenRouter/)).toBeInTheDocument();
+  fireEvent.change(select, { target: { value: "local-model\u0000tiny-local" } });
+  expect(await screen.findByText(/It takes over for that reply/)).toBeInTheDocument();
+  expect(calls.filter((c) => c.path === "fleet/backup" && c.body.provider !== undefined).at(-1)?.body).toEqual({ provider: "local-model", model: "tiny-local" });
+  view.unmount();
+  render(<ModelPicker profile="research-desk" provider="openrouter" model="deepseek/deepseek-chat" />);
+  await screen.findByLabelText("Helpers use");
+  expect(screen.queryByLabelText(/If it isn.t available, use/)).toBeNull();
+});

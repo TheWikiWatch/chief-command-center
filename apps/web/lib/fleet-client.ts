@@ -64,6 +64,8 @@ export type Roster = { ok: boolean; error?: string; workers: Worker[]; archives:
 export type FleetResult = { ok: boolean; error?: string; confirm?: string; confirmId?: string; archive?: string; title?: string };
 /** The model a profile's background helpers (Hermes's delegated tasks) run on; "" for both means the profile's own. */
 export type HelpersModel = { ok: boolean; error?: string; provider: string; model: string; confirm?: string; confirmId?: string };
+/** The model the chief switches to when its own can't answer; "" for none. `more`: others set by hand behind it. */
+export type BackupModel = { ok: boolean; error?: string; provider: string; model: string; more?: number };
 
 const PREFIX = "/api/bridge/fleet";
 const post = <T>(path: string, body: unknown, timeout = 60_000) =>
@@ -83,6 +85,8 @@ export const fleetApi = {
   helpers: (profile: string) => requestJson<HelpersModel>(`${PREFIX}/helpers?profile=${encodeURIComponent(profile)}`, { cache: "no-store" }, 20_000),
   setHelpers: (profile: string, provider: string, model: string, confirm = false, confirmId?: string) =>
     post<HelpersModel>("helpers", { profile, provider, model, ...(confirm ? { confirm: true, confirmId } : {}) }),
+  backup: () => requestJson<BackupModel>(`${PREFIX}/backup`, { cache: "no-store" }, 20_000),
+  setBackup: (provider: string, model: string) => post<BackupModel>("backup", { provider, model }),
   favorite: (provider: string, model: string, on: boolean) => post<{ ok: boolean; error?: string; favorites?: FavoriteModel[] }>("favorite", { provider, model, on }),
   retire: (profile: string) => post<FleetResult>("retire", { profile }, 120_000),
   restore: (archiveId: string) => post<FleetResult>("restore", { archive_id: archiveId }, 120_000),

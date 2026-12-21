@@ -426,6 +426,36 @@ class EffortTests(ProviderTestCase):
         self.raw["agent"]["reasoning_overrides"]["nova.think-2"] = False
         self.assertEqual(providers.effort()["effort"], "none")
 
+    def test_the_backup_model_takes_first_place_and_leaves_hand_set_ones_behind_it(self):
+        self.assertEqual(providers.backup(), {"ok": True, "provider": "", "model": "", "more": 0})
+        self.assertEqual(providers.set_backup("orbit", "orbit-1")["model"], "orbit-1")
+        self.assertEqual(self.written, [{"fallback_providers": [{"provider": "orbit", "model": "orbit-1"}]}])
+        self.raw["fallback_providers"] = [{"provider": "orbit", "model": "orbit-1"}, {"provider": "local", "model": "tiny", "base_url": "http://127.0.0.1:1"}]
+        self.raw["fallback_model"] = {"provider": "nova", "model": "nova-small"}
+        self.assertEqual(providers.backup()["more"], 2)
+        self.written.clear()
+        providers.set_backup("nova", "nova-small")
+        self.assertEqual(
+            self.written,
+            [
+                {"fallback_providers": [{"provider": "nova", "model": "nova-small"}, {"provider": "local", "model": "tiny", "base_url": "http://127.0.0.1:1"}]},
+                {"fallback_model": None},  # folded in, so it can't come back on its own
+            ],
+        )
+        self.written.clear()
+        self.assertEqual(providers.set_backup("", "")["model"], "")
+        self.assertEqual(self.written[0], {"fallback_providers": []})
+        for slug, model in (("orbit", ""), ("", "orbit-1"), ("../x", "m")):
+            with self.subTest(slug=slug, model=model):
+                self.assertFalse(providers.set_backup(slug, model)["ok"])
+        self.save_ok = False
+        self.assertEqual(providers.set_backup("orbit", "orbit-1"), {"ok": False, "error": "Couldn't save the backup model. Try again."})
+
+    def test_a_model_cannot_back_itself_up(self):
+        main = self.raw["model"]
+        self.assertFalse(providers.set_backup(main["provider"], main["default"])["ok"])
+        self.assertEqual(self.written, [])
+
     def test_helpers_use_the_profiles_model_until_pinned_and_can_go_back(self):
         self.raw["delegation"] = {"max_iterations": 250}
         self.assertEqual(providers.helpers(), {"ok": True, "provider": "", "model": ""})

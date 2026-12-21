@@ -427,6 +427,66 @@ class BridgeServer:
             approval=lambda key: data.pending_approval(key) is not None,
         )
 
+    def _confirmed_command(self, cc: Any, sk: str, chat: str, name: str, what: str) -> str:
+        """Run one of Hermes's commands that ask first (`/new`, `/undo`) and answer its confirmation for the owner, who
+        already confirmed in the app. Returns why it didn't go through, or ""."""
+        try:
+            from tools import slash_confirm
+        except Exception:
+            slash_confirm = None
+        # With the confirmation off, Hermes runs the command at once and nothing is asked: no waiting for it.
+        if slash_confirm is not None and not _slash_confirm_on():
+            slash_confirm = None
+        if slash_confirm and callable(getattr(slash_confirm, "resolve", None)) and slash_confirm.get_pending(sk):
+            return "Answer the existing confirmation first."
+        if not _queue_inbound(cc, f"/{name}", chat_id=chat):
+            return "Command Center is not ready."
+        end = time.monotonic() + 8.0
+        while slash_confirm is not None:
+            pending = slash_confirm.get_pending(sk)
+            if pending:
+                if pending.get("command") not in (name, f"/{name}"):
+                    return "A different confirmation is pending."
+                # Pin the native confirmation ID. Never answer arbitrary pending work.
+                resolve: Callable[[str, str, str], Coroutine[Any, Any, object]] | None = getattr(slash_confirm, "resolve", None)
+                if callable(resolve):
+                    cid = pending.get("confirm_id")
+                    if not cid or not _loop_running(cc):
+                        return f"Cannot confirm {what}."
+                    future = asyncio.run_coroutine_threadsafe(resolve(sk, cid, "once"), cc._loop)
+                    result = future.result(timeout=8)
+                    if result is None or str(result).startswith("❌"):
+                        return f"{what[:1].upper()}{what[1:]} could not be confirmed."
+                elif data.pending_approval(sk) or not _queue_inbound(cc, "/approve", chat_id=chat):
+                    return f"Cannot confirm {what}."
+                break
+            if time.monotonic() >= end:
+                return f"{what[:1].upper()}{what[1:]} is unconfirmed. Check the chat."
+            time.sleep(0.2)
+        return ""
+
+    def take_back(self, message: int, thread: str = threads.MAIN) -> dict[str, Any]:
+        """Take the owner's last message back, with everything after it: Hermes's `/undo`. Only that message: Hermes
+        says which row `/undo` would remove, and any other is refused, so a stale screen never removes the wrong one."""
+        bind, chat = self.thread_bind(thread)
+        sk = bind.get("sessionKey") or ""
+        cc = self._attached_adapter()
+        if cc is None or not sk:
+            return {"ok": False, "error": "Command Center is not attached. Relaunch Chief Command Center."}
+        if self.generating(sk):
+            return {"ok": False, "code": "busy", "error": f"{identity.assistant_name()} is working in this thread. Stop it first, or wait."}
+        if message <= 0 or data.last_owner_turn(sk) != message:
+            return {"ok": False, "code": "gone", "error": "Only your last message can be taken back, and this one isn't it any more."}
+        if error := self._confirmed_command(cc, sk, chat, "undo", "taking it back"):
+            return {"ok": False, "error": error}
+        end = time.monotonic() + 6.0
+        while data.last_owner_turn(sk) == message:
+            if time.monotonic() >= end:
+                return {"ok": False, "error": "It hasn't been taken back yet. Check the chat."}
+            time.sleep(0.15)
+        self.broadcast({"type": "taken_back", "at": time.time(), "thread": thread})
+        return {"ok": True, "thread": thread}
+
     def fresh_start(self, thread: str = threads.MAIN) -> dict[str, Any]:
         """A fresh start in a thread: Hermes's `/new` (the earlier conversation is kept as history), its
         confirmation answered for the owner, who already confirmed in the app."""
@@ -437,39 +497,8 @@ class BridgeServer:
             return {"ok": False, "error": "Command Center is not attached. Relaunch Chief Command Center."}
         if self.generating(sk):
             return {"ok": False, "code": "busy", "error": f"{identity.assistant_name()} is working in this thread. Stop it first, or wait."}
-        try:
-            from tools import slash_confirm
-        except Exception:
-            slash_confirm = None
-        # With the confirmation off, Hermes runs /new at once and nothing is asked: no waiting for it.
-        if slash_confirm is not None and not _slash_confirm_on():
-            slash_confirm = None
-        if slash_confirm and callable(getattr(slash_confirm, "resolve", None)) and slash_confirm.get_pending(sk):
-            return {"ok": False, "error": "Answer the existing confirmation first."}
-        if not _queue_inbound(cc, "/new", chat_id=chat):
-            return {"ok": False, "error": "Command Center is not ready."}
-        end = time.monotonic() + 8.0
-        while slash_confirm is not None:
-            pending = slash_confirm.get_pending(sk)
-            if pending:
-                if pending.get("command") not in ("new", "/new"):
-                    return {"ok": False, "error": "A different confirmation is pending."}
-                # Pin the native confirmation ID. Never answer arbitrary pending work.
-                resolve: Callable[[str, str, str], Coroutine[Any, Any, object]] | None = getattr(slash_confirm, "resolve", None)
-                if callable(resolve):
-                    cid = pending.get("confirm_id")
-                    if not cid or not _loop_running(cc):
-                        return {"ok": False, "error": "Cannot confirm the new conversation."}
-                    future = asyncio.run_coroutine_threadsafe(resolve(sk, cid, "once"), cc._loop)
-                    result = future.result(timeout=8)
-                    if result is None or str(result).startswith("❌"):
-                        return {"ok": False, "error": "The new conversation could not be confirmed."}
-                elif data.pending_approval(sk) or not _queue_inbound(cc, "/approve", chat_id=chat):
-                    return {"ok": False, "error": "Cannot confirm the new conversation."}
-                break
-            if time.monotonic() >= end:
-                return {"ok": False, "error": "The new conversation is unconfirmed. Check the chat."}
-            time.sleep(0.2)
+        if error := self._confirmed_command(cc, sk, chat, "new", "the new conversation"):
+            return {"ok": False, "error": error}
         self.broadcast({"type": "thread_fresh", "at": time.time(), "thread": thread})
         return {"ok": True, "thread": thread}
 
@@ -717,7 +746,7 @@ class BridgeServer:
         item = data.pending_approval(bind.get("sessionKey") or "")
         return {"ok": True, "approval": item, "approvals": [item] if item else []}
 
-    def approve(self, request_id: str, choice: str, thread: str = threads.MAIN) -> dict[str, Any]:
+    def approve(self, request_id: str, choice: str, thread: str = threads.MAIN, reason: str = "") -> dict[str, Any]:
         bind, chat = self.thread_bind(thread)
         if not bind.get("bound"):
             return {"ok": False, "error": "The conversation is not attached."}
@@ -732,7 +761,7 @@ class BridgeServer:
                 return {"ok": False, "error": "Approval identity is unavailable."}
             if callable(derive) and derive(chat or owner) != key:
                 return {"ok": False, "error": "This approval belongs to a different conversation."}
-        result = data.resolve_approval(bind.get("sessionKey") or "", request_id, choice, actor=bind.get("userId"), adapter=adapter)
+        result = data.resolve_approval(bind.get("sessionKey") or "", request_id, choice, actor=bind.get("userId"), adapter=adapter, reason=reason)
         if result.get("ok") and int(result.get("resolved") or 0) > 0:
             self.broadcast({"type": "approved", "at": time.time()})
         return result

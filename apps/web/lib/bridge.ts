@@ -169,8 +169,8 @@ export const renameProfile = (profile: string, name: string, role: string, updat
     { profile, name, role, update_soul: updateSoul },
     20_000,
   );
-export const resolveApproval = (requestId: string, choice: ApprovalChoice) =>
-  write<{ ok: boolean; resolved?: number; error?: string }>("approve", withThread({ request_id: requestId, choice }));
+export const resolveApproval = (requestId: string, choice: ApprovalChoice, reason = "") =>
+  write<{ ok: boolean; resolved?: number; error?: string; reasonSent?: boolean }>("approve", withThread({ request_id: requestId, choice, ...(reason ? { reason } : {}) }));
 export type OutboundAttachment = { name: string; mime: string; data_url: string };
 /**
  * `clientId` lets the bridge drop a retry of a send that already reached the chief before timing out. `thread` is the one
@@ -255,6 +255,9 @@ export const steerHelper = (task: string, text: string) => write<{ ok: boolean; 
 export const stopHelper = (task: string) => write<{ ok: boolean; error?: string }>("background/stop", withThread({ task }), 15_000);
 /** Hermes's /retry: it resends the conversation's last message itself (after a failed turn). */
 export const retryTurn = () => write<{ ok: boolean; error?: string }>("retry", withThread({}), 15_000);
+/** Take the owner's last message back, with the answer to it (Hermes's /undo). `message` is its stored row: the bridge
+ * refuses any message but the last one. */
+export const takeBack = (message: number) => write<{ ok: boolean; error?: string; code?: string }>("take-back", withThread({ message }), 25_000);
 /** A conversation Hermes paused after a restart cut a reply off: drop that reply (never re-run) and go on. */
 export const discardLostTurn = () => write<{ ok: boolean; error?: string }>("discard", withThread({}), 15_000);
 /** Hermes's `/model reset` (0.23): the chat leaves a model it was switched to (a one-tap limit switch, /model) for the

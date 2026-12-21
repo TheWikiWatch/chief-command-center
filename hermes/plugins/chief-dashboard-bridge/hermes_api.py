@@ -57,6 +57,11 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         "persistence.conversation.sessions": ("SessionRepository",),
         "hermes_state": ("SessionDB",),
     },
+    "taking a message back": {
+        # `/undo`, and Hermes's own plan of which message it would remove (data.last_owner_turn).
+        "persistence_assembly": ("open_persistence_reader",),
+        "tools.slash_confirm": ("resolve",),
+    },
     "profiles": {
         "hermes_constants": (
             "get_default_hermes_root",
