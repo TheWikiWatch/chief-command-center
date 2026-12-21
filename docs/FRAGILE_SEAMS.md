@@ -578,6 +578,8 @@ Since 0.1.59 a mint also writes a record, `<root>/fleet/records/<id>.json` (`rol
   then never starts Chief on that folder (`boot.ts`, `restore.ts`).
 - **Backups are written straight to `.partial`** (zipfile's no-seek layout, encrypted on the way); database copies go to
   `chief-backup-<pid>-*` beside the Hermes root, swept at start once their process has ended.
+- **A backup's checksum is taken from the bytes that went in** (`archive._add`), never from a second read of the file: the
+  app is running, and a file it rewrote between the two reads failed the whole backup's check.
 - **Next.js applies `next.config.ts` headers before a route handler's**, and the handler's only where none is set. The
   page headers skip the file routes (`APP_HEADERS_SOURCE`), which send their own (`fileSecurityHeaders` in
   `lib/proxy-policy.ts`). A new route that serves files must be added to both, or it gets the page's CSP and framing.

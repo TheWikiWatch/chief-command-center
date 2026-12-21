@@ -242,6 +242,22 @@ def _sha256(path: Path, tick: Callable[[], None] | None = None) -> str:
     return digest.hexdigest()
 
 
+def _add(zf: zipfile.ZipFile, source: Path, arc: str) -> tuple[int, str]:
+    """Put one file in the archive and return the size and SHA-256 of the bytes that went in. One read: with a
+    second one for the digest, a file the running app rewrote in between failed the whole backup's check."""
+    digest, size = hashlib.sha256(), 0
+    with open(source, "rb") as handle:  # opened before its entry is, so a file that's gone or locked leaves no trace
+        info = zipfile.ZipInfo.from_file(source, arc, strict_timestamps=False)
+        info.compress_type = zf.compression
+        info.compress_level = zf.compresslevel
+        with zf.open(info, "w") as out:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                out.write(block)
+                digest.update(block)
+                size += len(block)
+    return size, digest.hexdigest()
+
+
 def _count_notes(plan: Plan) -> int:
     return sum(1 for arc, _, _ in plan.entries if arc.startswith("second-brain/") and arc.lower().endswith(".md"))
 
@@ -465,8 +481,8 @@ def create(
                             source = work / "db.snapshot"
                             source.unlink(missing_ok=True)
                             _copy_sqlite(src, source)
-                        zf.write(source, arc)
-                        files.append({"path": arc, "size": source.stat().st_size, "sha256": _sha256(source)})
+                        size, digest = _add(zf, source, arc)
+                        files.append({"path": arc, "size": size, "sha256": digest})
                     except FileNotFoundError:
                         continue  # removed while we were walking
                     except PermissionError:

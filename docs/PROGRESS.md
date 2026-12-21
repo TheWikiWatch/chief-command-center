@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-21 · Hermes 1.0.8
+
+The app moves from Hermes 1.0.3 to **1.0.8**. Patches 0007 and 0008 were refreshed, the bundled npm fix was rebuilt for Node 26.15.1, and the compatibility suite passes on the new payload.
+
+## 2026-12-21 · A backup no longer fails because Chief is running
+
+A file that Chief rewrote between being saved and being checksummed failed the whole backup ("failed its own check"). Both now come from one read.
+
 ## 2026-12-21 · Three things Hermes could do and the app couldn't
 
 - **Edit and send again:** the pencil under your last message takes it back into the message box, with the answer it got. It asks first and says that anything already done stays done. It's Hermes's `/undo`, and only for the message Hermes itself would remove: a stale screen can't take back the wrong one.

@@ -203,16 +203,32 @@ class BackupContents(Case):
         self.assertFalse(any("Backups" in n for n in names))
 
     def test_disk_full_leaves_no_partial_file(self):
-        real = zipfile.ZipFile.write
+        real = archive._add
 
         def full(*args, **kwargs):
             raise OSError(errno.ENOSPC, "No space left on device")
 
-        with mock.patch.object(zipfile.ZipFile, "write", full):
+        with mock.patch.object(archive, "_add", full):
             with self.assertRaisesRegex(archive.BackupError, "enough free space"):
                 self.backup()
         self.assertEqual(list(self.dest.iterdir()), [])
-        self.assertIs(zipfile.ZipFile.write, real)
+        self.assertIs(archive._add, real)
+
+    def test_a_file_the_app_rewrites_right_after_it_is_read_does_not_fail_the_backup(self):
+        live = self.root / "profiles" / "chief" / "SOUL.md"
+        before = live.read_bytes()
+        real = archive._add
+
+        def then_rewritten(zf, source, arc):
+            added = real(zf, source, arc)
+            if source == live:
+                live.write_bytes(b"rewritten")
+            return added
+
+        with mock.patch.object(archive, "_add", then_rewritten):
+            result = self.backup(parts=("setup",))
+        with zipfile.ZipFile(result["path"]) as zf:
+            self.assertEqual(zf.read("hermes/profiles/chief/SOUL.md"), before)
 
     def test_backup_while_chief_is_writing_is_consistent(self):
         db_path = self.root / "profiles" / "chief" / "state.db"

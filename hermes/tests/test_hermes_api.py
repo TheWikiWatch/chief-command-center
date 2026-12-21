@@ -77,9 +77,10 @@ class CapabilityListTests(unittest.TestCase):
     def test_missing_names_are_reported_by_feature_and_raised_not_returned_as_none(self):
         fake = types.ModuleType("tools.approval")
         fake.get_pending_gateway_approval = lambda key: None  # the other two are "gone upstream"
-        saved = {name: sys.modules.get(name) for name in ("tools", "tools.approval")}
+        saved = {name: sys.modules.get(name) for name in ("tools", "tools.approval", "approval.gate")}
         sys.modules["tools"] = types.ModuleType("tools")
         sys.modules["tools.approval"] = fake
+        sys.modules["approval.gate"] = None  # type: ignore[assignment]  # not importable, even if a real Hermes is and loaded it
         try:
             hermes_api.reset_for_tests()
             with self.assertRaises(hermes_api.HermesMissing):
