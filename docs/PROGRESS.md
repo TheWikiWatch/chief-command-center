@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-21 · Removed: the managed transfer controller
+
+About 9,000 lines that never shipped (a second updater for moving one install between engines, inactive since it was written) are gone, with their tests. They are kept under the tag `archive/managed-transfer`. The ordinary updater and Go back are unchanged.
+
 ## 2026-12-21 · Unreleased (0.1.64, stage 4: a lighter dashboard, a quicker start)
 
 - **The window opens on the dashboard while Chief is still starting** (on a version that has started well before): things as they were last time, with "Nova is starting" at the top, instead of the start screen for the half minute Hermes takes to load. If Chief doesn't start, the start screen comes back with the reason and Try again.

@@ -27,7 +27,7 @@ function fail(message) {
 
 if (process.platform !== "win32") fail("Chief Updater builds on Windows only.");
 
-const build = spawnSync("dotnet", ["build", project, "-c", "Release", "-p:ChiefPairedBuild=false", "-nologo", "-v", "quiet", "-clp:NoSummary;ErrorsOnly;WarningsOnly"], {
+const build = spawnSync("dotnet", ["build", project, "-c", "Release", "-nologo", "-v", "quiet", "-clp:NoSummary;ErrorsOnly;WarningsOnly"], {
   encoding: "utf8",
   windowsHide: true,
 });

@@ -67,17 +67,9 @@ sealed class Options
 
 static class Program
 {
-#if CHIEF_PAIR_ONLY
-    [MTAThread]
-#else
     [STAThread]
-#endif
     static int Main(string[] args)
     {
-#if CHIEF_PAIR_ONLY
-        // Fail closed before parsing any job. No ordinary updater fallback here.
-        return args.Length == 0 ? ManagedTransfer.Run() : 3;
-#else
         var options = Options.Parse(args, out string error);
         if (options is null)
         {
@@ -100,7 +92,6 @@ static class Program
         }
 
         return options.Mode == "stage" ? StageMode.Run(job, options) : ApplyMode.Run(job, options);
-#endif
     }
 }
 

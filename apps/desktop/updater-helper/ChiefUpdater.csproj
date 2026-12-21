@@ -42,17 +42,4 @@
     <Resource Include="ChiefUpdater.ico" />
     <None Remove="make-icon.ps1" />
   </ItemGroup>
-  <!-- No managed controller, test authority or alternate installer in a normal build. -->
-  <ItemGroup Condition="'$(ChiefPairedBuild)' != 'true'">
-    <Compile Remove="Managed/**/*.cs" />
-  </ItemGroup>
-  <PropertyGroup Condition="'$(ChiefPairedBuild)' == 'true'">
-    <DefineConstants>$(DefineConstants);CHIEF_PAIR_ONLY</DefineConstants>
-    <AssemblyName>ChiefTransferController</AssemblyName>
-    <OutputPath>bin/Transfer/$(Configuration)/</OutputPath>
-    <IntermediateOutputPath>obj/Transfer/$(Configuration)/</IntermediateOutputPath>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(ChiefPairedBuild)' == 'true'">
-    <Reference Include="System.Security" />
-  </ItemGroup>
 </Project>
