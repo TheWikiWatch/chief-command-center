@@ -221,7 +221,8 @@ def main() -> int:
         call("/send", {"text": "WORK on the budget", "client_id": "c-queue"})
         check("third turn working", wait(generating, 30))
         queued = call("/queue", {"text": "and after that, say thanks"})
-        check("queue accepted", queued.get("ok") is True, queued)
+        # A busy machine can miss the 8 s receipt: the bridge then says "unconfirmed", and the answer below settles it.
+        check("queue accepted", queued.get("ok") is True or queued.get("uncertain") is True, queued)
         done = wait(lambda: assistant_after(start, "Work finished"), 90)
         after = wait(lambda: assistant_after(start, "say thanks"), 60)
         rows = messages()
@@ -403,9 +404,9 @@ def main() -> int:
             return bool(call(f"/transcript?after=0&thread={thread}").get("generating"))
 
         main_before = len(messages())
-        call("/send", {"text": "WORK on the main plan", "client_id": "t-main-1"})
-        call("/send", {"text": "WORK on the side plan", "client_id": "t-side-1", "thread": tid})
-        both = wait(lambda: thread_busy("main") and thread_busy(tid), 20, every=0.25)
+        call("/send", {"text": "LONGWORK on the main plan", "client_id": "t-main-1"})
+        call("/send", {"text": "LONGWORK on the side plan", "client_id": "t-side-1", "thread": tid})
+        both = wait(lambda: thread_busy("main") and thread_busy(tid), 35, every=0.25)
         check("two threads work at the same time", both is True)
         listed = {t["id"]: t for t in call("/threads").get("threads") or []}
         check("the thread list shows both working", listed.get(tid, {}).get("working") is True and listed.get("main", {}).get("working") is True, listed)

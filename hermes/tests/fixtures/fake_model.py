@@ -9,6 +9,7 @@ Behaviour, from the latest user message of a turn:
   refused before they start), twice (a third identical call trips Hermes's loop guard), so a steered message
   has safe points to land on and the live step line has a step to show.
   The final answer lists every `CTX-<word>` marker seen anywhere in the conversation of that turn.
+  "LONGWORK" waits three times as long per call, for checks that need two turns running at once on a slow PC.
 - contains "REFUSEME": a provider's safety filter refuses it (HTTP 400, `content_filter`), as Hermes 0.23 archives.
 - contains "QUIZME": calls Hermes's `clarify` tool ("Which colour?", Red / Blue; "QUIZME FREE" asks without
   choices), then answers "You picked: <the owner's answer>." from the tool's result.
@@ -212,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
         if "WORK" not in opener:
             self._reply({"role": "assistant", "content": f"Hello from the local test model. You said: {opener[-80:]}"}, "stop", stream)
             return
-        time.sleep(STEP)
+        time.sleep(STEP * 3 if "LONGWORK" in opener else STEP)
         tool_results = sum(1 for m in turn if m.get("role") == "tool")
         if tool_results < 2:
             call = {"id": f"call_{tool_results}", "type": "function", "function": {"name": "skills_list", "arguments": "{}"}}

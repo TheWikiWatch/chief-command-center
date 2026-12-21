@@ -927,6 +927,19 @@ class PushTests(unittest.TestCase):
         self.assertLessEqual(len(text), 40)
         self.assertTrue(text.endswith("word…"))
 
+    def test_a_control_the_gateway_was_too_slow_to_confirm_is_unconfirmed_not_failed(self):
+        # It may still be taken: "failed" would have the owner send it twice.
+        adapter = types.SimpleNamespace(_active_sessions={})
+        bridge = server.BridgeServer(token="test", port=0, session_key_override="", inject=lambda *_: False)
+        with (
+            patch.object(bridge, "thread_bind", return_value=({"sessionKey": "agent:main:command_center:dm:owner"}, "owner")),
+            patch.object(bridge, "_attached_adapter", return_value=adapter),
+            patch.object(server, "_queue_inbound", side_effect=TimeoutError),
+        ):
+            answer = bridge.control("retry")
+        self.assertEqual((answer["ok"], answer.get("uncertain")), (False, True))
+        self.assertIn("unconfirmed", answer["error"])
+
     def test_enqueue_never_blocks_the_caller(self):
         import threading
 
@@ -1035,6 +1048,11 @@ class LivePathTests(unittest.TestCase):
         t.start()
         self.addCleanup(t.join)
 
+    @staticmethod
+    def never_holds():
+        """The request answers without holding. Checked by the wait itself, not the clock, which a busy machine fails."""
+        return patch.object(server.changes, "wait", side_effect=AssertionError("the request was held"))
+
     def test_long_poll_returns_as_soon_as_a_row_lands(self):
         self.add_row(151, 0.15)
         started = time.monotonic()
@@ -1052,9 +1070,8 @@ class LivePathTests(unittest.TestCase):
             self.assertGreaterEqual(time.monotonic() - started, 0.25)
             self.assertEqual(quiet["messages"], [])
             self.approval = {"requestId": "r1", "command": "git push"}
-            started = time.monotonic()
-            asked = self.bridge.live_transcript(150, wait=5, gen="0", approval="")
-            self.assertLess(time.monotonic() - started, 0.2)
+            with self.never_holds():
+                asked = self.bridge.live_transcript(150, wait=5, gen="0", approval="")
             self.assertEqual(asked["approval"]["requestId"], "r1")
 
     def test_change_or_detach_during_poll_never_returns_old_chat_or_approval(self):
@@ -1093,15 +1110,13 @@ class LivePathTests(unittest.TestCase):
         self.assertEqual([m["id"] for m in first["messages"]], [1])
 
     def test_with_rows_and_after_zero_it_answers_at_once(self):
-        started = time.monotonic()
-        payload = self.bridge.live_transcript(0, wait=5, gen="0", approval="")
-        self.assertLess(time.monotonic() - started, 0.5)
+        with self.never_holds():
+            payload = self.bridge.live_transcript(0, wait=5, gen="0", approval="")
         self.assertEqual(len(payload["messages"]), 120)
 
     def test_without_wait_it_answers_at_once(self):
-        started = time.monotonic()
-        self.bridge.live_transcript(150)
-        self.assertLess(time.monotonic() - started, 0.2)
+        with self.never_holds():
+            self.bridge.live_transcript(150)
 
     def test_load_earlier_pages_back_until_the_start(self):
         first = self.bridge.live_transcript(0)

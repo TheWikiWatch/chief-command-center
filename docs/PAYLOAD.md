@@ -13,10 +13,10 @@ Measured 2026-10-02 on the payload built from `hermes/pin.json` (Hermes 2026.9.2
 | `tools/uv`, `ripgrep` | 52 MB | 52 MB |
 | `venv` (Python packages) | 649 MB | 649 MB |
 | `hermes-agent` | 128 MB | 128 MB (minus `__pycache__`) |
-| `uv-cache` (the builder's download cache) | 939 MB | never shipped |
+| `uv-cache` (the builder's download cache; one file, `uv-cache.hpkg`, since Hermes 1.0) | 939 MB to 1.8 GB | never shipped |
 | **Total** | **2.9 GB** | **about 1.8 GB** |
 
-`apps/desktop/electron-builder.config.cjs` holds the exclusions. Compiled Python isn't shipped either: the app compiles it once into `<data>\pycache` (`PYTHONPYCACHEPREFIX`).
+`apps/desktop/electron-builder.config.cjs` holds the exclusions. Releases 0.1.57 to 0.1.62 shipped `uv-cache.hpkg` by mistake (601 MB of 0.1.62's 1,358 MB download); `scripts/release.mjs` now stops when a package is more than a tenth larger than the one before it. Compiled Python isn't shipped either: the app compiles it once into `<data>\pycache` (`PYTHONPYCACHEPREFIX`).
 
 ## Python extras (`packaging/payload/selection.json`)
 

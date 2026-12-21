@@ -52,13 +52,13 @@ module.exports = {
       }
     : {}),
   extraResources: [
-    // Left out: the offline uv cache, bytecode caches, the builder's lock and its leftover .build-* work folders, and
+    // Left out: the offline uv cache (a folder, or one file since Hermes 1.0: 601 MB of the download), bytecode caches, the builder's lock and its leftover .build-* work folders, and
     // from ffmpeg its player (ffplay, 158 MB: only Hermes's command-line voice mode falls back to it; the app plays
     // speech in the dashboard) and its HTML docs. docs/PAYLOAD.md has the measurements and what else could go.
     {
       from: payload,
       to: "payload",
-      filter: ["**/*", "!uv-cache/**", "!**/__pycache__/**", "!payload.prepare.lock", "!.build-*/**", "!tools/ffmpeg-*/bin/ffplay.exe", "!tools/ffmpeg-*/doc/**"],
+      filter: ["**/*", "!uv-cache/**", "!uv-cache.hpkg", "!**/__pycache__/**", "!payload.prepare.lock", "!.build-*/**", "!tools/ffmpeg-*/bin/ffplay.exe", "!tools/ffmpeg-*/doc/**"],
     },
     // electron-builder silently skips dot-folders and node_modules inside a resource folder, so the
     // standalone server's own `.next` and `node_modules` are listed explicitly.

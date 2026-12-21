@@ -306,7 +306,7 @@ class SignalFanOutTests(unittest.TestCase):
         changes.bump("before")
         t0 = time.monotonic()
         self.assertEqual(changes.wait(old, 5.0), old + 1)
-        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertLess(time.monotonic() - t0, 2.5, "it waited (5 s) instead of answering")
         self.assertEqual(changes.wait(old + 1, 0), old + 1, "a zero timeout never blocks")
 
 

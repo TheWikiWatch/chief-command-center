@@ -60,7 +60,8 @@ it("a go-back's download is part of it: its failure still shows in the Go back r
   // Once, in the Go back row: the Updates line says only that going back didn't finish.
   expect(screen.getAllByText(/has to be downloaded first/)).toHaveLength(1);
   expect(screen.getByText(/Going back to 1\.0\.0 didn't finish/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  // The button comes back once the row is idle again, a moment after the alert.
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
   expect(shell.prepare).not.toHaveBeenCalled();
 });
 

@@ -639,3 +639,13 @@ A queued delivery can still succeed or fail. Test both transitions and stop poll
 - The update card's going-back backup text depends on `preparing.older` and `current` from the shell; an older shell doesn't send them, so the card falls back to the forward text.
 - The updater's error state doesn't say which action failed. The web tells a failed go-back from a failed update by remembering the go-back it started (`update-card.tsx` `startGoBack`) or by finding the error's release in `rollbackOptions()`. If the desktop adds an `action` field, switch to it.
 - `restore.apply` swaps folders with `_replace_patiently`: a PermissionError (a file still open in the unpacked folder) is retried for about 181 s in all (`_RENAME_WAITS`), silently. The app ends an engine call after 10 minutes without output (`IDLE_MS`, python.ts); keep the waits well under that.
+
+## What the package carries, and tests under load (2026-12-21)
+
+- **Hermes's build leaves its download cache in the payload**, as the folder `uv-cache` before 1.0 and as the single file
+  `uv-cache.hpkg` since. The package filter names both (`scripts/tests/package-size.test.mjs`). A later Hermes may rename
+  it again: the release's 10% growth limit is what catches that. Hermes runs without it (`pm/packages.py` downloads).
+- **Checks run side by side**, so a test that asserts "answered within 0.2 s" fails on a busy PC. Assert the thing itself
+  (the wait was never entered: `LivePathTests.never_holds`), or leave a margin close to the full timeout.
+- **The contract that runs two threads at once** needs model turns long enough to overlap on a slow runner: the fake
+  model's `LONGWORK` marker holds each step three times as long.

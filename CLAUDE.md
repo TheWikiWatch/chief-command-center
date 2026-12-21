@@ -23,7 +23,8 @@ This PC's paths and the owner's live install are in `CLAUDE.local.md` (git-ignor
 - **Never touch the live install** while developing (see `CLAUDE.local.md`). Test against a throwaway home on its
   own ports. Never run `hermes gateway stop`: it stops every gateway on the machine.
 - **Secrets** stay out of the renderer, logs and URLs. The signing password must never appear in a log.
-- **Checks:** `npm run check` (web typecheck + tests, desktop tests, Python tests, privacy) before every commit.
+- **Checks:** `npm run check` (web typecheck + tests, desktop tests, Python tests, privacy) before every commit. Up to
+  four run side by side (`--serial`: one at a time), so a test must never depend on how fast the PC is.
 - **Write it down:** a user-visible change gets a `docs/PROGRESS.md` entry; a new trap gets a line in
   `docs/FRAGILE_SEAMS.md`.
 
@@ -53,7 +54,8 @@ dashboard, runs the Electron smoke test on a throwaway data folder (`npm run smo
 builds and self-tests the update helper and builds the signed package (about 5 minutes), verifies the signature, checks that the password didn't reach
 the log, writes the signed release manifest, uploads it as a draft release, commits, tags and pushes the version, then
 makes the draft live. A failure before the push puts the version files back and deletes the draft. `--no-publish`
-builds everything without publishing or moving the committed version (`--skip-checks` works only with it). It reads this PC's paths from `release.local.json` (git-ignored; see
+builds everything without publishing or moving the committed version (`--skip-checks` works only with it). A package more than 10% larger than the last one stops the release
+(`--allow-growth` when that's meant). It reads this PC's paths from `release.local.json` (git-ignored; see
 `release.local.example.json`).
 
 Testers see the notes on the update card. The app backs up their data before the first start on a new Hermes.

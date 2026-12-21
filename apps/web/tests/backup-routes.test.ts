@@ -6,6 +6,9 @@ import path from "node:path";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+// Each test starts the engine several times: 7 s in all on an idle PC, several times that while a release builds.
+vi.setConfig({ testTimeout: 90_000 });
+
 const tmp = mkdtempSync(path.join(tmpdir(), "chief-backup-route-"));
 const home = path.join(tmp, "hermes");
 const vault = path.join(tmp, "Second Brain");
@@ -90,7 +93,8 @@ it("does nothing until a folder is chosen, then backs up, lists, inspects and sc
   await new Promise((r) => setTimeout(r, 1100));
   await call("POST", "run", { parts: "setup", passphrase: "long enough passphrase" });
   const secret = await waitForJob();
-  expect(secret.result?.encrypted).toBe(true);
+  // The whole job in the message: a missing Python package or a full disk is named, not "undefined is not true".
+  expect(secret, JSON.stringify(secret)).toMatchObject({ state: "done", result: { encrypted: true } });
   expect(readFileSync(path.join(appData, "settings.json"), "utf8")).not.toContain("long enough passphrase");
   expect((await call("POST", "inspect", { file: secret.result!.path })).body).toMatchObject({ ok: true, needs_passphrase: true });
   expect((await call("POST", "inspect", { file: secret.result!.path, passphrase: "wrong one" })).body).toMatchObject({ ok: false, code: "passphrase" });

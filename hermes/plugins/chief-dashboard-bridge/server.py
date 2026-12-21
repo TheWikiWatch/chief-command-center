@@ -821,6 +821,10 @@ class BridgeServer:
             command = {"stop": "/stop", "retry": "/retry", "discard": "/discard", "model_reset": "/model reset"}.get(action) or f"/queue {text}"
         try:
             accepted = _queue_inbound(cc, command, chat_id=chat)
+        except TimeoutError:
+            # The gateway was too busy to answer in time and may still take it, so "failed" would invite a second copy.
+            logger.warning("command_center control indeterminate: %s", action)
+            return delivery.uncertain()
         except Exception as exc:
             logger.warning("command_center control failed: %s", type(exc).__name__)
             return {"ok": False, "error": "Command Center send failed."}

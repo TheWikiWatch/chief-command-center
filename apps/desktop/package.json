@@ -8,8 +8,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "npm run build && electron .",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "check": "tsc -p tsconfig.json --noEmit && vitest run",
+    "check": "npm run typecheck && npm test",
     "build:updater": "node scripts/build-updater.mjs",
     "dist:msix": "npm run build && npm run build:updater && electron-builder --config electron-builder.config.cjs --win appx --publish never"
   },

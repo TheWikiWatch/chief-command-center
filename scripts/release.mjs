@@ -24,12 +24,13 @@
 // This PC's locations (build folder, signing files, releases repository) are in release.local.json at the repo
 // root, which is git-ignored; see release.local.example.json.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
 import { lineEndingProblem } from "./line-endings.mjs";
+import { growth, previousPackage } from "./package-size.mjs";
 import { slimEnv } from "./slim-env.mjs";
 
 const repo = path.resolve(import.meta.dirname, "..");
@@ -257,6 +258,9 @@ if (readFileSync(buildLog, "utf8").includes(password)) fail(`The signing passwor
 
 const built = path.join(local.releaseDir, `Chief Command Center ${version}.appx`);
 if (!existsSync(built)) fail(`The build finished but ${built} isn't there.`);
+const before = previousPackage(local.releasesDir, version);
+const grown = before && !flag("allow-growth") ? growth(statSync(built).size, before) : "";
+if (grown) fail(grown);
 step("Verifying the package signature…");
 run(local.signtool, ["verify", "/pa", built], { capture: true, what: "signtool verify" });
 

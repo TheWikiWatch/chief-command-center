@@ -1,5 +1,14 @@
 # Progress
 
+## 2026-12-21 · Unreleased (0.1.64, stage 1: release health)
+
+The download is about 600 MB smaller: Hermes's build cache (`uv-cache.hpkg`) had been shipping inside every package since 0.1.57 and is left out again. A release now stops if its package is more than 10% larger than the last one (`--allow-growth` when that's meant).
+
+A retry, a stop or a message for later that the gateway was too busy to confirm is now called unconfirmed, not failed: it may still arrive, and "failed" invited sending it twice.
+
+`npm run check` runs its independent checks side by side and reports every failure, not just the first. Three bridge tests no longer depend on how fast the PC is, the two-threads contract gives its turns time to overlap, and the encrypted-backup test prints the job's own error when it fails. The plan for this round is `docs/PLAN-2026-12-21-home-look-speed-hermes-108.md`.
+
+
 ## 2026-12-14 · Unreleased (0.1.63)
 
 Role-pack helpers now have an owner-confirmed None / Read / Write Second Brain access control in their helper drawer (`POST /fleet/vault` -> `role_packs.set_vault_access`), requiring an explicit confirmation click stating plainly what the helper will be able to do and keeping `vault_guard` and `terminal` lock-out immediately synchronized both ways (lowering takes effect at once; no LLM tool can change access; pre-0.1.59 helpers stay untouched). Setting up Second Brain when helpers were minted earlier never auto-grants access: it shows one confirmation card listing each waiting helper with changeable per-helper levels and a **Not now** option.
