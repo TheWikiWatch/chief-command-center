@@ -68,7 +68,8 @@ import { focusComposer, isTyping, openVoiceMode, setDraft } from "@/lib/app-even
 import { matchShortcut } from "@/lib/shortcuts";
 import { openSettings as openSettingsAt, openTeam } from "@/lib/settings-nav";
 import { threadsApi, type ChatThread } from "@/lib/threads-client";
-import { desktop } from "@/lib/desktop";
+import { desktop, type EngineState } from "@/lib/desktop";
+import { setOpening, useOpening } from "@/lib/opening";
 import { openInVault, vaultSearch } from "@/lib/vault-client";
 import { toggleFullscreen } from "@/lib/use-fullscreen";
 import { SETTINGS_PAGES } from "@/components/settings/pages";
@@ -304,9 +305,34 @@ export function CommandShell() {
     };
   }, []);
 
+  // The desktop window can open before Chief answers. Until its first answer this isn't connected, whatever the first
+  // few pings would allow for: the header says "Starting", and a message waits instead of failing.
+  const opening = useOpening();
+  useEffect(() => {
+    const d = desktop();
+    if (!d?.onEngine) return;
+    const apply = (next: EngineState) => {
+      const state = next.external ? "" : next.gateway.state;
+      if (state === "starting" && !lastSnapAt.current) {
+        setOpening(true);
+        setConnected(false);
+      } else if (state === "backoff" || state === "failed") setOpening(false); // an outage: the usual words
+    };
+    void d.engine?.().then(apply, () => undefined);
+    const off = d.onEngine(apply);
+    return () => {
+      off?.();
+      setOpening(false);
+    };
+  }, []);
+  useEffect(() => {
+    if (connected) setOpening(false);
+  }, [connected]);
+
   // Outage signature (VISUAL-OVERHAUL §3.2): the shell dims while the chief is unreachable; recovery says so.
   const wasOffline = useRef(false);
   useEffect(() => {
+    if (opening) return;
     if (!connected && !authFailed) {
       if (!wasOffline.current) fx("connection", "lost");
       wasOffline.current = true;
@@ -317,7 +343,7 @@ export function CommandShell() {
       fx("connection", "back");
       showToast({ id: "connection", title: "Back online", body: `${assistantName()}'s gateway is answering again`, tone: "ok", icon: "wifi" });
     }
-  }, [connected, authFailed]);
+  }, [connected, authFailed, opening]);
 
   // With the live channel up, the bridge says when anything changes: the ping only confirms the link now and
   // then (and when the channel drops or returns, never on each change: a streamed reply makes one every frame), and
@@ -697,7 +723,7 @@ export function CommandShell() {
     </>
   );
 
-  const offline = !connected && !authFailed;
+  const offline = !connected && !authFailed && !opening;
   const dim = `transition-[filter] duration-600 ease-enter ${offline ? "filter-[saturate(.55)_brightness(.85)]" : ""}`;
   const sheets = (
     <>

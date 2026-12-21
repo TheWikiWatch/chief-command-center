@@ -8,6 +8,7 @@ import { EmojiPicker } from "@/components/emoji-picker";
 import { ArrowUpIcon, ClockIcon, FileIcon, FilmIcon, ImageIcon, PaperclipIcon, PlusIcon, SmileIcon, SquareIcon, XIcon } from "@/components/icons";
 import { MicButton, type MicStatus } from "@/components/mic-button";
 import { useAssistantName } from "@/lib/identity";
+import { useOpening } from "@/lib/opening";
 import { SPRING } from "@/lib/motion";
 import { FOCUS_COMPOSER_EVENT } from "@/lib/app-events";
 
@@ -65,6 +66,7 @@ export function Composer({
   onMicStream?: (stream: MediaStream | null) => void;
 }) {
   const assistant = useAssistantName();
+  const opening = useOpening();
   const field = useRef<HTMLTextAreaElement>(null);
   // "/" and the command palette put the cursor here (lib/app-events.ts).
   useEffect(() => {
@@ -116,7 +118,7 @@ export function Composer({
         ? `Add to what ${assistant} is doing…`
         : `Message ${assistant}`
     : offline
-      ? `${assistant} is offline. Messages wait and go when they're back.`
+      ? `${assistant} is ${opening ? "starting" : "offline"}. Messages wait and go when they're ${opening ? "ready" : "back"}.`
       : `Can't connect to ${assistant}. Open Connection status.`;
 
   useEffect(() => {

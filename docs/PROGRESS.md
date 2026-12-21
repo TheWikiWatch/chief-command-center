@@ -22,7 +22,7 @@ About 9,000 lines that never shipped (a second updater for moving one install be
 
 ## 2026-12-21 · Unreleased (0.1.64, stage 4: a lighter dashboard, a quicker start)
 
-- **The window opens on the dashboard while Chief is still starting** (on a version that has started well before): things as they were last time, with "Nova is starting" at the top, instead of the start screen for the half minute Hermes takes to load. If Chief doesn't start, the start screen comes back with the reason and Try again.
+- **The window opens on the dashboard while Chief is still starting** (on a version that has started well before): things as they were last time, with "Nova is starting" at the top, instead of the start screen for the half minute Hermes takes to load. If Chief doesn't start, the start screen comes back with the reason and Try again. Until its first answer the chat says "Starting…" and a message you send waits for it. In a test app the second start showed the dashboard in 1.4 seconds.
 - **The first start after an update no longer compiles Hermes again.** The package now carries its Python compiled (`apps/desktop/build/bytecode.cjs`); before, that first start took about a minute instead of half. The old compiled copies in the app's data folder are removed.
 - The Fleet asks much less of the PC: its light rays are drawn at the screen's own pixels at most (about 1 million, not 8), faces and the orbit run at 30 frames a second while everyone is idle and 60 while someone works or the cursor moves, and beams no longer force a page layout each frame.
 - Dragging the split between a page and the chat no longer renders the whole app at every step.

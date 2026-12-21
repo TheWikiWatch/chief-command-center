@@ -16,6 +16,7 @@ import { SPRING } from "@/lib/motion";
 import { shortcutText } from "@/lib/shortcuts";
 import { useSpeechLog, type SpeechLogEntry } from "@/lib/speech-log";
 import { useAssistantName } from "@/lib/identity";
+import { useOpening } from "@/lib/opening";
 
 export type LinkState = { connected: boolean; authFailed?: boolean };
 
@@ -50,17 +51,20 @@ const STARTED = typeof window === "undefined" ? 0 : Date.now();
 export function useLinkLabel({ connected, authFailed }: LinkState) {
   const entries = useHealthEntries();
   const now = useNow();
+  const opening = useOpening() && !connected;
   const verdict = summarizeHealth(entries, now, STARTED);
   const state = authFailed ? "auth" : !connected ? "down" : verdict.state;
   const label =
     state === "auth"
       ? "Can't sign in"
       : state === "down"
-        ? "Reconnecting…"
+        ? opening
+          ? "Starting…"
+          : "Reconnecting…"
         : state === "degraded" && verdict.worst
           ? `${verdict.worst.label} ${verdict.worst.error && (verdict.worst.failures ?? 2) >= 2 ? "not loading" : `${Math.floor(verdict.ageMs / 1000)}s behind`}`
           : "";
-  const text = state === "degraded" ? "text-warn" : "text-danger";
+  const text = state === "degraded" ? "text-warn" : opening ? "text-fg-2" : "text-danger";
   return { state, label, text };
 }
 
@@ -70,7 +74,8 @@ export function useLinkLabel({ connected, authFailed }: LinkState) {
  */
 export function ConnectionDot({ connected, authFailed, onOpen, quiet = false }: LinkState & { onOpen?: () => void; quiet?: boolean }) {
   const { state, label, text } = useLinkLabel({ connected, authFailed });
-  const color = state === "ok" ? "bg-ok" : state === "degraded" ? "bg-warn" : "bg-danger";
+  const opening = useOpening();
+  const color = state === "ok" ? "bg-ok" : state === "degraded" || (state === "down" && opening) ? "bg-warn" : "bg-danger";
   return (
     <Tip label={label ? `${label} · show status` : "Connection status"}>
       <button

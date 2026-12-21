@@ -16,6 +16,7 @@ import { EASE } from "@/lib/motion";
 import { shortcutText } from "@/lib/shortcuts";
 import type { Person } from "@/lib/types";
 import { useAssistantName } from "@/lib/identity";
+import { useOpening } from "@/lib/opening";
 
 // The phone header's menu (Base UI) loads with the phone header, not with the first screen.
 // The header's row must end before its padding: in the desktop app that padding is where Windows draws minimize,
@@ -149,13 +150,14 @@ export function ChatHeader({
   const speakingish = mood === "speaking" || mood === "paused";
   // On the phone the connection dot stays small; what it would say shows on the status line instead.
   const link = useLinkLabel({ connected, authFailed });
+  const opening = useOpening();
   const linkLine = compact && link.label && (mood === "online" || mood === "offline") ? { text: link.label, tone: link.text } : null;
   // The phone's status line leads with a small presence dot, the colour of the connection dot elsewhere.
   const presence =
     compact && !status && (mood === "online" || mood === "offline")
       ? mood === "online" && link.state === "ok"
         ? "bg-ok shadow-[0_0_6px_rgb(var(--c-ok)/0.55)]"
-        : link.state === "degraded"
+        : link.state === "degraded" || opening
           ? "bg-warn"
           : "bg-danger"
       : "";
@@ -174,7 +176,7 @@ export function ChatHeader({
             : mood === "thinking"
               ? { text: "Thinking…", tone: "text-fg-2", timer: thinkingFor >= 5 ? `${Math.floor(thinkingFor / 60)}:${String(thinkingFor % 60).padStart(2, "0")}` : "" }
               : mood === "offline"
-                ? { text: "Offline", tone: "text-fg-3" }
+                ? { text: opening ? "Starting…" : "Offline", tone: "text-fg-3" }
                 : { text: voiceLabel || "Online", tone: "text-fg-3" });
 
   return (

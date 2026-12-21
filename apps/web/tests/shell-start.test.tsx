@@ -1,13 +1,15 @@
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { CommandShell } from "@/components/command-shell";
+import { useLinkLabel } from "@/components/connection-status";
 import { currentChatThread, setChatThread } from "@/lib/chat-thread";
+import type { EngineState } from "@/lib/desktop";
 
 /* Review A2: the shell starts on what this device remembers, with no first frame of the defaults. */
 
-const shell = vi.hoisted(() => ({ phone: false, chats: [] as string[] }));
+const shell = vi.hoisted(() => ({ phone: false, chats: [] as string[], answering: true }));
 vi.mock("@/lib/use-phone-shell", () => ({ usePhoneShell: () => shell.phone }));
 // Vitest resolves the package's server build (its edge-light export), where panels never lay out; the app runs this one.
 vi.mock("react-resizable-panels", () =>
@@ -15,12 +17,18 @@ vi.mock("react-resizable-panels", () =>
 );
 vi.mock("@/components/chief-chat", () => ({
   // Records the thread each chat mounted with, as the real one reads it (once, as it first renders).
-  ChiefChat: () => {
+  ChiefChat: ({ connected }: { connected: boolean }) => {
     const [thread] = useState(() => {
       shell.chats.push(currentChatThread());
       return currentChatThread();
     });
-    return <div>Chat in {thread}</div>;
+    const link = useLinkLabel({ connected });
+    return (
+      <div>
+        <p>Chat in {thread}</p>
+        <p>Link: {link.label || "ok"}</p>
+      </div>
+    );
   },
 }));
 vi.mock("@/components/today-pane", () => ({ TodayPane: () => <div>Today contents</div> }));
@@ -30,17 +38,39 @@ vi.mock("@/components/look-drawer", () => ({ LookDrawer: () => null }));
 vi.mock("@/components/settings-panel", () => ({ SettingsPanel: () => null }));
 vi.mock("@/lib/bridge", () => ({
   subscribeBridge: () => () => {},
-  fetchHealth: async () => ({ ok: true }),
-  fetchSnapshot: async () => ({ ok: true, roster: [] }),
+  fetchHealth: async () => ({ ok: shell.answering }),
+  fetchSnapshot: async () => {
+    if (!shell.answering) throw new Error("no answer");
+    return { ok: true, roster: [] };
+  },
   fetchApprovals: async () => ({ ok: true, approval: null }),
 }));
 
 beforeEach(() => {
   localStorage.clear();
   shell.chats = [];
+  shell.answering = true;
   setChatThread("main");
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  delete (window as unknown as { chiefDesktop?: unknown }).chiefDesktop;
+});
+
+it("a window that opens before Chief answers says so at once, and calls it an outage only if the start fails", async () => {
+  shell.answering = false;
+  let tell: (s: EngineState) => void = () => {};
+  const engine = (state: EngineState["gateway"]["state"]): EngineState => ({
+    gateway: { state, detail: "", retryInMs: 0 },
+    web: { state: "running", detail: "", retryInMs: 0 },
+    external: false,
+  });
+  Object.assign(window, { chiefDesktop: { engine: async () => engine("starting"), onEngine: (fn: typeof tell) => ((tell = fn), () => {}) } });
+  render(<CommandShell />);
+  expect(await screen.findByText("Link: Starting…")).toBeInTheDocument();
+  act(() => tell(engine("backoff")));
+  expect(await screen.findByText("Link: Reconnecting…")).toBeInTheDocument();
+});
 
 it("the chat mounts once, on the saved thread, and the phone opens on the saved tab", async () => {
   shell.phone = true;
