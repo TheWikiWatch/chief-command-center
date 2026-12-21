@@ -27,23 +27,21 @@ new file mode 100644
 diff --git a/cron/scheduler.py b/cron/scheduler.py
 --- a/cron/scheduler.py
 +++ b/cron/scheduler.py
-@@ -2430,9 +2430,14 @@
-     if owner_execution is not None and owner_execution[2:] != (job['id'], execution_id):
+@@ -2391,8 +2391,13 @@
          owner_execution = None
-     from cron.scheduler_authority import job_executes_in_gateway, run_canonical_job
+     from cron.scheduler_authority import job_executes_in_gateway
+     from cron.scheduler_pregate import owner_prepared, pregate_and_submit
 +    sibling = False
-     if job_executes_in_gateway(job) and owner_execution is None:
--        return run_canonical_job(job, extra_prompt=extra_prompt, cancel_event=cancel_event,
--                                 execution_id=execution_id)
+     if job_executes_in_gateway(job) and owner_execution is None:  # gates first: a suppressed tick admits nothing
+-        return pregate_and_submit(job, extra_prompt=extra_prompt, cancel_event=cancel_event, execution_id=execution_id)
 +        from cron._chief_standalone import runs_here
 +        from hermes_constants import get_hermes_home
 +        sibling = runs_here(get_hermes_home())
 +        if not sibling:
-+            return run_canonical_job(job, extra_prompt=extra_prompt, cancel_event=cancel_event,
-+                                     execution_id=execution_id)
++            return pregate_and_submit(job, extra_prompt=extra_prompt, cancel_event=cancel_event, execution_id=execution_id)
      job_id = job["id"]
      job_name = str(job.get("name") or job.get("prompt") or job_id or "cron job")
-
+ 
 @@ -2469,6 +2474,8 @@
 
          # Open state.db only after every early-return gate has passed.

@@ -1,8 +1,8 @@
 {
   "upstream": "https://github.com/NousResearch/hermes-agent.git",
-  "commit": "0d1146454c1f98757ec420f14ab480c29dc8367e",
-  "baseVersion": "1.0.3",
-  "note": "upstream 1.0.3 for the ordinary desktop launch (compatibility suite and Windows rehearsal required before release)",
+  "commit": "a6a705983d77be85fa50121eb5f7768f4f6c321d",
+  "baseVersion": "1.0.8",
+  "note": "upstream 1.0.8 for the ordinary desktop launch (compatibility suite and Windows rehearsal required before release)",
   "patches": [
     {
       "file": "0002-windows-dm-profile.patch",
@@ -27,7 +27,7 @@
     },
     {
       "file": "0008-preserve-delegation-budget.patch",
-      "why": "Keep bounded delegation, concurrency and five-minute cache defaults during migration. Reject ambiguous or unbounded child budgets."
+      "why": "Keep bounded delegation, concurrency and five-minute cache defaults during migration. Reject ambiguous or unbounded child budgets. Keep the goal budget at 20 turns and plugin code from updating itself (upstream 1.0.8: 250, and on by default)."
     },
     {
       "file": "0010-versioned-npm-copies.patch",

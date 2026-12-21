@@ -1,14 +1,65 @@
+diff --git a/agent/agent_init.py b/agent/agent_init.py
+index 500708a..8c89fa2 100644
+--- a/agent/agent_init.py
++++ b/agent/agent_init.py
+@@ -1383,7 +1383,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
+         codex_responses_native=responses_native,
+         codex_responses_compact_threshold=compact_threshold,
+         idle_compact_after_seconds=idle_compact_after_seconds,
+-        prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
++        prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=False),
+     )
+ 
+ 
+diff --git a/agent/subagents/config.py b/agent/subagents/config.py
+index a77e185..8cb4482 100644
+--- a/agent/subagents/config.py
++++ b/agent/subagents/config.py
+@@ -7,7 +7,7 @@ from contextlib import contextmanager
+ from contextvars import ContextVar
+ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
+ from utils import base_url_hostname, is_truthy_value, same_base_url_origin
+-from hermes_cli.config import resolve_turn_limit
++from hermes_cli.config import FailedConfigRead, TURN_LIMIT_UNLIMITED
+ from hermes_cli.fallback_config import scoped_fallback_chain
+ 
+ logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
+@@ -73,10 +73,19 @@ def _warn_once(flag_name: str, message: str, *args: Any) -> None:
+         logger.warning(message, *args)
+ 
+ def _get_max_iterations() -> int:
+-    """delegation.max_iterations, parsed exactly like agent.max_turns: unset/null/0/-1/"unlimited" mean no cap
+-    (``TURN_LIMIT_UNLIMITED``), a positive int caps each child. A finite default truncated long delegated work
+-    mid-task; ``child_timeout_seconds`` and the heartbeat staleness monitor stop a stuck child instead."""
+-    return resolve_turn_limit(_load_config().get("max_iterations"))
++    """Chief: preserve a positive finite budget and never infer unlimited from legacy values."""
++    from hermes_cli.config import load_config_readonly
++
++    config = load_config_readonly()
++    if isinstance(config, FailedConfigRead):
++        raise ValueError("Cannot verify the delegated iteration budget. Check config.yaml.")
++    policy = config.get("delegation", {})
++    limit = policy.get("max_iterations", 250) if isinstance(policy, dict) else None
++    if isinstance(limit, str) and limit.strip().isascii() and limit.strip().isdecimal():
++        limit = int(limit)
++    if type(limit) is not int or not 0 < limit < TURN_LIMIT_UNLIMITED:
++        raise ValueError("Chief requires a finite positive delegation.max_iterations before delegating.")
++    return limit
+ 
+ def _get_oneshot_max_children() -> int:
+     """delegation.oneshot_max_children (total children per finite one-shot session; 0 = unlimited)."""
+diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
+index 26af08c..530806c 100644
 --- a/hermes_cli/config_defaults.py
 +++ b/hermes_cli/config_defaults.py
-@@ -680,13 +680,13 @@
+@@ -674,13 +674,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
          # threshold × target_ratio; honors the same cooldown/anti-thrash/lock guards. Example: 1800 = 30 min.
          "idle_compact_after_seconds": 0,
          # Write the next summary in the background near the trigger (false: write each one when compaction runs).
 -        "prepare_ahead": True,
--    },
--    # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
 +        "prepare_ahead": False,  # Chief preserves opt-in background model calls.
-+    },
+     },
+-    # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
 +    # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" | "5m" (Chief default) | "1h"
      # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,
      # oneshot, webhook, kanban, api_server, tool, batch, curator); falsy ("off", null, ...) disables caching.
@@ -18,7 +69,7 @@
      # OpenRouter settings. response_cache: X-OpenRouter-Cache header — identical requests return
      # cached responses at zero billing; independent of Anthropic prompt caching. response_cache_ttl:
      # seconds (1-86400), only used when response_cache is on. min_coding_score (0.0-1.0):
-@@ -1304,8 +1304,8 @@
+@@ -1298,8 +1298,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
          "compression_threshold_tokens": 0,
          # Narrowed child toolsets keep the parent's MCP toolsets (toolsets=["web"] keeps MCP); false = strict
          "inherit_mcp_toolsets": True,
@@ -29,7 +80,18 @@
          # Hard per-summary char ceiling on subagent results, layered on the dynamic budget (each
          # summary is sized to the parent's remaining context headroom; trimmed text spills to
          # ~/.hermes/cache/delegation/ with a head+tail window + read_file offset footer, nothing
-@@ -1382,7 +1382,7 @@
+@@ -1343,8 +1343,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
+     # exhausted, or paused. Judge failures fail OPEN; the budget is the backstop.
+     "goals": {
+         # Max continuation turns before auto-pause (/goal resume) — guards against judge false
+-        # negatives and unbounded spend.
+-        "max_turns": 250,
++        # negatives and unbounded spend. Chief keeps the old budget (upstream: 250).
++        "max_turns": 20,
+     },
+     # Loops — /loop re-runs a prompt or slash command on a cadence in-session. Fixed interval fires
+     # on the user's clock; self-paced (no interval) starts at the floor and backs off exponentially
+@@ -1376,7 +1376,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
          "presets": {
              "default": {
                  "reference_models": [
@@ -38,31 +100,31 @@
                      {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"},
                  ],
                  "aggregator": {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
---- a/hermes_cli/moa_config.py
-+++ b/hermes_cli/moa_config.py
-@@ -12,7 +12,7 @@
- DEFAULT_MOA_PRESET_NAME = "default"
- 
- DEFAULT_MOA_REFERENCE_MODELS: list[dict[str, str]] = [
--    {"provider": "openai-codex", "model": "gpt-6.1-sol"},
-+    {"provider": "openai-codex", "model": "gpt-5.5"},
-     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"}]
- 
- DEFAULT_MOA_AGGREGATOR: dict[str, str] = {
+@@ -1662,7 +1662,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
+         "auto_update_check_hours": 24,
+         # Unattended apply, on by default (off: `hermes plugins auto-update off` / Desktop's Plugins
+         # tab). Same scan/consent pipeline as the manual update; anything needing consent is skipped.
+-        "auto_apply": True,
++        "auto_apply": False,  # Chief: the app ships what it tested; plugin code never changes by itself.
+         # Where third-party Python plugins run. in_process: imported into Hermes (default).
+         # host: one plugin-host process per profile runs them and they reach Hermes only through
+         # ctx (a crashing or hanging plugin takes down its host, which restarts; Hermes keeps
+diff --git a/hermes_cli/config_migrations.py b/hermes_cli/config_migrations.py
+index 5198bf2..03d39a0 100644
 --- a/hermes_cli/config_migrations.py
 +++ b/hermes_cli/config_migrations.py
-@@ -943,6 +943,10 @@
-     _record(results, quiet, "voice.voice_chat_mode=chained (kept; new configs default to auto)",
-             "  ✓ Kept chained voice chat (voice.voice_chat_mode: chained). New installs pick a live "
-             "voice engine automatically; set voice.voice_chat_mode: auto to opt in.")
-+
-+
+@@ -1104,6 +1104,10 @@ def pending_lsp_defaults(doc: dict[str, Any]) -> dict[str, Any]:
+     return {key: new for key, old, new, *_ in _LSP_DEFAULTS if lsp.get(key) == old}
+ 
+ 
 +def _keep_chief_policy(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
 +    """Retain finite budgets and prior selections. No catalog auto-install or advisor substitution."""
- 
- 
++
++
  MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
-@@ -996,24 +1000,8 @@
+     (12, _migrate_to_12),
+     (13, _migrate_to_13),
+@@ -1155,24 +1159,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
              "instead of the raw output dump. Set "
              "display.background_process_notifications: all to restore "
              "the old behavior."))),
@@ -89,7 +151,7 @@
      (38, _migrate_to_38),
      (39, _migrate_to_39),
      # 39 → 40: model_catalog.ttl_hours → ttl_minutes (default 20). Only the OLD default
-@@ -1088,21 +1076,10 @@
+@@ -1247,21 +1235,10 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
          section="agent", key="clarify_timeout", old=3600, new=90,
          added="agent.clarify_timeout=90",
          message="  ✓ Lowered agent.clarify_timeout from 3600 to 90 seconds (unanswered questions no longer hold the chat for an hour)")),
@@ -114,51 +176,17 @@
 +    (57, _keep_chief_policy),
      # 57 → 58: voice.voice_chat_mode defaults to "auto"; existing homes keep chained (see _migrate_to_58).
      (58, _migrate_to_58),
- )
---- a/agent/agent_init.py
-+++ b/agent/agent_init.py
-@@ -1386,7 +1386,7 @@
-         codex_responses_native=responses_native,
-         codex_responses_compact_threshold=compact_threshold,
-         idle_compact_after_seconds=idle_compact_after_seconds,
--        prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
-+        prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=False),
-     )
+     # 58 → 59: a saved deprecated GPT-Live default model follows gpt-live-1.1 (see _migrate_to_59).
+diff --git a/hermes_cli/moa_config.py b/hermes_cli/moa_config.py
+index 5fcdad3..e3e57da 100644
+--- a/hermes_cli/moa_config.py
++++ b/hermes_cli/moa_config.py
+@@ -20,7 +20,7 @@ def _coerce_bool(value: Any, default: bool = True) -> bool:
+ DEFAULT_MOA_PRESET_NAME = "default"
  
+ DEFAULT_MOA_REFERENCE_MODELS: list[dict[str, str]] = [
+-    {"provider": "openai-codex", "model": "gpt-6.1-sol"},
++    {"provider": "openai-codex", "model": "gpt-5.5"},
+     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"}]
  
-diff --git a/agent/subagents/config.py b/agent/subagents/config.py
---- a/agent/subagents/config.py
-+++ b/agent/subagents/config.py
-@@ -7,7 +7,7 @@
- from contextvars import ContextVar
- from typing import Any, Dict, Iterator, List, NamedTuple, Optional
- from utils import base_url_hostname, is_truthy_value
--from hermes_cli.config import resolve_turn_limit
-+from hermes_cli.config import FailedConfigRead, TURN_LIMIT_UNLIMITED
- from hermes_cli.fallback_config import scoped_fallback_chain
-
- logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
-@@ -73,10 +73,19 @@
-         logger.warning(message, *args)
-
- def _get_max_iterations() -> int:
--    """delegation.max_iterations, parsed exactly like agent.max_turns: unset/null/0/-1/"unlimited" mean no cap
--    (``TURN_LIMIT_UNLIMITED``), a positive int caps each child. A finite default truncated long delegated work
--    mid-task; ``child_timeout_seconds`` and the heartbeat staleness monitor stop a stuck child instead."""
--    return resolve_turn_limit(_load_config().get("max_iterations"))
-+    """Chief: preserve a positive finite budget and never infer unlimited from legacy values."""
-+    from hermes_cli.config import load_config_readonly
-+
-+    config = load_config_readonly()
-+    if isinstance(config, FailedConfigRead):
-+        raise ValueError("Cannot verify the delegated iteration budget. Check config.yaml.")
-+    policy = config.get("delegation", {})
-+    limit = policy.get("max_iterations", 250) if isinstance(policy, dict) else None
-+    if isinstance(limit, str) and limit.strip().isascii() and limit.strip().isdecimal():
-+        limit = int(limit)
-+    if type(limit) is not int or not 0 < limit < TURN_LIMIT_UNLIMITED:
-+        raise ValueError("Chief requires a finite positive delegation.max_iterations before delegating.")
-+    return limit
-
- def _get_oneshot_max_children() -> int:
-     """delegation.oneshot_max_children (total children per finite one-shot session; 0 = unlimited)."""
+ DEFAULT_MOA_AGGREGATOR: dict[str, str] = {
