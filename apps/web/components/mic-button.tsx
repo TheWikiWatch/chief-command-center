@@ -221,9 +221,9 @@ export function MicButton({
         listening
           ? cancelling
             ? "mic-rec scale-105 bg-fg-4 text-fg"
-            : "mic-rec scale-110 bg-accent text-white shadow-[0_0_0_5px_rgb(var(--c-accent)/0.22),0_0_24px_rgb(var(--c-accent)/0.45)]"
+            : "mic-rec scale-110 bg-accent-solid text-white shadow-[0_0_0_5px_rgb(var(--c-accent)/0.22),0_0_24px_rgb(var(--c-accent)/0.45)]"
           : state === "starting"
-            ? "scale-105 bg-accent/60 text-white"
+            ? "scale-105 bg-accent-solid/80 text-white"
             : "bg-fill-2 text-fg-2 hover:bg-fill-3 hover:text-fg active:scale-95"
       }`}
       aria-label={label}

@@ -431,7 +431,7 @@ Since 0.1.59 a mint also writes a record, `<root>/fleet/records/<id>.json` (`rol
 - **Routine pins are explicit model + provider.** Hermes's `pinned=True` reads the process's config, which is the
   chief's even for a bot's store. `failure_deliver: local` mutes alerts; the relay skips a muted bot routine's errors.
 - **The app's look is one file on the bridge** (`chief_app_look.json`), applied before paint from this device's copy
-  (the boot script in `app/layout.tsx`, which accepts only `--c-accent*` tokens of three numbers). Every white overlay
+  (the boot script in `app/layout.tsx`, which accepts only `--c-accent*` and `--night-accent*` tokens of three numbers). Every white overlay
   is `--c-ink` (white in dark, black in light): a new `rgb(255 255 255 / x)` or `bg-white/x` is a light-mode bug.
 - **Local models need patch 0006** for the folder and the pinned catalog. Without it the page still works but models
   go under Hermes's root on the system drive. Model downloads aren't hash-checked by Hermes (the engine is). The
@@ -649,3 +649,33 @@ A queued delivery can still succeed or fail. Test both transitions and stop poll
   (the wait was never entered: `LivePathTests.never_holds`), or leave a margin close to the full timeout.
 - **The contract that runs two threads at once** needs model turns long enough to overlap on a slow runner: the fake
   model's `LONGWORK` marker holds each step three times as long.
+
+## One accent for everything (2026-12-21)
+
+- **Colours are defined in `globals.css` only.** `workspace.css` once redefined them with its own teal, so the accent
+  picker changed half the app; `tests/contrast.test.ts` fails if it defines a token or a colour again.
+- **The start page, the title bar, the update window and the pairing page repeat the canvas and accent by hand** (they run
+  without the stylesheet): `apps/desktop/static/boot.html`, `guards.ts windowColors`, `updater-helper/PopupWindow.xaml(.cs)`,
+  `app/pair/route.ts`, `app/global-error.tsx`, `lib/app-look.ts CANVAS_HEX`, `lib/color.ts`. Change them together.
+- **The Fleet's sky is dark in light mode**, so it needs the dark accent there: `lib/app-look.ts pageTokens` also sets
+  `--night-accent*`, which `.orbit-night` reads.
+- **Streamdown's own `dark:` classes never apply** (Tailwind doesn't scan its package, and they'd follow Windows, not the
+  app). Code colours come from the `--shiki-dark` rule in `globals.css`.
+
+## Home (2026-12-21)
+
+- **Its id is still `today`** (saved place, notifications, jump list, feature flag, bridge routes). Only the label changed;
+  renaming the id would lose people's saved place and break links from older phones.
+- **"Nothing needs you" is a claim.** `lib/use-home-now.ts` says `stale` whenever the bridge or the thread list didn't
+  answer; keep any new source of "needs you" inside that rule.
+- **A streamed reply makes a live change every frame.** Anything it also touches wakes through `liveWakeEvery`
+  (`lib/live.ts`), never plain `liveWake`; the chat's own long-poll is the exception and must not be delayed.
+
+## Starting up (2026-12-21)
+
+- **The package's compiled Python is `unchecked-hash`:** Python never compares it with the source. Changing a `.py` inside
+  a packed app (never in the payload, whose caches are left out) does nothing until its `__pycache__` goes too.
+- **`PYTHONPYCACHEPREFIX` hides the package's compiled files.** With it set, Python looks only there, so
+  `runtime.ts pycacheEnv` sets it only for a build without `payload/bytecode.json`.
+- **The page can be open before Chief is** (`boot.ts openEarly`): the boot is still running and the version isn't counted
+  healthy yet. Anything that reloads the window at the end of a boot would throw away what the owner has started typing.

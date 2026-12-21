@@ -31,8 +31,8 @@ function subscribe(changed: () => void) {
 }
 
 const COLORS = {
-  dark: { canvas: "#09090B", fg: "#FAFAFA", fg2: "#A1A1AA", line: "#3F3F46" },
-  light: { canvas: "#F6F6F8", fg: "#18181B", fg2: "#484850", line: "rgb(0 0 0 / 0.2)" },
+  dark: { canvas: "#09101C", fg: "#EFF6FF", fg2: "#C2D2E6", line: "#3A5170" },
+  light: { canvas: "#EDF3F9", fg: "#152437", fg2: "#354C67", line: "rgb(19 58 98 / 0.26)" },
 };
 
 /** The last resort, when even the app's frame failed: plain styles, since the stylesheet may be what's missing. */

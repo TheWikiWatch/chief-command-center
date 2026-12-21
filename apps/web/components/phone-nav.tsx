@@ -2,31 +2,33 @@
 
 import { motion } from "motion/react";
 
-import { BookOpenIcon, ListChecksIcon, MessageCircleIcon, OrbitIcon, type IconProps } from "@/components/icons";
+import { BookOpenIcon, HouseIcon, MessageCircleIcon, OrbitIcon, type IconProps } from "@/components/icons";
 import { SPRING } from "@/lib/motion";
 
 export type PhoneTab = "chat" | "today" | "fleet" | "vault";
 
 export const PHONE_TABS: { id: PhoneTab; label: string; Icon: (p: IconProps) => React.ReactElement }[] = [
   { id: "chat", label: "Chat", Icon: MessageCircleIcon },
-  { id: "today", label: "Today", Icon: ListChecksIcon },
+  { id: "today", label: "Home", Icon: HouseIcon },
   { id: "fleet", label: "Fleet", Icon: OrbitIcon },
   { id: "vault", label: "Vault", Icon: BookOpenIcon },
 ];
 
 /**
  * Floating glass tab bar (VISUAL-OVERHAUL §5 #1). The pill slides between tabs; Chat carries the approval
- * badge, Fleet a quiet dot for fleet flags not yet looked at.
+ * badge, Home how many things need you, Fleet a quiet dot for fleet flags not yet looked at.
  */
 export function PhoneNav({
   tab,
   approvalPending = false,
   fleetFlags = 0,
+  needs = 0,
   onChange,
 }: {
   tab: PhoneTab;
   approvalPending?: boolean;
   fleetFlags?: number;
+  needs?: number;
   onChange: (next: PhoneTab) => void;
 }) {
   return (
@@ -65,10 +67,14 @@ export function PhoneNav({
                     <span className="relative h-3 w-3 rounded-full border-2 border-canvas bg-warn" />
                   </span>
                 ) : null}
+                {id === "today" && needs ? (
+                  <span aria-hidden="true" className="absolute -right-2.5 -top-1.5 grid h-4.5 min-w-4.5 place-items-center rounded-full border-2 border-canvas bg-warn px-1 text-micro font-semibold leading-none tabular text-canvas">{needs > 9 ? "9+" : needs}</span>
+                ) : null}
                 {flagDot ? <span className="absolute -right-1 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-canvas bg-warn" aria-hidden="true" /> : null}
               </motion.span>
               <span className="relative">{label}</span>
               {badge ? <span className="sr-only">Approval pending</span> : null}
+              {id === "today" && needs ? <span className="sr-only">{needs} {needs === 1 ? "needs" : "need"} you</span> : null}
               {flagDot ? <span className="sr-only">{fleetFlags} fleet {fleetFlags === 1 ? "flag" : "flags"} to look at</span> : null}
             </button>
           );

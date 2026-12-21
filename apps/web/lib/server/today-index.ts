@@ -293,10 +293,13 @@ function card(task: ParsedTask, column: string, today: string): TaskCard {
 type FileTasks = { mtime: number; tasks: ParsedTask[] };
 const fileCache = new Map<string, Map<string, FileTasks>>();
 
+const STAT_BATCH = 32;
+
 async function walk(root: string): Promise<{ files: { rel: string; abs: string; mtime: number; size: number }[]; truncated: boolean }> {
-  const files: { rel: string; abs: string; mtime: number; size: number }[] = [];
+  const found: { rel: string; abs: string }[] = [];
+  let truncated = false;
   const stack = [""];
-  while (stack.length) {
+  walking: while (stack.length) {
     const rel = stack.pop()!;
     let entries: import("node:fs").Dirent[];
     try {
@@ -310,18 +313,23 @@ async function walk(root: string): Promise<{ files: { rel: string; abs: string; 
         if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".") || SKIP_PATHS.includes(childRel)) continue;
         stack.push(childRel);
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
-        const abs = path.join(root, childRel);
-        try {
-          const st = await fs.stat(abs);
-          files.push({ rel: childRel, abs, mtime: st.mtimeMs, size: st.size });
-        } catch {
-          /* vanished mid-walk */
+        found.push({ rel: childRel, abs: path.join(root, childRel) });
+        if (found.length >= MAX_FILES) {
+          truncated = true;
+          break walking;
         }
-        if (files.length >= MAX_FILES) return { files, truncated: true };
       }
     }
   }
-  return { files, truncated: false };
+  // Asked about a batch at a time: one by one was most of the time a poll took, and the order stays the same.
+  const files: { rel: string; abs: string; mtime: number; size: number }[] = [];
+  for (let i = 0; i < found.length; i += STAT_BATCH) {
+    const stats = await Promise.all(found.slice(i, i + STAT_BATCH).map((f) => fs.stat(f.abs).catch(() => null)));
+    stats.forEach((st, k) => {
+      if (st) files.push({ ...found[i + k], mtime: st.mtimeMs, size: st.size }); // null: vanished mid-walk
+    });
+  }
+  return { files, truncated };
 }
 
 /**

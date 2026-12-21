@@ -1,16 +1,15 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { CheckIcon, ChevronDownIcon, EllipsisIcon, PlusIcon } from "@/components/icons";
 import { Sheet } from "@/components/ui/sheet";
 import { useAssistantName } from "@/lib/identity";
 import { EASE } from "@/lib/motion";
-import { liveInterval, liveWake } from "@/lib/live";
-import { poll } from "@/lib/poll";
 import { share } from "@/lib/share";
 import { markSeen, readSeen, threadsApi, type ChatThread } from "@/lib/threads-client";
+import { reloadThreads, useThreads } from "@/lib/threads-store";
 import { field } from "@/components/ui/field";
 import { btn } from "@/components/ui/button";
 import { friendlyError } from "@/lib/request";
@@ -68,7 +67,9 @@ export function ThreadSwitcher({
   const [open, setOpen] = useState(false);
   // Desktop popover: its width and offset, so it stays inside the chat pane however narrow the pane is.
   const [place, setPlace] = useState<{ width: number; right: number }>({ width: 340, right: 0 });
-  const [items, setItems] = useState<ChatThread[]>([]);
+  // Shared with Home: refreshed on every change the bridge reports (lib/threads-store.ts).
+  const list = useThreads();
+  const items = list.threads;
   const [seen, setSeen] = useState<Record<string, number>>({});
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -81,18 +82,9 @@ export function ThreadSwitcher({
     button.current?.focus();
   }, []);
 
-  const load = useCallback(async () => {
-    try {
-      const r = await threadsApi.list();
-      // Unchanged lists keep their identity, so a quiet poll doesn't re-render the switcher.
-      if (r.ok) setItems((prev) => share(prev, r.threads));
-    } catch {
-      /* the next poll tries again */
-    }
-    setSeen((prev) => share(prev, readSeen()));
-  }, []);
-  // Refreshes on every change the bridge reports (lib/live.ts); the timer is the fallback.
-  useEffect(() => poll(load, () => liveInterval(open ? 3000 : 6000, open ? 15_000 : 30_000), { wake: liveWake }), [load, open]);
+  const load = () => void reloadThreads();
+  // What was seen on this device, read again with each new list and each time the list opens.
+  useEffect(() => setSeen((prev) => share(prev, readSeen())), [list, open]);
   // What is on screen counts as seen.
   const active = items.find((t) => t.id === current);
   useEffect(() => {

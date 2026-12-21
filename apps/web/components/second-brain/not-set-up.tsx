@@ -7,7 +7,7 @@ import { SurfaceTabs, type Surface } from "@/components/surface-tabs";
 import { btn } from "@/components/ui/button";
 
 /**
- * Today and Vault before a Second Brain folder exists. Calm, not an error: nothing is broken, there is
+ * Home and Vault before a Second Brain folder exists. Calm, not an error: nothing is broken, there is
  * just nothing to show yet. `onSetUp` opens the Second Brain setup when it is available.
  */
 export function SecondBrainNotSetUp({
@@ -17,6 +17,7 @@ export function SecondBrainNotSetUp({
   hideTabs = false,
   trailing,
   onSetUp,
+  above,
 }: {
   title: string;
   surface: Surface;
@@ -24,6 +25,8 @@ export function SecondBrainNotSetUp({
   hideTabs?: boolean;
   trailing?: ReactNode;
   onSetUp?: () => void;
+  /** Shown first (Home's "Needs you" works without a Second Brain). */
+  above?: ReactNode;
 }) {
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-pane">
@@ -37,19 +40,22 @@ export function SecondBrainNotSetUp({
           <SurfaceTabs surface={surface} onChange={onSurface} />
         )}
       </header>
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+      <div className="@container min-h-0 flex-1 overflow-y-auto px-4 pt-4">
+      {above}
+      <div className={`flex flex-col items-center justify-center px-2 text-center ${above ? "py-8" : "min-h-full py-16"}`}>
         <span className="grid size-16 place-items-center rounded-full border border-line-2 bg-card text-fg-3">
           <BookOpenIcon size={28} />
         </span>
         <h2 className="mt-5 text-title text-fg">Your Second Brain isn&apos;t set up yet</h2>
         <p className="mt-2 max-w-sm text-body text-fg-3">
-          Choose a notes folder and your chief organizes it with you: tasks show up in Today, and every note is browsable in Vault.
+          Choose a notes folder and your chief organizes it with you: tasks show up on Home, and every note is browsable in Vault.
         </p>
         {onSetUp ? (
           <button type="button" onClick={onSetUp} className={btn("primary", "md", "mt-6")}>
             Set up my Second Brain
           </button>
         ) : null}
+      </div>
       </div>
     </div>
   );

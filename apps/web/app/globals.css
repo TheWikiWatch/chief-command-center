@@ -126,30 +126,33 @@
   /* What overlays are made of: fills, lines, hovers. */
   --c-ink: 255 255 255;
 
-  --c-canvas: 9 9 11;
-  --c-pane: 15 15 18;
-  --c-card: 21 21 24;
-  --c-raised: 27 27 31;
-  --c-well: 35 35 40;
+  --c-canvas: 9 16 28;
+  --c-pane: 15 25 41;
+  --c-card: 21 34 53;
+  --c-raised: 26 41 63;
+  --c-well: 31 49 72;
+  /* The owner's own messages in the chat. */
+  --c-bubble: 34 66 102;
 
-  --c-fg: 237 237 239;
-  --c-fg-2: 161 161 170;
-  --c-fg-3: 144 144 153;
-  --c-fg-4: 90 90 99;
+  --c-fg: 239 246 255;
+  --c-fg-2: 194 210 230;
+  --c-fg-3: 159 178 203;
+  --c-fg-4: 140 158 183;
 
-  --c-accent: 229 72 77;
-  --c-accent-solid: 206 44 49;
-  --c-accent-text: 255 149 146;
+  /* One accent for the whole app: selection, activity, buttons, focus. Never a status: late and failed are danger. */
+  --c-accent: 32 170 161;
+  --c-accent-solid: 13 120 113;
+  --c-accent-text: 96 226 208;
   /* Charts: one data hue (blue, validated >= 3:1 on the raised surface); never the accent or a status colour. */
   --c-data: 57 135 229;
   --c-ok: 61 214 140;
   --c-warn: 255 197 61;
-  --c-danger: 255 107 113;
+  --c-danger: 255 138 142;
 
-  --line-1: rgb(var(--c-ink) / 0.06);
-  --line-2: rgb(var(--c-ink) / 0.1);
-  --line-3: rgb(var(--c-ink) / 0.16);
-  --glass: rgb(22 22 26 / 0.72);
+  --line-1: rgb(161 187 218 / 0.12);
+  --line-2: rgb(161 187 218 / 0.18);
+  --line-3: rgb(161 187 218 / 0.28);
+  --glass: rgb(var(--c-card) / 0.82);
   --glass-blur: blur(20px) saturate(140%);
   --scrim: rgb(0 0 0 / 0.55);
   --elev-3: 0 8px 32px rgb(0 0 0 / 0.45), 0 1px 0 rgb(255 255 255 / 0.04) inset;
@@ -172,7 +175,7 @@
 /* Ambient Low / Off: no blur anywhere (§2.3). */
 :root[data-ambient="low"],
 :root[data-ambient="off"] {
-  --glass: rgb(22 22 26 / 0.96);
+  --glass: rgb(var(--c-card) / 0.97);
   --glass-blur: none;
 }
 
@@ -182,20 +185,21 @@
   color-scheme: light;
   --c-ink: 0 0 0;
 
-  --c-canvas: 246 246 248;
-  --c-pane: 240 240 243;
-  --c-card: 255 255 255;
+  --c-canvas: 237 243 249;
+  --c-pane: 251 253 255;
+  --c-card: 246 249 254;
   --c-raised: 255 255 255;
-  --c-well: 233 233 238;
+  --c-well: 225 235 247;
+  --c-bubble: 222 238 255;
 
-  --c-fg: 24 24 27;
-  --c-fg-2: 72 72 80;
-  --c-fg-3: 102 102 112;
-  --c-fg-4: 160 160 170;
+  --c-fg: 21 36 55;
+  --c-fg-2: 53 76 103;
+  --c-fg-3: 78 98 126;
+  --c-fg-4: 87 107 133;
 
-  --c-accent: 214 54 60;
-  --c-accent-solid: 196 36 42;
-  --c-accent-text: 176 30 36;
+  --c-accent: 12 136 129;
+  --c-accent-solid: 10 112 106;
+  --c-accent-text: 0 102 95;
   --c-data: 29 98 199;
   /* Status text: 4.5:1 or more on every surface, in both modes, and on a /10 or /15 tint of itself (the chips and
      notes); text never sits on a heavier tint (tests/contrast.test.ts). */
@@ -203,9 +207,9 @@
   --c-warn: 130 79 6;
   --c-danger: 174 26 33;
 
-  --line-1: rgb(0 0 0 / 0.07);
-  --line-2: rgb(0 0 0 / 0.12);
-  --line-3: rgb(0 0 0 / 0.2);
+  --line-1: rgb(19 58 98 / 0.1);
+  --line-2: rgb(19 58 98 / 0.16);
+  --line-3: rgb(19 58 98 / 0.26);
   --glass: rgb(255 255 255 / 0.78);
   --scrim: rgb(20 20 24 / 0.32);
   --elev-3: 0 8px 32px rgb(0 0 0 / 0.12), 0 1px 0 rgb(255 255 255 / 0.7) inset;
@@ -232,19 +236,26 @@
 :root[data-theme="light"] .orbit-night {
   color-scheme: dark;
   --c-ink: 255 255 255;
-  --c-canvas: 9 9 11;
-  --c-pane: 15 15 18;
-  --c-card: 21 21 24;
-  --c-raised: 27 27 31;
-  --c-well: 35 35 40;
-  --c-fg: 237 237 239;
-  --c-fg-2: 161 161 170;
-  --c-fg-3: 144 144 153;
-  --c-fg-4: 90 90 99;
-  --line-1: rgb(255 255 255 / 0.06);
-  --line-2: rgb(255 255 255 / 0.1);
-  --line-3: rgb(255 255 255 / 0.16);
-  --glass: rgb(22 22 26 / 0.72);
+  --c-canvas: 9 16 28;
+  --c-pane: 15 25 41;
+  --c-card: 21 34 53;
+  --c-raised: 26 41 63;
+  --c-well: 31 49 72;
+  --c-fg: 239 246 255;
+  --c-fg-2: 194 210 230;
+  --c-fg-3: 159 178 203;
+  --c-fg-4: 140 158 183;
+  /* The accent as dark mode has it (lib/app-look.ts sets --night-* when the owner chose another one). */
+  --c-accent: var(--night-accent, 32 170 161);
+  --c-accent-solid: var(--night-accent-solid, 13 120 113);
+  --c-accent-text: var(--night-accent-text, 96 226 208);
+  --c-ok: 61 214 140;
+  --c-warn: 255 197 61;
+  --c-danger: 255 138 142;
+  --line-1: rgb(161 187 218 / 0.12);
+  --line-2: rgb(161 187 218 / 0.18);
+  --line-3: rgb(161 187 218 / 0.28);
+  --glass: rgb(var(--c-card) / 0.82);
   --elev-3: 0 8px 32px rgb(0 0 0 / 0.45), 0 1px 0 rgb(255 255 255 / 0.04) inset;
   --elev-1: 0 1px 3px rgb(0 0 0 / 0.4);
   --color-canvas: rgb(var(--c-canvas));
@@ -256,6 +267,12 @@
   --color-fg-2: rgb(var(--c-fg-2));
   --color-fg-3: rgb(var(--c-fg-3));
   --color-fg-4: rgb(var(--c-fg-4));
+  --color-accent: rgb(var(--c-accent));
+  --color-accent-solid: rgb(var(--c-accent-solid));
+  --color-accent-text: rgb(var(--c-accent-text));
+  --color-ok: rgb(var(--c-ok));
+  --color-warn: rgb(var(--c-warn));
+  --color-danger: rgb(var(--c-danger));
   --color-line: var(--line-1);
   --color-line-2: var(--line-2);
   --color-line-3: var(--line-3);
@@ -380,7 +397,7 @@ body {
   --level: 0;
   --spin: 18s;
   --orbit: 7s;
-  /* The chief's color pair (lib/color.ts): its glow, ring and orbit; crimson only for "you're talking" (listening). */
+  /* The chief's color pair (lib/color.ts): its glow, ring and orbit; the accent only for "you're talking" (listening). */
   --chief-deep: color-mix(in srgb, var(--chief, rgb(var(--c-accent))) 55%, rgb(var(--c-canvas)));
 }
 
@@ -843,6 +860,13 @@ body {
   animation-play-state: running;
 }
 
+/* Code colours follow the app's own mode. Shiki writes the light colour inline and the dark one as --shiki-dark;
+   Streamdown's `dark:` classes would read it, but they come from its package, which Tailwind doesn't scan, and would
+   follow Windows instead of the app. Without this, dark mode shows the light theme's near-black code. */
+:root:not([data-theme="light"]) [data-streamdown="code-block-body"] span[style*="--shiki-dark"] {
+  color: var(--shiki-dark) !important;
+}
+
 /* Chat markdown (Streamdown tags every node with data-streamdown). */
 .chat-md {
   line-height: 1.6;
@@ -1129,7 +1153,7 @@ body {
   letter-spacing: -0.01em;
   line-height: 1.25;
   text-align: center;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.75), 0 0 12px rgba(9, 9, 11, 0.9);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.75), 0 0 12px rgb(9 16 28 / 0.9);
 }
 
 .bot-tip {

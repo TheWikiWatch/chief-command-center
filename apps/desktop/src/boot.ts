@@ -7,13 +7,17 @@
  * - An interrupted restore is recovered only when its journal exists; an unfinished go-back (engine-return.ts) first.
  * - Provisioning is skipped when nothing it depends on changed since it last succeeded and the profile's copy of the
  *   bridge plugin is still the app's.
- * - The dashboard server starts beside Chief's gateway rather than after it.
+ * - The dashboard server starts beside Chief's gateway rather than after it, and on an install that has started before
+ *   the window shows the dashboard as soon as it answers (`openEarly`): Home and the chat as last seen, with "starting"
+ *   said by the page, instead of a start screen for as long as Hermes takes to load. The boot still ends, and counts as
+ *   healthy, only when Chief answers; if it doesn't, the start screen comes back with the reason and Try again.
  */
 export type StepState = "waiting" | "working" | "done" | "error";
 
 export type BootDeps = {
   setStep: (id: "runtime" | "prepare" | "gateway" | "web", state: StepState, detail?: string) => void;
-  showBootPage: () => Promise<void>;
+  /** `keep`: with the steps as they stand (a failure to show), not a fresh start's. */
+  showBootPage: (keep?: boolean) => Promise<void>;
   /** Files the install needs that aren't there. */
   missing: () => string[];
   /** Loads (or creates) the bridge token; throws when it can't. */
@@ -46,7 +50,10 @@ export type BootDeps = {
   gatewayUp: (external: boolean) => Promise<{ ok: boolean; voice?: boolean; detail?: string }>;
   gatewayDetail: () => string;
   startWeb: () => Promise<{ ok: boolean; detail?: string }>;
-  openDashboard: () => Promise<void>;
+  /** Shows the dashboard while Chief is still starting; false when this start should keep the start screen. */
+  openEarly?: () => Promise<boolean>;
+  /** `shown`: `openEarly` already put the page there, so it isn't loaded again. */
+  openDashboard: (shown: boolean) => Promise<void>;
   quit: () => void;
   /** The assistant's name, for what the steps say. */
   name: () => string;
@@ -183,7 +190,9 @@ export function createBoot(deps: BootDeps) {
     deps.recordStart();
     step("prepare", "done");
 
-    // Chief's gateway and the dashboard server start together; the window opens once both answer.
+    // Chief's gateway and the dashboard server start together.
+    let gatewaySettled = false;
+    let shown = false;
     const gateway = (async (): Promise<BootResult> => {
       step("gateway", "working");
       const claim = await deps.claimGateway();
@@ -193,21 +202,36 @@ export function createBoot(deps: BootDeps) {
       if (!up.ok) return fail("gateway", deps.gatewayDetail() || `${name} didn't answer. Try again.`, up.detail);
       step("gateway", "done", up.voice ? "" : "Voice isn't available yet; text chat works.");
       return "ready";
-    })();
+    })().finally(() => (gatewaySettled = true));
     const web = (async (): Promise<BootResult> => {
       step("web", "working");
       const r = await deps.startWeb();
       if (!r.ok) return fail("web", r.detail || "The dashboard didn't start.");
       step("web", "done");
+      if (!gatewaySettled && deps.openEarly) {
+        shown = await deps.openEarly().catch(() => false); // the ordinary opening below tries again
+        if (shown) deps.log("boot.early", { ms: deps.now() - started });
+      }
       return "ready";
     })();
-    const [g, w] = await Promise.all([gateway, web]);
+    // The reason and Try again are on the start screen: it comes back over a page that was opened early.
+    const backToStart = async () => {
+      if (shown) await deps.showBootPage(true);
+    };
+    const [g, w] = await Promise.all([gateway, web]).catch(async (e) => {
+      await web.catch(() => undefined);
+      await backToStart();
+      throw e;
+    });
     if (g === "quit") {
       deps.quit();
       return "quit";
     }
-    if (g !== "ready" || w !== "ready") return "error";
-    await deps.openDashboard();
+    if (g !== "ready" || w !== "ready") {
+      await backToStart();
+      return "error";
+    }
+    await deps.openDashboard(shown);
     deps.log("boot.ready", { ms: deps.now() - started });
     return "ready";
   }

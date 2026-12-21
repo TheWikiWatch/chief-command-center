@@ -15,7 +15,7 @@ import { EASE } from "@/lib/motion";
  * 9 min" with Try now once it gave up for a while, and a short "Back" once it recovers. Nothing shows while all
  * is well, or for an engine another launcher runs.
  */
-export type EngineMessage = { tone: "warn" | "danger" | "ok"; text: string; retry: boolean } | null;
+export type EngineMessage = { tone: "info" | "warn" | "danger" | "ok"; text: string; retry: boolean } | null;
 
 export function engineMessage(state: EngineState | null, assistant: string, wasDown: boolean): EngineMessage {
   if (!state || state.external) return null;
@@ -25,11 +25,14 @@ export function engineMessage(state: EngineState | null, assistant: string, wasD
     return { tone: "danger", text: `${assistant} stopped. Trying again in ${minutes} min.`, retry: true };
   }
   if (g.state === "backoff" || (g.state === "starting" && wasDown)) return { tone: "warn", text: `${assistant}'s engine stopped. Restarting…`, retry: false };
+  // The window opens before Chief has finished starting (apps/desktop/src/boot.ts openEarly).
+  if (g.state === "starting") return { tone: "info", text: `${assistant} is starting. This is how things were last time.`, retry: false };
   if (g.state === "running" && wasDown) return { tone: "ok", text: `${assistant} restarted and is back.`, retry: false };
   return null;
 }
 
 const TONE = {
+  info: "border-line-2 text-fg-2",
   warn: "border-warn/40 text-warn",
   danger: "border-danger/40 text-danger",
   ok: "border-ok/40 text-ok",

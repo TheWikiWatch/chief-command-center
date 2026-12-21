@@ -83,7 +83,7 @@ export function OpsDown({ builtin, error, onRetry }: { builtin: boolean; error: 
       <StateFace mood="asleep" size={64} />
       <h2 className="mt-5 text-title text-fg">Your vault is out of reach</h2>
       <p className="mt-2 max-w-xs text-body text-fg-3">
-        {builtin ? "Today reads tasks from your Second Brain folder, and it couldn't be read." : "Today reads tasks through your task service, and it isn't answering."}
+        {builtin ? "Your tasks come from your Second Brain folder, and it couldn't be read." : "Your tasks come from your task service, and it isn't answering."}
       </p>
       {error ? <p className="mt-2 max-w-xs text-caption text-fg-3">{error}</p> : null}
       <button type="button" className="press mt-6 flex min-h-11 items-center gap-2 rounded-full border border-line-2 bg-card px-5 text-callout font-medium text-fg hover:border-line-3" onClick={onRetry}>

@@ -1,35 +1,5 @@
-/* Structural colours live alongside the owner's custom accent and the system light theme.
-   Match the native window overlay by leaving the chat header docked to the top edge. */
-:root {
-  --c-canvas: 9 16 28;
-  --c-pane: 15 25 41;
-  --c-card: 21 34 53;
-  --c-raised: 26 41 63;
-  --c-well: 31 49 72;
-  --c-fg: 239 246 255;
-  --c-fg-2: 194 210 230;
-  --c-fg-3: 159 178 203;
-  --c-fg-4: 140 158 183;
-  --signal: 96 226 208;
-  --sea: 32 170 161;
-  --fine-line: rgb(161 187 218 / .16);
-  --message: 34 66 102;
-}
-:root[data-theme="light"] {
-  --c-canvas: 237 243 249;
-  --c-pane: 251 253 255;
-  --c-card: 246 249 254;
-  --c-raised: 255 255 255;
-  --c-well: 225 235 247;
-  --c-fg: 21 36 55;
-  --c-fg-2: 53 76 103;
-  --c-fg-3: 78 98 126;
-  --c-fg-4: 87 107 133;
-  --signal: 0 102 95;
-  --sea: 12 136 129;
-  --fine-line: rgb(19 58 98 / .16);
-  --message: 222 238 255;
-}
+/* The workspace's layout: rail, Home, chat, fleet, Vault and Settings. Colours are globals.css's tokens only, so the
+   accent the owner picks reaches all of it (tests/contrast.test.ts fails on a token defined here). */
 .workspace-frame { min-width:0; }
 .workspace-wide { padding: 0 0 10px; }
 .workspace-frame > [data-panel-group] { min-width:0; }
@@ -41,7 +11,7 @@
   .workspace-frame [aria-label="Left surface"] + div > span:first-child,
   .vault-workspace header [aria-label="Left surface"] + span { display:none; }
 }
-.workspace-wide [data-panel] { border:1px solid var(--fine-line); border-top:0; border-radius:0 0 18px 18px; }
+.workspace-wide [data-panel] { border:1px solid var(--line-2); border-top:0; border-radius:0 0 18px 18px; }
 .workspace-rail {
   width:88px; flex:none; display:flex; flex-direction:column; align-items:center;
   gap:6px; padding:0 8px 4px; background:rgb(var(--c-canvas)); color:rgb(var(--c-fg-3));
@@ -53,28 +23,28 @@
 }
 .workspace-rail .workspace-mark { margin:10px 0 17px; color:rgb(var(--c-fg)); font-size:1rem; font-weight:720; letter-spacing:-.035em; }
 .workspace-mark svg, .priority-arrow, .today-metrics > div:first-child > div:last-child,
-.workspace-rail button[aria-selected="true"], nav[aria-label="Command surfaces"] [aria-current] { color:rgb(var(--signal)); }
+.workspace-rail button[aria-selected="true"], nav[aria-label="Command surfaces"] [aria-current] { color:rgb(var(--c-accent-text)); }
 .workspace-rail [role="tablist"] { display:grid; width:100%; gap:5px; background:none; box-shadow:none; border:0; padding:0; }
 .workspace-rail [role="tab"][aria-selected="true"] > span:first-child,
 nav[aria-label="Command surfaces"] [aria-current] > span:first-child,
-nav[aria-label="Settings"] [aria-current] > span:first-child { background:rgb(var(--sea)/.15); border:1px solid rgb(var(--sea)/.28); border-radius:14px; }
-.workspace-rail button:hover, .vault-entry:hover, .fleet-person:hover { background:rgb(var(--sea)/.08); color:rgb(var(--c-fg)); }
+nav[aria-label="Settings"] [aria-current] > span:first-child { background:rgb(var(--c-accent)/.15); border:1px solid rgb(var(--c-accent)/.28); border-radius:14px; }
+.workspace-rail button:hover, .vault-entry:hover, .fleet-person:hover { background:rgb(var(--c-accent)/.08); color:rgb(var(--c-fg)); }
 .workspace-heading { min-height:46px; }
 .workspace-heading h1 { font-size:1.38rem; letter-spacing:-.035em; }
-.today-workspace > header, .vault-workspace > header, .chat-header { border-color:var(--fine-line); background:rgb(var(--c-card)/.55); }
-.today-workspace { background:linear-gradient(150deg,rgb(var(--sea)/.046),transparent 45%),rgb(var(--c-pane)); }
+.today-workspace > header, .vault-workspace > header, .chat-header { border-color:var(--line-2); background:rgb(var(--c-card)/.55); }
+.today-workspace { background:linear-gradient(150deg,rgb(var(--c-accent)/.046),transparent 45%),rgb(var(--c-pane)); }
 .today-metrics {
-  padding:13px 0; gap:0; border-radius:17px; border:1px solid var(--fine-line);
-  background:linear-gradient(115deg,rgb(var(--sea)/.09),transparent),rgb(var(--c-card));
+  padding:13px 0; gap:0; border-radius:17px; border:1px solid var(--line-2);
+  background:linear-gradient(115deg,rgb(var(--c-accent)/.09),transparent),rgb(var(--c-card));
 }
 .today-metrics > div { flex:none; display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:.5rem; border:none; border-radius:0; padding:0 .4rem; background:transparent; }
-.today-metrics > div + div { border-left:1px solid var(--fine-line); }
+.today-metrics > div + div { border-left:1px solid var(--line-2); }
 .today-metrics > div > div:first-child { color:rgb(var(--c-fg-2)); font-size:.84rem; }
 .today-metrics > div > div:last-child { margin:0; order:-1; line-height:1.2; letter-spacing:-.04em; font-family:inherit; font-weight:630; }
-.task-search { border-radius:13px; margin-block:12px 16px; border-color:var(--fine-line); background:rgb(var(--c-canvas)/.55); }
+.task-search { border-radius:13px; margin-block:12px 16px; border-color:var(--line-2); background:rgb(var(--c-canvas)/.55); }
 .task-heading h2 { font-size:1.2rem; font-weight:650; letter-spacing:-.022em; }
 .priority-list { list-style:none; }
-.priority-list > li { border-color:var(--fine-line); }
+.priority-list > li { border-color:var(--line-2); }
 .today-row { padding:13px 8px; align-items:center; gap:12px; grid-template-columns:2.2rem minmax(0,1fr) 1.75rem; border-radius:12px; }
 .priority-number, .priority-arrow { display:grid; place-items:center; border-radius:10px; line-height:1; }
 .priority-number { height:2.2rem; background:rgb(var(--c-ink)/.045); }
@@ -83,35 +53,35 @@ nav[aria-label="Settings"] [aria-current] > span:first-child { background:rgb(va
 .priority-list:not(.priority-rest) > li:first-child { margin:6px 0 2px; border:0; }
 .priority-list:not(.priority-rest) > li:first-child .today-row {
   position:relative; min-height:99px; padding:18px; gap:16px; grid-template-columns:2.5rem minmax(0,1fr) 2.4rem;
-  background:radial-gradient(ellipse at 96% 105%,rgb(var(--sea)/.17),transparent 60%),
-    linear-gradient(115deg,rgb(var(--sea)/.17),rgb(var(--c-data)/.075)),rgb(var(--c-card));
-  border:1px solid rgb(var(--sea)/.38); border-radius:18px;
+  background:radial-gradient(ellipse at 96% 105%,rgb(var(--c-accent)/.17),transparent 60%),
+    linear-gradient(115deg,rgb(var(--c-accent)/.17),rgb(var(--c-data)/.075)),rgb(var(--c-card));
+  border:1px solid rgb(var(--c-accent)/.38); border-radius:18px;
 }
 .priority-list:not(.priority-rest) > li:first-child .priority-name { font-size:clamp(1.09rem,3cqw,1.36rem); font-weight:660; letter-spacing:-.02em; }
 .priority-list:not(.priority-rest) > li:first-child .priority-number,
 .priority-list:not(.priority-rest) > li:first-child .priority-arrow {
-  color:rgb(var(--signal)); background:rgb(var(--sea)/.14); height:2.4rem; font-size:.94rem; font-weight:650;
+  color:rgb(var(--c-accent-text)); background:rgb(var(--c-accent)/.14); height:2.4rem; font-size:.94rem; font-weight:650;
 }
 .priority-list:not(.priority-rest) > li:first-child .priority-arrow { border-radius:50%; }
-.today-row:hover { box-shadow:inset 0 0 0 1px rgb(var(--sea)/.45); }
-.chief-chat { background:radial-gradient(ellipse at 8% 0%,rgb(var(--sea)/.05),transparent 54%),rgb(var(--c-pane)); }
-.owner-message { background:linear-gradient(117deg,rgb(var(--c-data)/.075),transparent),rgb(var(--message)); border:1px solid rgb(var(--c-data)/.19); padding:10px 15px; }
+.today-row:hover { box-shadow:inset 0 0 0 1px rgb(var(--c-accent)/.45); }
+.chief-chat { background:radial-gradient(ellipse at 8% 0%,rgb(var(--c-accent)/.05),transparent 54%),rgb(var(--c-pane)); }
+.owner-message { background:linear-gradient(117deg,rgb(var(--c-data)/.075),transparent),rgb(var(--c-bubble)); border:1px solid rgb(var(--c-data)/.19); padding:10px 15px; }
 .chief-chat .chat-md { line-height:1.62; }
-.chief-chat .chat-md li::marker { color:rgb(var(--signal)); }
+.chief-chat .chat-md li::marker { color:rgb(var(--c-accent-text)); }
 .chief-chat form .glass:has(textarea) { border:1px solid rgb(var(--c-fg-3)/.27); background:rgb(var(--c-card)/.96); box-shadow:0 8px 24px rgb(0 0 0/.08); }
-.chief-chat form .glass:has(textarea:focus), .task-search:focus-within { box-shadow:0 0 0 2px rgb(var(--signal)/.54); }
+.chief-chat form .glass:has(textarea:focus), .task-search:focus-within { box-shadow:0 0 0 2px rgb(var(--c-accent-text)/.54); }
 .chief-chat form textarea, .chief-chat form .composer-hint { line-height:max(1.5rem,1.4em); min-height:calc(1lh + 1.5rem); }
-.chief-chat form .mic-btn:not(:disabled):not(.mic-rec) { background:rgb(var(--sea)/.18); color:rgb(var(--signal)); }
+.chief-chat form .mic-btn:not(:disabled):not(.mic-rec) { background:rgb(var(--c-accent)/.18); color:rgb(var(--c-accent-text)); }
 #fleet-list h2 { letter-spacing:.015em; }
 #fleet-list .fleet-person { gap:14px; min-height:72px; }
 .fleet-person > span:nth-last-child(2) { display:grid; gap:3px; }
 .vault-entry { min-height:56px; }
-.vault-entry > span:first-child { color:rgb(var(--signal)); background:rgb(var(--sea)/.11); border:1px solid rgb(var(--sea)/.16); }
+.vault-entry > span:first-child { color:rgb(var(--c-accent-text)); background:rgb(var(--c-accent)/.11); border:1px solid rgb(var(--c-accent)/.16); }
 nav[aria-label="Settings"] button { min-height:44px; }
-nav[aria-label="Settings"] button[aria-current] > svg { color:rgb(var(--signal)); }
-[aria-labelledby="settings-page-title"] > header { background:linear-gradient(105deg,rgb(var(--sea)/.08),transparent); }
-nav[aria-label="Command surfaces"] { border:1px solid var(--fine-line); background:rgb(var(--c-card)/.95); border-radius:20px; }
-:where(button,a,[role="button"],input,textarea,select):focus-visible { outline:2px solid rgb(var(--signal)); outline-offset:2px; }
+nav[aria-label="Settings"] button[aria-current] > svg { color:rgb(var(--c-accent-text)); }
+[aria-labelledby="settings-page-title"] > header { background:linear-gradient(105deg,rgb(var(--c-accent)/.08),transparent); }
+nav[aria-label="Command surfaces"] { border:1px solid var(--line-2); background:rgb(var(--c-card)/.95); border-radius:20px; }
+:where(button,a,[role="button"],input,textarea,select):focus-visible { outline:2px solid rgb(var(--c-accent-text)); outline-offset:2px; }
 @container (max-width: 530px) {
   .today-metrics > div { flex-direction:column; gap:2px; }
   .today-metrics > div > div:first-child { font-size:.76rem; }

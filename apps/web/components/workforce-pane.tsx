@@ -109,19 +109,24 @@ export function WorkforcePane({
 
 /* ---------------- Desktop orbit ---------------- */
 
+/** An element's size, as state (to lay out again) and as a ref (for the frame loop, which must not measure). */
 function useSize(ref: RefObject<HTMLElement | null>) {
   const [size, setSize] = useState({ w: 0, h: 0 });
+  const sizeRef = useRef(size);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const update = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    const update = () => {
+      sizeRef.current = { w: el.clientWidth, h: el.clientHeight };
+      setSize(sizeRef.current);
+    };
     update();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
   }, [ref]);
-  return size;
+  return { size, sizeRef };
 }
 
 /** Seconds per radian: about 100s per lap on the single ring; with two rings the inner turns a little faster. */
@@ -154,7 +159,7 @@ function DesktopOrbit({
   const seatRefs = useRef<Record<string, { current: HTMLButtonElement | null }>>({});
   const outer = useRef<Record<string, HTMLDivElement | null>>({});
   const inner = useRef<Record<string, HTMLDivElement | null>>({});
-  const size = useSize(container);
+  const { size, sizeRef } = useSize(container);
   const reduced = useReducedMotion();
   const { ambient } = useFxPrefs();
   const seats = useMemo(() => orbitLayout(specialists.length), [specialists.length]);
@@ -179,10 +184,9 @@ function DesktopOrbit({
   }, [lookId, onLookTarget, specialists]);
 
   const place = (t: number) => {
-    const box = container.current;
-    if (!box) return;
-    const w = box.clientWidth;
-    const h = box.clientHeight;
+    // The size React already watches: reading it here cost a layout every frame.
+    const { w, h } = sizeRef.current;
+    if (!w || !h) return;
     const s = spin.current;
     const dt = s.last ? Math.min(0.1, t - s.last) : 0;
     s.last = t;
@@ -219,9 +223,9 @@ function DesktopOrbit({
     });
   };
   useFaceClock(container, place);
-  // With reduced motion the clock draws once; redraw when the roster or pane size changes.
+  // The clock stands still with reduced motion and in the background: a new roster or pane size is placed at once.
   useLayoutEffect(() => {
-    if (still) place(spin.current.last || 0);
+    place(spin.current.last || 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [specialists, size.w, size.h, still]);
 
@@ -389,15 +393,16 @@ function MiniOrbit({
   const shown = useMemo(() => pickOrbitSeats(specialists, MINI_MAX, MINI_HARD_MAX), [specialists]);
   const extra = specialists.length - shown.length;
   const reduced = useReducedMotion();
+  const { size, sizeRef } = useSize(box);
+  const drawnAt = useRef(0);
   const angles = useRef<Record<string, number>>({});
 
   // Slowly rotating tilted ellipse with depth: front faces grow, overlap the chief and brighten.
   // When the seated set changes, each face glides to its new angle instead of jumping.
   const draw = (t: number) => {
-    const el = box.current;
-    if (!el) return;
-    const w = el.clientWidth;
-    const h = el.clientHeight;
+    const { w, h } = sizeRef.current;
+    if (!w || !h) return;
+    drawnAt.current = t;
     const n = shown.length || 1;
     const spin = reduced ? 0 : t * 0.1;
     shown.forEach((p, i) => {
@@ -417,17 +422,12 @@ function MiniOrbit({
     });
   };
   useFaceClock(box, draw);
-  // With reduced motion the clock only draws once: place newly seated faces directly.
+  // A hidden tab starts at 0 × 0, and the clock stands still with reduced motion and while the page has no focus:
+  // place everyone as soon as there is a size, or they'd all sit in the top left corner until the next frame.
   useLayoutEffect(() => {
-    if (!reduced) return;
-    draw(0);
-    // A hidden phone tab is initially 0 × 0. The reduced-motion clock never ticks again.
-    if (!box.current || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => draw(0));
-    observer.observe(box.current);
-    return () => observer.disconnect();
+    draw(drawnAt.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shown, reduced]);
+  }, [shown, reduced, size.w, size.h]);
 
   return (
     <section ref={box} className="relative isolate h-64 overflow-hidden border-b border-line bg-canvas" aria-label="Fleet orbit">

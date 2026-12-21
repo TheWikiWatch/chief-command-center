@@ -7,7 +7,7 @@ reversible: no approval, the previous look is kept for Undo, and open windows re
 event on the live channel).
 
 Accents use Hermes's swatch ids (the colours themselves are the dashboard's, lib/app-look.ts), "theme" for the
-app's own red, or any `#rrggbb`.
+app's own teal, or any `#rrggbb`.
 """
 
 from __future__ import annotations
@@ -155,7 +155,7 @@ TOOL_SCHEMA = {
         "properties": {
             "accent": {
                 "type": "string",
-                "description": f"A swatch ({', '.join(s for s in SWATCHES if s != 'theme')}), 'theme' for the app's own red, or a colour '#rrggbb'.",
+                "description": f"A swatch ({', '.join(s for s in SWATCHES if s != 'theme')}), 'theme' for the app's own teal, or a colour '#rrggbb'.",
             },
             "mode": {"type": "string", "enum": list(MODES)},
         },

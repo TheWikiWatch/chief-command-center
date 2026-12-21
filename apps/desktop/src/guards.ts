@@ -153,7 +153,7 @@ export function permissionCheckAllowed(permission: string, requestingOrigin: str
 export const DESKTOP_ACTIONS = [
   { id: "new-thread", title: "New thread", description: (name: string) => `Start a new thread with ${name}` },
   { id: "voice", title: "Voice mode", description: (name: string) => `Talk with ${name}` },
-  { id: "today", title: "Today", description: () => "See what to do first" },
+  { id: "today", title: "Home", description: () => "See what needs you" },
 ] as const;
 export type DesktopAction = (typeof DESKTOP_ACTIONS)[number]["id"];
 
@@ -178,7 +178,7 @@ export function lookTheme(mode: ThemeMode, systemDark: boolean): "dark" | "light
 
 /** The window's colours for the app's look's mode: the canvas behind the page and the title-bar buttons' symbols. */
 export function windowColors(mode: ThemeMode, systemDark: boolean): { background: string; symbols: string } {
-  return lookTheme(mode, systemDark) === "light" ? { background: "#f6f6f8", symbols: "#52525b" } : { background: "#09090b", symbols: "#a1a1aa" };
+  return lookTheme(mode, systemDark) === "light" ? { background: "#edf3f9", symbols: "#354c67" } : { background: "#09101c", symbols: "#c2d2e6" };
 }
 
 /**

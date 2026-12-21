@@ -26,7 +26,7 @@ sealed class Job
     public string AppId = "ChiefCommandCenter";
     public int AppPid;
     public PixelRect? Window;
-    public string Accent = "#E5484D";
+    public string Accent = "#20AAA1";
     /// <summary>The app's look is light ("theme": "light"): the popup uses the dashboard's light colours.</summary>
     public bool Light;
     public string? FacePng;
@@ -67,7 +67,7 @@ sealed class Job
             PackageName = Str(root, "packageName") ?? "ChiefCommandCenter",
             AppId = Str(root, "appId") ?? "ChiefCommandCenter",
             AppPid = (int)(Num(root, "appPid") ?? 0),
-            Accent = Str(root, "accent") ?? "#E5484D",
+            Accent = Str(root, "accent") ?? "#20AAA1",
             Light = Str(root, "theme") == "light",
             FacePng = Str(root, "facePng"),
             AssistantName = Str(root, "assistantName") ?? "Chief",

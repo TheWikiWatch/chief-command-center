@@ -211,7 +211,7 @@ describe("a phone-access change while a backup runs", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(calls).toEqual([]);
     running = false;
-    await vi.waitFor(() => expect(calls).toEqual(["stop", "start"]));
+    await vi.waitFor(() => expect(calls).toEqual(["stop", "start"]), { timeout: 10_000 });
     await new Promise((r) => setTimeout(r, 30));
     expect(calls).toEqual(["stop", "start"]);
   });

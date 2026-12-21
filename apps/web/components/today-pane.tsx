@@ -53,21 +53,24 @@ type TodayPaneProps = {
   hideTabs?: boolean;
   trailing?: React.ReactNode;
   onSetUpSecondBrain?: () => void;
+  /** What needs the owner and what is in progress (components/today/now-panel.tsx), above the tasks. */
+  now?: React.ReactNode;
 };
 
 /**
- * Today reads the Second Brain's tasks (the built-in indexer, lib/server/today-index.ts) or, on an install
+ * Home: what needs the owner and what is in progress, then the day's tasks. (Its id stays "today": saved places,
+ * notifications and the jump list use it.) The tasks are the Second Brain's (the built-in indexer, lib/server/today-index.ts) or, on an install
  * that has one, a task service. Neither: the Second Brain isn't set up yet.
  */
 export function TodayPane(props: TodayPaneProps) {
   const config = useAppConfig();
   if (!config.features.today) {
-    return <SecondBrainNotSetUp title="Today" surface={props.surface} onSurface={props.onSurface} hideTabs={props.hideTabs} trailing={props.trailing} onSetUp={props.onSetUpSecondBrain} />;
+    return <SecondBrainNotSetUp title="Home" above={props.now} surface={props.surface} onSurface={props.onSurface} hideTabs={props.hideTabs} trailing={props.trailing} onSetUp={props.onSetUpSecondBrain} />;
   }
   return <OpsTodayPane {...props} builtin={config.secondBrain.today === "vault"} />;
 }
 
-function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, trailing, onSetUpSecondBrain, builtin }: TodayPaneProps & { builtin: boolean }) {
+function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, trailing, onSetUpSecondBrain, now, builtin }: TodayPaneProps & { builtin: boolean }) {
   const assistant = useAssistantName();
   // With the built-in indexer the folder is the Second Brain's, chosen in Settings; with a task service, its own setting.
   const openFolderSettings = () => {
@@ -94,7 +97,7 @@ function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, tra
   // A phone tab that isn't showing checks once a minute, and refreshes the moment it is shown again; the stale
   // window follows whichever schedule is in use, so a tab polled once a minute isn't called stale after 16 seconds.
   const visible = useScopeVisible();
-  const resourceHealth = useResourceHealth("Today", staleWindow(visible ? Math.max(1, meta?.poll_seconds || 8) * 1000 : HIDDEN_TAB_MS));
+  const resourceHealth = useResourceHealth("Tasks", staleWindow(visible ? Math.max(1, meta?.poll_seconds || 8) * 1000 : HIDDEN_TAB_MS));
   const pollSeconds = useRef(8);
 
   const refresh = useCallback(async (signal: AbortSignal) => {
@@ -280,7 +283,7 @@ function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, tra
         {hideTabs ? (
           <>
             <div className="min-w-18 flex-1">
-              <h1 className="truncate text-headline text-fg">Today</h1>
+              <h1 className="truncate text-headline text-fg">Home</h1>
               <p className="truncate text-caption text-fg-3">{dateLabel}</p>
             </div>
             {vaultButton}
@@ -302,6 +305,7 @@ function OpsTodayPane({ surface, onSurface, onSendToChief, hideTabs = false, tra
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-10 pt-4 @4xl:px-6">
         <div className="mx-auto max-w-6xl">
+          {now}
           {!meta && !online ? (
             <OpsDown builtin={builtin} error={error} onRetry={() => setTick((n) => n + 1)} />
           ) : (

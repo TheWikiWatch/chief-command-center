@@ -34,7 +34,7 @@ Put the note where the Folder Map in `{{rules}}` says. Never invent a folder; if
 - A `## For future agent` section right after the properties: what the note is, why it was saved, what may go stale.
 - `[[wikilinks]]` for every person, project, idea and decision. Create a short stub when the linked note doesn't exist.
 - Facts that change carry `(as of YYYY-MM-DD)`; sources keep their full URL. A changed fact gets a new dated line and the old one is marked superseded, never silently overwritten.
-- Tasks use the exact syntax in `{{rules}}` (`- [ ] … 📅 YYYY-MM-DD`; done: `- [x] … ✅ YYYY-MM-DD`). The app's Today tab reads them straight from the files.
+- Tasks use the exact syntax in `{{rules}}` (`- [ ] … 📅 YYYY-MM-DD`; done: `- [x] … ✅ YYYY-MM-DD`). The app's Home tab reads them straight from the files.
 
 ## 5. Ask before big changes
 

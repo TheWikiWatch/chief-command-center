@@ -27,6 +27,8 @@ module.exports = {
   directories: { output: process.env.CHIEF_RELEASE_DIR || path.join(repo, "release"), buildResources: "build" },
   files: ["dist/**/*", "static/**/*", "package.json"],
   asar: true,
+  // Compiles the packaged Python, after the filters below left out whatever caches the payload had.
+  afterPack: path.join(__dirname, "build", "bytecode.cjs"),
   // Electron fuses, flipped in the binary before signing. The dashboard server runs under utilityProcess,
   // which doesn't need RunAsNode; nothing loads the app from outside app.asar, and the boot page is the
   // only file:// page (it fetches nothing). ASAR integrity covers app.asar; the payload and web server
@@ -92,7 +94,7 @@ module.exports = {
     displayName: "Chief Command Center",
     publisher,
     publisherDisplayName: "Chief Command Center contributors",
-    backgroundColor: "#09090b",
+    backgroundColor: "#09101c",
     languages: ["en-US"],
     minVersion: "10.0.19041.0",
     addAutoLaunchExtension: false,

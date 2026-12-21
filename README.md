@@ -32,7 +32,7 @@ Chief Command Center → Uninstall.
 - **Chat** with your chief: attachments and media previews, drafts, an offline outbox that never sends twice, and history across context compactions.
 - **Approvals**: the chief asks before running commands. Allow once, for this session, always (press and hold), or deny.
 - **Voice**: hold to talk, spoken replies, full-screen voice mode. Free Microsoft Edge voices by default; local and keyed engines in Settings.
-- **Second Brain**: a Markdown notes folder (Obsidian-compatible) set up in onboarding, with Today's tasks and a Vault browser.
+- **Second Brain**: a Markdown notes folder (Obsidian-compatible) set up in onboarding, with its tasks on Home and a Vault browser.
 - **Fleet**: every specialist agent your chief creates appears with its own animated face and live status.
 - **Phone**: optional private access from your phone over Tailscale, with phone alerts for replies and approvals.
 - **Yours**: your data stays on your PC. SOUL, memory, skills, routines and notes live in your own folders, and backups are one click.

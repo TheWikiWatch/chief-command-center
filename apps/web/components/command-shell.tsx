@@ -23,14 +23,17 @@ import { readStripPref, writeStripPref } from "@/lib/usage-client";
 import { ThreadSwitcher } from "@/components/chat/thread-switcher";
 import { currentChatThread, setChatThread } from "@/lib/chat-thread";
 import { markSeen, readCurrentThread, writeCurrentThread } from "@/lib/threads-client";
-import { RailContext, SurfaceFocusContext, WorkspaceRail, useRail, SurfaceTabs, surfacePanelId, surfaceTabId, type Surface } from "@/components/surface-tabs";
+import { NeedsYouContext, RailContext, SurfaceFocusContext, WorkspaceRail, useRail, SurfaceTabs, surfacePanelId, surfaceTabId, type Surface } from "@/components/surface-tabs";
 import { SurfaceErrorBoundary } from "@/components/ui/error-boundary";
 import { useVaultOpenSignal } from "@/lib/vault-client";
 import { TodayPane } from "@/components/today-pane";
+import { NowPanel } from "@/components/today/now-panel";
+import { useHomeNow } from "@/lib/use-home-now";
+import type { HomeTarget } from "@/lib/home-now";
 import { WorkforcePane } from "@/components/workforce-pane";
 import { TeamButton, TeamSheet } from "@/components/fleet/team-sheet";
 import { fetchApprovals, fetchHealth, fetchSnapshot, subscribeBridge } from "@/lib/bridge";
-import { liveConnected, liveInterval, liveStateWake, liveWake, useLiveConnected } from "@/lib/live";
+import { liveConnected, liveInterval, liveStateWake, liveWakeEvery, onLiveChange, useLiveConnected } from "@/lib/live";
 import { useDashboardPrefs } from "@/lib/dashboard-prefs";
 import { SPRING } from "@/lib/motion";
 import { fx } from "@/lib/fx";
@@ -60,7 +63,7 @@ import { FLEET_VIEW_KEY, FleetView, PHONE_TAB_KEY, SPLIT_SAVE_ID, SURFACE_KEY, l
 import type { PaletteCommand } from "@/components/command-palette";
 import { ShortcutList } from "@/components/shortcut-list";
 import { Sheet } from "@/components/ui/sheet";
-import { AudioLinesIcon, BookOpenIcon, BotIcon, FileTextIcon, HashIcon, ListChecksIcon, MessageCircleIcon, OrbitIcon, PlusIcon, RefreshCwIcon, SettingsIcon, UsersIcon, WifiIcon, ZapIcon } from "@/components/icons";
+import { AudioLinesIcon, BookOpenIcon, BotIcon, FileTextIcon, HashIcon, HouseIcon, MessageCircleIcon, OrbitIcon, PlusIcon, RefreshCwIcon, SettingsIcon, UsersIcon, WifiIcon, ZapIcon } from "@/components/icons";
 import { focusComposer, isTyping, openVoiceMode, setDraft } from "@/lib/app-events";
 import { matchShortcut } from "@/lib/shortcuts";
 import { openSettings as openSettingsAt, openTeam } from "@/lib/settings-nav";
@@ -90,6 +93,9 @@ async function searchVaultNotes(query: string, signal: AbortSignal): Promise<Pal
   return hits.slice(0, 6).map((hit) => ({ id: `vault:${hit.path}`, label: hit.name, group: "Vault", icon: <FileTextIcon size={17} />, keywords: hit.path, run: () => openInVault(hit.path) }));
 }
 
+/** What the split's left side has room for: the orbit, the list, or the list with icon-only buttons. */
+const splitZone = (left: number) => (left >= 52 ? "wide" : left >= 45 ? "middle" : "narrow");
+
 export function CommandShell() {
   const assistant = useAssistantName();
   const phone = usePhoneShell();
@@ -114,7 +120,8 @@ export function CommandShell() {
   // read in effects, the first frame showed the defaults and then switched (the chat even mounted twice, on "main"
   // and then on the saved thread). The split itself is restored by the panel group (`autoSaveId`).
   const [firstSplit] = useState(loadSplit);
-  const [leftSize, setLeftSize] = useState(firstSplit);
+  // Only the three layouts the split leads to, not every step of a drag: each one would render the whole app.
+  const [split, setSplitZone] = useState(() => splitZone(firstSplit));
   const [looking, setLooking] = useState<Person | null>(null);
   const [lookEl, setLookEl] = useState<HTMLElement | null>(null);
   const [chiefThinking, setChiefThinking] = useState(false);
@@ -326,7 +333,7 @@ export function CommandShell() {
 
   useEffect(() => {
     // Rings and beams don't need sub-second updates; the chief's replies and approvals come with the chat.
-    return subscribeBridge(refresh, () => liveInterval(2500, 30_000), { wake: liveWake });
+    return subscribeBridge(refresh, () => liveInterval(2500, 30_000), { wake: liveWakeEvery(1000) });
   }, [refresh]);
 
   useEffect(() => subscribeBridge(async (signal) => {
@@ -337,7 +344,19 @@ export function CommandShell() {
       if (data.approval?.requestId !== dismissedApproval.current) setApproval((prev) => share(prev, data.approval ?? null));
       approvalHealth.success();
     } catch (error) { if (!signal.aborted) approvalHealth.failure(error); }
-  }, () => (Date.now() - approvalsViaChatAt.current < 60_000 ? 30_000 : liveConnected() ? 30_000 : approvalRef.current || thinkingRef.current ? 800 : 4000), { wake: liveWake }), [approvalHealth, thread]);
+  }, () => (Date.now() - approvalsViaChatAt.current < 60_000 ? 30_000 : liveConnected() ? 30_000 : approvalRef.current || thinkingRef.current ? 800 : 4000), {
+    // The chat's own long-poll carries the approval too: while it is answering, asking again on every change is waste.
+    wake: (fire) => {
+      const offChange = onLiveChange(() => {
+        if (Date.now() - approvalsViaChatAt.current >= 60_000) fire();
+      });
+      const offState = liveStateWake(fire);
+      return () => {
+        offChange();
+        offState();
+      };
+    },
+  }), [approvalHealth, thread]);
 
   // The next compact header may load after the surface transition commits.
   // Leave the focus request for the new tablist to consume when it mounts.
@@ -418,10 +437,10 @@ export function CommandShell() {
 
   function snapTo(next: number) {
     groupRef.current?.setLayout([next, 100 - next]);
-    setLeftSize(next);
+    setSplitZone(splitZone(next));
   }
 
-  const mode = phone ? "rail" : leftSize >= 52 ? "orbit" : "rail";
+  const mode = phone ? "rail" : split === "wide" ? "orbit" : "rail";
   const people = snapshot?.roster || EMPTY_ROSTER;
   const moments = useFleetMoments(people, connected, (e) => {
     if (e.kind === "minted") fx("fleet", "minted");
@@ -432,6 +451,9 @@ export function CommandShell() {
   // While the gateway is down there is no roster; show the last-known the chief (asleep) instead of nothing.
   const chief = people.find((p) => p.isChief) ?? (connected ? undefined : lastChief ?? undefined);
   const specialists = people.filter((p) => !p.isChief);
+  // What needs the owner, for Home and its tab. While the chief can't be reached the last-known list stays, marked so.
+  const now = useHomeNow({ people, approval, current: thread, connected: connected && !authFailed, fleetFlags });
+  const needs = now.needs.filter((n) => n.tone !== "neutral").length;
   const workingCount = specialists.filter((p) => p.ring === "working").length;
   const openStatus = () => setStatusOpen(true);
 
@@ -456,6 +478,20 @@ export function CommandShell() {
     if (phone) changePhoneTab(target);
     else if (target !== "chat") changeSurface(target);
     if (target === "chat") window.setTimeout(focusComposer, 0);
+  };
+  /** A row on Home opens the thing itself. */
+  const openFromHome = (target: HomeTarget) => {
+    if (target.kind === "routines") return openTeam("routines");
+    if (target.kind === "thread") {
+      if (target.thread !== thread) changeThread(target.thread);
+      goToPlace("chat");
+      // The open thread's sheet may have been put aside; another thread shows its own as it loads.
+      if (target.approval) window.dispatchEvent(new CustomEvent(SHOW_APPROVAL_EVENT));
+      return;
+    }
+    goToPlace("fleet");
+    changeFleetView(target.kind === "health" ? "health" : "crew");
+    if (target.kind === "person") setLooking(people.find((p) => p.id === target.id) ?? null);
   };
   // Text for the message box, never sent on its own (the palette's "Ask …", the Fleet's suggestions).
   const askChief = (text: string) => {
@@ -486,8 +522,8 @@ export function CommandShell() {
   useEffect(() => desktop()?.onAction?.((action) => desktopAction.current(action)), []);
   const commands: PaletteCommand[] = [
     { id: "chat", label: `Chat with ${assistant}`, group: "Go to", icon: <MessageCircleIcon size={17} />, keywords: "message talk write", shortcut: "composer", run: () => goToPlace("chat") },
-    { id: "fleet", label: "Fleet", group: "Go to", icon: <OrbitIcon size={17} />, keywords: "bots team orbit", shortcut: phone ? undefined : "surface1", run: () => { goToPlace("fleet"); changeFleetView("crew"); } },
-    { id: "today", label: "Today", group: "Go to", icon: <ListChecksIcon size={17} />, keywords: "tasks todo", shortcut: phone ? undefined : "surface2", run: () => goToPlace("today") },
+    { id: "today", label: "Home", group: "Go to", icon: <HouseIcon size={17} />, keywords: "today tasks todo needs approvals start", shortcut: phone ? undefined : "surface1", run: () => goToPlace("today") },
+    { id: "fleet", label: "Fleet", group: "Go to", icon: <OrbitIcon size={17} />, keywords: "bots team orbit", shortcut: phone ? undefined : "surface2", run: () => { goToPlace("fleet"); changeFleetView("crew"); } },
     { id: "vault", label: "Vault", group: "Go to", icon: <BookOpenIcon size={17} />, keywords: "notes second brain files", shortcut: phone ? undefined : "surface3", run: () => goToPlace("vault") },
     ...(fleetHealthOn ? [{ id: "health", label: "Fleet Health", group: "Go to" as const, icon: <ChartColumnIcon size={17} />, keywords: "skills learning flags", run: () => { goToPlace("fleet"); changeFleetView("health"); } }] : []),
     { id: "team", label: "Team & Routines", group: "Go to", icon: <UsersIcon size={17} />, keywords: "bots routines schedule cron", run: () => openTeam("team") },
@@ -517,8 +553,8 @@ export function CommandShell() {
       else if (id === "help") setHelpOpen(true);
       else if (id === "newThread") void newThread();
       else if (id === "voice") openVoice();
-      else if (id === "surface1") phone ? changePhoneTab("chat") : goToPlace("fleet");
-      else if (id === "surface2") goToPlace("today");
+      else if (id === "surface1") goToPlace(phone ? "chat" : "today");
+      else if (id === "surface2") goToPlace(phone ? "today" : "fleet");
       else if (id === "surface3") goToPlace(phone ? "fleet" : "vault");
       else if (id === "surface4") goToPlace("vault");
     };
@@ -564,6 +600,7 @@ export function CommandShell() {
         hideTabs={phone}
         trailing={phone ? headerStatus : null}
         onSetUpSecondBrain={() => setSecondBrainOpen(true)}
+        now={<NowPanel now={now} onGo={openFromHome} />}
       />
     </SurfaceErrorBoundary>
   );
@@ -610,7 +647,7 @@ export function CommandShell() {
           <div className="app-no-drag ml-auto flex min-w-0 flex-wrap items-center gap-2">
             {viewSwitch}
             {fleetView === "health" ? null : usageToggle}
-            <TeamButton phone={!rail || leftSize < 45} />
+            <TeamButton phone={!rail || split === "narrow"} />
           </div>
         </header>
       )}
@@ -721,7 +758,7 @@ export function CommandShell() {
               <LayerScope visible={phoneTab === "vault"}>{vault}</LayerScope>
             </div>
             <AnimatePresence>
-              {approval && phoneTab !== "chat" ? (
+              {approval && phoneTab !== "chat" && phoneTab !== "today" ? (
                 <motion.button
                   key="approval-pill"
                   type="button"
@@ -741,7 +778,7 @@ export function CommandShell() {
               ) : null}
             </AnimatePresence>
           </div>
-          <PhoneNav approvalPending={!!approval} fleetFlags={fleetFlags} tab={phoneTab} onChange={changePhoneTab} />
+          <PhoneNav approvalPending={!!approval} fleetFlags={fleetFlags} needs={needs} tab={phoneTab} onChange={changePhoneTab} />
         </div>
         {sheets}
       </FxRoot>
@@ -752,6 +789,7 @@ export function CommandShell() {
     <FxRoot>
       <SurfaceFocusContext.Provider value={consumeTabFocus}>
       <RailContext.Provider value={rail}>
+      <NeedsYouContext.Provider value={needs}>
       <div className={`workspace-frame relative flex h-app bg-canvas ${rail ? "workspace-wide" : ""} ${dim}`}>
         {rail ? <WorkspaceRail surface={surface} onChange={changeSurface} search={() => setPaletteOpen(true)} settings={openSettings} shortcuts={() => setHelpOpen(true)} /> : null}
         {/* The library keeps the split and puts it back before the first paint (autoSaveId, under its own key). Until it
@@ -762,7 +800,7 @@ export function CommandShell() {
           autoSaveId={SPLIT_SAVE_ID}
           direction="horizontal"
           className="h-full"
-          onLayout={(sizes) => setLeftSize(sizes[0] ?? 60)}
+          onLayout={(sizes) => setSplitZone(splitZone(sizes[0] ?? 60))}
         >
           <Panel id="shell-surfaces" order={1} defaultSize={firstSplit} minSize={32} className="relative flex h-full min-h-0 flex-col overflow-hidden bg-pane">
             <ViewTransition key={surface} enter="surface-in" exit="surface-out">
@@ -787,7 +825,7 @@ export function CommandShell() {
               className="press glass relative z-10 flex h-14 w-5 items-center justify-center rounded-full text-fg-3 transition-colors duration-fast hover:text-fg"
               aria-label={mode === "orbit" ? "Switch to chat-wide rail" : "Switch to orbit"}
               onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => snapTo(leftSize >= 52 ? 40 : 60)}
+              onClick={() => snapTo(split === "wide" ? 40 : 60)}
             >
               {mode === "orbit" ? <ChevronLeftIcon size={14} /> : <ChevronRightIcon size={14} />}
             </button>
@@ -797,6 +835,7 @@ export function CommandShell() {
           </Panel>
         </PanelGroup>
       </div>
+      </NeedsYouContext.Provider>
       </RailContext.Provider>
       </SurfaceFocusContext.Provider>
       {sheets}

@@ -33,7 +33,7 @@ import { decidePorts, isFree } from "./ports";
 import { cacheRelease, readReleases, recordInstall } from "./release-history";
 import { RELEASE_KEYS } from "./release-key";
 import { builtInFeed, builtInReportEmail, effectiveFeed, folderSource, githubSource, parseGithub } from "./release-source";
-import { backupsDir, engine, envFor, hermesCommit, hermesUpstream, logLine, preUpdateBackup, provisionKey, runPython, toolEnv } from "./runtime";
+import { backupsDir, dropOldPycache, engine, envFor, hermesCommit, hermesUpstream, logLine, preUpdateBackup, provisionKey, runPython, toolEnv } from "./runtime";
 import { applyEngineReturn, finishReturnAtStart, readEngineReturn, recordEngineReturn, RETURN_DAMAGED, returnFor, settleReturnAtStart } from "./engine-return";
 import { bridgeToken, legacyTokenFiles, readUpdateKey, rotateBridgeToken } from "./secrets";
 import { assistantName, bootSteps, ctx, hiddenLaunch, log, setStep, uiOrigin, uiUrl } from "./state";
@@ -210,7 +210,7 @@ async function guardedProvision() {
 
 const boot = createBoot({
   setStep,
-  showBootPage: () => showBootPage(bootSteps()),
+  showBootPage: (keep) => showBootPage(keep ? ctx.steps : bootSteps()),
   missing: () => missing(ctx.paths),
   loadToken: () => {
     if (guardedStart()) {
@@ -338,10 +338,18 @@ const boot = createBoot({
     await ctx.web.start();
     return ctx.web.state === "running" ? { ok: true } : { ok: false, detail: ctx.web.detail };
   },
-  openDashboard: async () => {
+  // Only a version that has started well before, on a set-up that isn't being moved: a first start says what it is doing.
+  openEarly: async () => {
+    if (guardedStart() || deferInstall || ctx.store.value.healthyVersion !== app.getVersion()) return false;
     await setSessionCookie();
-    if (!ctx.window || ctx.window.isDestroyed()) throw new Error("The dashboard closed before startup finished.");
+    if (ctx.quitting || !ctx.window || ctx.window.isDestroyed()) return false;
     await ctx.window.loadURL(uiUrl());
+    return true;
+  },
+  openDashboard: async (shown) => {
+    if (!shown) await setSessionCookie();
+    if (!ctx.window || ctx.window.isDestroyed()) throw new Error("The dashboard closed before startup finished.");
+    if (!shown || bootPageShown()) await ctx.window.loadURL(uiUrl());
     if (ctx.quitting || ctx.web.state !== "running" || (!ctx.externalGateway && ctx.gateway.state !== "running")) {
       throw new Error("Chief stopped before the dashboard was ready.");
     }
@@ -355,6 +363,7 @@ const boot = createBoot({
     });
     ctx.notifier.start();
     announceUpdate();
+    void dropOldPycache(ctx.paths.payload, ctx.paths.data).then((gone) => gone && log.info("pycache.removed"));
     void checkForUpdates().then(() => syncHistory());
   },
   quit: () => void shutdown(),
@@ -646,7 +655,7 @@ if (!app.requestSingleInstanceLock() || (process.argv.includes("--quit") && !app
             appId: APP_ID,
             appPid: process.pid,
             window: bounds ? { x: Math.round(bounds.x), y: Math.round(bounds.y), width: Math.round(bounds.width), height: Math.round(bounds.height) } : null,
-            accent: chiefLook.accent || "#E5484D",
+            accent: chiefLook.accent || "#20AAA1",
             theme: lookTheme(ctx.store.value.themeMode, nativeTheme.shouldUseDarkColors),
             assistantName: chiefLook.name || assistantName(),
             logFile,

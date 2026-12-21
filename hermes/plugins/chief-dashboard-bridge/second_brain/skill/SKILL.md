@@ -38,7 +38,7 @@ Before your first write to the Second Brain in a conversation, load the **`secon
 | The owner wants… | Use |
 | --- | --- |
 | "remember this", "save that" | `obsidian-save`, or `obsidian-capture` for a quick idea |
-| a task, a reminder, a due date | `obsidian-task` (task syntax in `{{rules}}`; the app's Today tab reads it) |
+| a task, a reminder, a due date | `obsidian-task` (task syntax in `{{rules}}`; the app's Home tab reads it) |
 | today's plan, what's overdue | `obsidian-daily`, `obsidian-catchup` |
 | to find something | `obsidian-find` |
 | a person, a project | `obsidian-person`, `obsidian-project`, `obsidian-projects` |

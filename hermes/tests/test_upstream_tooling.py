@@ -143,6 +143,29 @@ class DriftStaticCheckTests(unittest.TestCase):
     def test_a_missing_module_is_reported_once(self):
         self.assertEqual(drift.missing_names(self.src, {"feat": {"tools.nope": ("x",)}}), ["tools.nope (feat): module gone"])
 
+    def test_a_module_hermes_moved_is_looked_for_where_its_own_table_says(self):
+        (self.src / "hermes_agent" / "compat").mkdir(parents=True)
+        (self.src / "agent").mkdir()
+        self.write("hermes_agent/compat/moves.py", 'MOVES: dict[str, str] = {"tools.old": "agent.new", "tools.lost": "agent.nowhere"}\n')
+        self.write("agent/new.py", "def kept(): pass\n")
+        # A shim may stay behind under the old name: what counts is where the names are now.
+        self.write("tools/old.py", "import sys\n")
+        caps = {"feat": {"tools.old": ("kept", "gone"), "tools.lost": ("x",)}}
+        self.assertEqual(drift.missing_names(self.src, caps), ["tools.old.gone (feat)", "tools.lost (feat): module gone"])
+
+    def test_the_retired_catalog_counts_only_with_both_of_its_routes(self):
+        (self.src / "hermes_cli" / "web_routers").mkdir(parents=True)
+        caps = {
+            "connections": {
+                "hermes_cli.mcp_catalog": ("list_catalog",),
+                "hermes_cli.web_routers.mcp": ("list_removed_catalog", "install_removed_catalog_entry"),
+            }
+        }
+        self.write("hermes_cli/web_routers/mcp.py", "def list_removed_catalog(): pass\n")
+        self.assertIn("hermes_cli.mcp_catalog (connections): module gone", drift.missing_names(self.src, caps))
+        self.write("hermes_cli/web_routers/mcp.py", "def list_removed_catalog(): pass\ndef install_removed_catalog_entry(): pass\n")
+        self.assertEqual(drift.missing_names(self.src, caps), [])
+
     def test_modules_that_make_names_at_import_time_are_taken_on_trust(self):
         self.write("tools/reg.py", "_registry = make()\n_registry.export(globals())\n")
         self.write("tools/lazy.py", "def __getattr__(name):\n    return 1\n")

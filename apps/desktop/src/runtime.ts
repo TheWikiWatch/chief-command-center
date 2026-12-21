@@ -1,4 +1,5 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 
 import { app } from "electron";
@@ -60,11 +61,21 @@ export function backupsDir(): string {
 }
 
 /**
- * Compiled Python goes to the app's data folder: the installed package is read-only and ships without
- * `__pycache__`, so without this every start would compile Hermes again.
+ * Where compiled Python goes. A package carries its own, beside the sources (build/bytecode.cjs), and Python reads
+ * those only when no other place is named, so nothing is set then. A build without them (development, an older
+ * payload) keeps the app's data folder: the package is read-only, and every start would compile Hermes again.
  */
-export function pycacheDir(): string {
-  return path.join(ctx.paths.data, "pycache");
+export function pycacheEnv(payload: string, data: string): Record<string, string> {
+  return existsSync(path.join(payload, "bytecode.json")) ? {} : { PYTHONPYCACHEPREFIX: path.join(data, "pycache") };
+}
+
+/** The compiled copies earlier versions kept there (hundreds of MB, one set per version): nothing reads them now. */
+export async function dropOldPycache(payload: string, data: string): Promise<boolean> {
+  if ("PYTHONPYCACHEPREFIX" in pycacheEnv(payload, data)) return false;
+  const old = path.join(data, "pycache");
+  if (!existsSync(old)) return false;
+  await rm(old, { recursive: true, force: true }).catch(() => undefined); // in use: gone at a later start
+  return !existsSync(old);
 }
 
 export function envFor(kind: "gateway" | "web"): Record<string, string> {
@@ -80,7 +91,7 @@ export function envFor(kind: "gateway" | "web"): Record<string, string> {
       /* in use: gone at a later start */
     }
   }
-  const common = { PYTHONIOENCODING: "utf-8", PYTHONPYCACHEPREFIX: pycacheDir() };
+  const common = { PYTHONIOENCODING: "utf-8", ...pycacheEnv(paths.payload, paths.data) };
   if (kind === "gateway") {
     return curatedEnv(process.env, {
       payload: layout,

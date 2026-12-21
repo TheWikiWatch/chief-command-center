@@ -24,7 +24,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#09090B",
+  themeColor: "#09101C",
   colorScheme: "dark light",
 };
 
@@ -33,12 +33,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     // The canvas colour inline too: a phone reloading the app over a slow link paints before the stylesheet arrives,
     // and without it that first frame is white. The boot script sets it (and the light theme, and the accent) from
     // this device's copy of the last look before anything paints (lib/app-look.ts).
-    <html lang="en" className={`${sans.variable} ${mono.variable}`} style={{ backgroundColor: "var(--boot-bg, #09090B)" }} suppressHydrationWarning>
+    <html lang="en" className={`${sans.variable} ${mono.variable}`} style={{ backgroundColor: "var(--boot-bg, #09101C)" }} suppressHydrationWarning>
       <head>
         {/* A fixed script from this app (no input in it): the last look, before the first paint. */}
         <script dangerouslySetInnerHTML={{ __html: BOOT_SCRIPT }} />
       </head>
-      <body className="h-full overflow-hidden bg-canvas font-sans text-fg antialiased" style={{ backgroundColor: "var(--boot-bg, #09090B)" }}>
+      <body className="h-full overflow-hidden bg-canvas font-sans text-fg antialiased" style={{ backgroundColor: "var(--boot-bg, #09101C)" }}>
         {children}
       </body>
     </html>

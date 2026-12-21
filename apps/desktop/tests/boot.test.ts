@@ -130,6 +130,55 @@ describe("boot", () => {
     expect(await run).toBe("ready");
   });
 
+  it("shows the dashboard while Chief is still starting, once, and isn't ready until Chief answers", async () => {
+    let releaseGateway!: () => void;
+    const opened: boolean[] = [];
+    const { d, calls } = deps({
+      gatewayUp: () => new Promise((r) => (releaseGateway = () => r({ ok: true }))),
+      openEarly: async () => (calls.push("early"), true),
+      openDashboard: async (shown) => void opened.push(shown),
+    });
+    const boot = createBoot(d);
+    const run = boot.run();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toContain("early");
+    expect(boot.running).toBe(true);
+    expect(opened).toEqual([]);
+    releaseGateway();
+    expect(await run).toBe("ready");
+    expect(opened).toEqual([true]); // told it is there, so it isn't loaded over what the owner is doing
+    expect(calls.filter((c) => c === "page")).toHaveLength(1);
+  });
+
+  it("a Chief that never answers brings the start screen back with the reason, over a page opened early", async () => {
+    let failGateway!: () => void;
+    const { d, calls, steps } = deps({ gatewayUp: () => new Promise((r) => (failGateway = () => r({ ok: false }))), openEarly: async () => true });
+    const pages: (boolean | undefined)[] = [];
+    d.showBootPage = async (keep) => void pages.push(keep);
+    const run = createBoot(d).run();
+    await new Promise((r) => setTimeout(r, 0));
+    failGateway();
+    expect(await run).toBe("error");
+    expect(pages).toEqual([undefined, true]); // kept: the steps still say what went wrong
+    expect(steps).toContain("gateway:error:Ada didn't answer. Try again.");
+    expect(calls).not.toContain("dashboard");
+  });
+
+  it("a page that won't open early is opened the ordinary way", async () => {
+    let releaseGateway!: () => void;
+    const opened: boolean[] = [];
+    const { d } = deps({
+      gatewayUp: () => new Promise((r) => (releaseGateway = () => r({ ok: true }))),
+      openEarly: async () => Promise.reject(new Error("aborted")),
+      openDashboard: async (shown) => void opened.push(shown),
+    });
+    const run = createBoot(d).run();
+    await new Promise((r) => setTimeout(r, 0));
+    releaseGateway();
+    expect(await run).toBe("ready");
+    expect(opened).toEqual([false]);
+  });
+
   it("stops at the first failure and says why in plain words, the technical reason in the log; a failed provision isn't remembered", async () => {
     const missing = deps({ missing: () => ["Hermes runtime (C:\\Program Files\\WindowsApps\\x\\hermes.exe)"] });
     expect(await createBoot(missing.d).run()).toBe("error");

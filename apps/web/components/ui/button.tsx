@@ -7,7 +7,7 @@ import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
  * element), `Button` and `IconButton` the elements.
  *
  *   primary    the one main action of a view: light pill on the dark canvas
- *   accent     a send or confirm that belongs to the chief (crimson)
+ *   accent     a send or confirm that belongs to the chief (the accent)
  *   secondary  a second choice beside primary: outlined
  *   ghost      quiet actions in toolbars and rows
  *   danger     destructive: deny, delete, retire

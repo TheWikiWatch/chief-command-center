@@ -14,10 +14,13 @@ vi.mock("@/lib/bridge",()=>({
 }));
 afterEach(()=>{cleanup();localStorage.clear();});
 const pill=()=>screen.findByRole("button",{name:"Nova needs your approval — open Chat"});
-it("badges Chat, floats an approval pill on Today and Fleet, and the pill opens Chat",async()=>{
+it("badges Chat and Home, floats an approval pill on Fleet and Vault, and the pill opens Chat",async()=>{
   render(<CommandShell/>);
   expect(await screen.findByText("Approval pending")).toBeInTheDocument();
-  for(const tab of ["Today","Fleet"]){
+  // Home lists the approval itself, so it needs no pill.
+  fireEvent.click(screen.getByRole("button",{name:/^Home\s*1 needs you/}));
+  expect(screen.queryByRole("button",{name:"Nova needs your approval — open Chat"})).toBeNull();
+  for(const tab of ["Fleet","Vault"]){
     fireEvent.click(screen.getByRole("button",{name:tab}));
     const notice=await pill();
     await waitFor(()=>expect(notice).toBeVisible());

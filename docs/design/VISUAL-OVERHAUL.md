@@ -7,7 +7,7 @@ The capture tool now lives at `apps/web/scripts/capture-ui.mjs` (galleries stay 
 
 | Topic | Decision |
 | --- | --- |
-| Direction | **A · Obsidian** — Linear-grade precision + Apple Liquid Glass layering. One crimson accent. Discord look goes. |
+| Direction | **A · Obsidian** — Linear-grade precision + Apple Liquid Glass layering. One accent (crimson then, teal since 2026-12-21). Discord look goes. |
 | Bots | Hermes brand sync is optional now. Priority: **spectacular, alive bot animation, the chief above all.** |
 | Motion | **4 of 5.** Springy and choreographed, short of cinematic fly-throughs. Keep the always-on ambience and make it richer. |
 | Sacred | **Hold-to-talk.** **An orbit** survives (desktop and a phone version). |
@@ -38,37 +38,28 @@ Gap summary (full list was given in chat on 2026-09-22):
 
 All tokens live as CSS custom properties in `app/globals.css` and are mapped into Tailwind v4's `@theme` block at the top of the same file (colors, type, radii, shadows, easings, durations) so components use names, never hex.
 
-### 2.1 Color (dark only)
+### 2.1 Color
 
-Neutral scale is a cool zinc tuned in the Radix 12-step spirit. Contrast ratios are computed against the surface they sit on (WCAG 2.x relative luminance).
+The values live only in `apps/web/app/globals.css` (`:root` for dark, `:root[data-theme="light"]` for light); `workspace.css` holds layout and defines no colour. This table says what each is for (2026-12-21: navy surfaces with one teal accent, replacing the near-black and crimson of the first version).
 
-| Token | Value | Use |
+| Token | Dark | Use |
 | --- | --- | --- |
-| `--bg-0` | `#09090B` | App canvas |
-| `--bg-1` | `#0F0F12` | Panes, desktop split sides |
-| `--bg-2` | `#151518` | Cards, media frames, list hover |
-| `--bg-3` | `#1B1B1F` | Sheets, drawers, popovers |
-| `--bg-4` | `#232328` | Your chat bubble, pressed rows, inputs |
-| `--glass` | `rgb(22 22 26 / 0.72)` + `backdrop-filter: blur(20px) saturate(140%)` | Floating composer and tab bar only |
-| `--line-1` | `rgb(255 255 255 / 0.06)` | Hairlines, dividers |
-| `--line-2` | `rgb(255 255 255 / 0.10)` | Card and field borders |
-| `--line-3` | `rgb(255 255 255 / 0.16)` | Hover / emphasized borders |
-| `--fg-1` | `#EDEDEF` | Primary text (≈17:1 on bg-0) |
-| `--fg-2` | `#A1A1AA` | Secondary text (7.8:1 on bg-0) |
-| `--fg-3` | `#85858E` | Tertiary / meta (≥4.69:1 on bg-0…bg-3) |
-| `--fg-4` | `#5A5A63` | Disabled and decorative only, never informational text |
-| `--accent` | `#E5484D` | The chief crimson: glows, rings, active indicators, icons |
-| `--accent-solid` | `#CE2C31` | Filled accent buttons (white label 5.2:1) |
-| `--accent-text` | `#FF9592` | Accent-colored text on dark |
-| `--accent-tint` | `rgb(229 72 77 / 0.14)` | Accent washes |
-| `--ok` / `--ok-tint` | `#3DD68C` / `rgb(61 214 140 / 0.14)` | Online, allowed, done |
-| `--warn` / `--warn-tint` | `#FFC53D` / `rgb(255 197 61 / 0.14)` | Approval needed, waiting, stale |
-| `--danger` / `--danger-tint` | `#FF6369` / `rgb(255 99 105 / 0.14)` | Overdue, errors, deny |
-| `--scrim` | `rgb(0 0 0 / 0.55)` | Behind sheets and dialogs |
+| `--c-canvas`, `-pane`, `-card`, `-raised`, `-well` | `#09101C` to `#1F3148` | The app, its panes, cards, sheets, pressed rows and inputs |
+| `--c-bubble` | `#224266` | The owner's own messages |
+| `--line-1`, `-2`, `-3` | 12%, 18%, 28% of a pale blue | Dividers, borders, hovered borders |
+| `--c-fg`, `-2`, `-3` | `#EFF6FF`, `#C2D2E6`, `#9FB2CB` | Primary, secondary and meta text (4.5:1 or more everywhere) |
+| `--c-fg-4` | `#8C9EB7` | Icons, list markers, disabled controls |
+| `--c-accent` | `#20AAA1` | Selection, activity, rings, highlights (3:1 or more everywhere) |
+| `--c-accent-solid` | `#0D7871` | Filled buttons, always under white text or icons |
+| `--c-accent-text` | `#60E2D0` | Accent-coloured text and icons |
+| `--c-ok` | `#3DD68C` | Online, allowed, done |
+| `--c-warn` | `#FFC53D` | Needs you: approvals, questions, waiting, stale |
+| `--c-danger` | `#FF8A8E` | Late, failed, blocked, deny |
+| `--c-data` | `#3987E5` | Charts |
 
-Rules: one accent per view. Status is never color alone (always a word or icon too). Crimson means "The chief / active"; amber means "needs you"; red text means "late or failed".
+Rules: the owner picks the accent (Settings → General), so nothing may hard-code it and nothing may use it to mean a status. Amber means "needs you"; red means "late or failed" and nothing else. Status is never colour alone: always a word or an icon too. `tests/contrast.test.ts` checks every pairing.
 
-**Bot identity colors.** A curated set of 10 hues at equal perceived lightness (LCH, L≈72, C≈55), so the fleet looks like one family. A bot keeps its Hermes `ui_meta` color only when marked `custom`; otherwise its hue is hashed from the profile id into this set. The chief keeps its teal hexagon body with the crimson halo that marks the chief.
+**Bot identity colors.** A curated set of 10 hues at equal perceived lightness (LCH, L≈72, C≈55), so the fleet looks like one family. A bot keeps its Hermes `ui_meta` color only when marked `custom`; otherwise its hue is hashed from the profile id into this set. The chief keeps the colour the owner chose for it, in its body and its halo.
 
 ### 2.2 Typography
 

@@ -39,6 +39,9 @@ export function OrbitSpace({ reduced, color }: { reduced: boolean; color?: strin
           midSize={0.36}
           midIntensity={0.2}
           bloom={0.16}
+          // Soft light has no detail to lose: the library's defaults draw it at twice the screen's pixels or more.
+          minPixelRatio={1}
+          maxPixelCount={1_000_000}
           style={layer}
         />
       </div>

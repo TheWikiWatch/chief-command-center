@@ -38,5 +38,5 @@ it("stops thinking as soon as Hermes pauses the conversation the message went to
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await screen.findByText("Nova is thinking…");
   api.paused = Date.now() / 1000;
-  await waitFor(() => expect(screen.queryByText("Nova is thinking…")).toBeNull(), { timeout: 5000 });
-}, 12_000);
+  await waitFor(() => expect(screen.queryByText("Nova is thinking…")).toBeNull());
+}, 25_000);

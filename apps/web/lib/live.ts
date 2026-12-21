@@ -113,6 +113,30 @@ export function liveWake(fire: () => void): () => void {
   };
 }
 
+/** liveWake for what a streamed reply also touches (it makes a change every frame): the first change refreshes at once,
+ * then at most once per `ms`, and always once more after the last one, so the end state is never missed. */
+export function liveWakeEvery(ms: number): (fire: () => void) => () => void {
+  return (fire) => {
+    let last = -Infinity;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const go = () => {
+      timer = undefined;
+      last = performance.now();
+      fire();
+    };
+    const off = liveWake(() => {
+      if (timer) return;
+      const wait = last + ms - performance.now();
+      if (wait <= 0) go();
+      else timer = setTimeout(go, wait);
+    });
+    return () => {
+      clearTimeout(timer);
+      off();
+    };
+  };
+}
+
 /** For poll()'s `wake` on what only checks the link (the health ping): when the channel drops or returns, never on
  * the bridge's changes, which a streamed reply makes every frame. */
 export function liveStateWake(fire: () => void): () => void {

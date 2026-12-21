@@ -35,7 +35,7 @@ export function SecondBrainGroup({ onAskChief }: { onAskChief?: (text: string) =
     <Group
       icon={<BookOpenIcon className="size-4" />}
       title="Second Brain"
-      hint="Your notes folder. Today reads its tasks; Vault browses it."
+      hint="Your notes folder. Home shows its tasks; Vault browses it."
       action={
         fromEnv ? null : (
           <button

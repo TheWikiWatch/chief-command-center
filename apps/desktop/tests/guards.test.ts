@@ -219,8 +219,8 @@ describe("the window follows the app's look", () => {
   it("takes only dark, light or system, and picks its colours from the mode (system asks Windows)", () => {
     expect(["dark", "light", "system"].every(validThemeMode)).toBe(true);
     for (const bad of ["", "sepia", null, 3, { mode: "dark" }]) expect(validThemeMode(bad)).toBe(false);
-    expect(windowColors("light", true).background).toBe("#f6f6f8");
-    expect(windowColors("dark", false).background).toBe("#09090b");
+    expect(windowColors("light", true).background).toBe("#edf3f9");
+    expect(windowColors("dark", false).background).toBe("#09101c");
     expect(windowColors("system", false)).toEqual(windowColors("light", true));
     expect(windowColors("system", true)).toEqual(windowColors("dark", true));
   });
@@ -231,7 +231,7 @@ describe("the window follows the app's look", () => {
     expect(lookTheme("system", false)).toBe("light");
     expect(lookTheme("system", true)).toBe("dark");
     // The title-bar symbols are dark on a light window: a dark boot page under them hid them.
-    expect(windowColors("light", false).symbols).toBe("#52525b");
+    expect(windowColors("light", false).symbols).toBe("#354c67");
   });
 });
 
@@ -247,6 +247,6 @@ describe("the assistant's name", () => {
   });
 
   it("names the jump list's shortcuts", () => {
-    expect(DESKTOP_ACTIONS.map((a) => a.description("Ada"))).toEqual(["Start a new thread with Ada", "Talk with Ada", "See what to do first"]);
+    expect(DESKTOP_ACTIONS.map((a) => a.description("Ada"))).toEqual(["Start a new thread with Ada", "Talk with Ada", "See what needs you"]);
   });
 });

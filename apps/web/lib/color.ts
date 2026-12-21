@@ -1,12 +1,12 @@
 /**
  * The chief's color, everywhere it glows: the face, the ring around it, the chat's aurora and the Fleet orbit's
- * rays all come from one color, so they always match. Crimson (the accent) stays for "needs you" and "active".
+ * rays all come from one color, so they always match. The accent (globals.css) stays for selection and activity.
  */
 
 /** The dark canvas (`--c-canvas`), and the Fleet orbit's night sky in either mode. */
-export const CANVAS = "#09090b";
+export const CANVAS = "#09101c";
 /** Light mode's canvas (globals.css, :root[data-theme="light"]). */
-export const LIGHT_CANVAS = "#f6f6f8";
+export const LIGHT_CANVAS = "#edf3f9";
 
 /** The canvas the page has now: the app's look sets `data-theme` on <html> (lib/app-look.ts). */
 export function currentCanvas(): string {
@@ -73,7 +73,7 @@ export function glowColor(color: string, canvas: string = currentCanvas()): stri
 /** The Fleet orbit's rays and bloom for a chief color: the color, sinking into the canvas. */
 export function raysPalette(color: string): { colors: string[]; bloom: string } {
   // The orbit is a night sky in light mode too (globals.css .orbit-night).
-  const base = parseHex(color) ? glowColor(color, CANVAS) : "#8a3030";
+  const base = parseHex(color) ? glowColor(color, CANVAS) : "#1f6d68";
   return {
     colors: [mix(base, CANVAS, 0.45), mix(base, CANVAS, 0.65), mix(base, CANVAS, 0.85), CANVAS],
     bloom: mix(base, CANVAS, 0.8),

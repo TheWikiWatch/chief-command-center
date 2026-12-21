@@ -23,13 +23,13 @@
   </Window.TaskbarItemInfo>
 
   <Window.Resources>
-    <SolidColorBrush x:Key="AccentBrush" Color="#E5484D" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#20AAA1" />
     <SolidColorBrush x:Key="OnAccentBrush" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="TrackBrush" Color="#232328" />
-    <SolidColorBrush x:Key="TextBrush" Color="#EDEDEF" />
-    <SolidColorBrush x:Key="Text2Brush" Color="#A1A1AA" />
-    <SolidColorBrush x:Key="Text3Brush" Color="#85858E" />
-    <SolidColorBrush x:Key="SurfaceBrush" Color="#0F0F12" />
+    <SolidColorBrush x:Key="TrackBrush" Color="#1F3148" />
+    <SolidColorBrush x:Key="TextBrush" Color="#EFF6FF" />
+    <SolidColorBrush x:Key="Text2Brush" Color="#C2D2E6" />
+    <SolidColorBrush x:Key="Text3Brush" Color="#9FB2CB" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#0F1929" />
     <SolidColorBrush x:Key="RimBrush" Color="#1AFFFFFF" />
     <SolidColorBrush x:Key="ButtonRimBrush" Color="#29FFFFFF" />
     <!-- A button's hover and press: a wash of white on dark, of black on light. -->

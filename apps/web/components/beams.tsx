@@ -31,14 +31,20 @@ export function AnimatedBeam({ containerRef, fromRef, toRef, curvature = 40, onc
   const head = useRef<SVGCircleElement>(null);
   const core = useRef<SVGCircleElement>(null);
   const start = useRef<number | null>(null);
+  const ends = useRef<{ p1: { x: number; y: number }; p2: { x: number; y: number } } | null>(null);
 
-  useFaceClock(svg, (t) => {
+  // Read before any face draws (lib/face-clock.ts), so a beam costs no layout of its own.
+  const measure = () => {
     const box = containerRef.current?.getBoundingClientRect();
     const a = fromRef.current;
     const b = toRef.current;
-    if (!box || !a || !b || !base.current || !trail.current || !head.current) return;
-    const p1 = center(a, box);
-    const p2 = center(b, box);
+    ends.current = box && a && b ? { p1: center(a, box), p2: center(b, box) } : null;
+  };
+
+  useFaceClock(svg, (t) => {
+    if (!ends.current) measure();
+    if (!ends.current || !base.current || !trail.current || !head.current) return;
+    const { p1, p2 } = ends.current;
     const mx = (p1.x + p2.x) / 2;
     const my = (p1.y + p2.y) / 2 - curvature;
     const d = `M ${p1.x.toFixed(1)},${p1.y.toFixed(1)} Q ${mx.toFixed(1)},${my.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
@@ -67,11 +73,12 @@ export function AnimatedBeam({ containerRef, fromRef, toRef, curvature = 40, onc
     core.current?.setAttribute("cy", pt.y.toFixed(1));
     core.current?.setAttribute("r", (2.5 + 0.3 * Math.sin(t * ((Math.PI * 2) / 0.9))).toFixed(2));
     svg.current?.setAttribute("opacity", fade.toFixed(2));
-  });
+  }, true, measure);
 
   const color = tone === "mint" ? "rgb(var(--c-ok))" : "rgb(var(--c-accent))";
   return (
-    <svg ref={svg} aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 h-full w-full overflow-visible">
+    // Unseen until it is first drawn: before that its comet would sit in the top left corner.
+    <svg ref={svg} aria-hidden="true" opacity={0} className="pointer-events-none absolute inset-0 z-0 h-full w-full overflow-visible">
       <defs>
         <filter id={`${id}-glow`} x="-50%" y="-50%" width="200%" height="200%">
           <feGaussianBlur stdDeviation="3" />

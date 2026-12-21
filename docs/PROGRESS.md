@@ -1,5 +1,29 @@
 # Progress
 
+## 2026-12-21 · Unreleased (0.1.64, stage 4: a lighter dashboard, a quicker start)
+
+- **The window opens on the dashboard while Chief is still starting** (on a version that has started well before): things as they were last time, with "Nova is starting" at the top, instead of the start screen for the half minute Hermes takes to load. If Chief doesn't start, the start screen comes back with the reason and Try again.
+- **The first start after an update no longer compiles Hermes again.** The package now carries its Python compiled (`apps/desktop/build/bytecode.cjs`); before, that first start took about a minute instead of half. The old compiled copies in the app's data folder are removed.
+- The Fleet asks much less of the PC: its light rays are drawn at the screen's own pixels at most (about 1 million, not 8), faces and the orbit run at 30 frames a second while everyone is idle and 60 while someone works or the cursor moves, and beams no longer force a page layout each frame.
+- Dragging the split between a page and the chat no longer renders the whole app at every step.
+- Home's tasks load faster from a large notes folder: the files are looked at 32 at a time.
+- An approval is no longer asked about on every change while the chat is already delivering it.
+- Fixed: on a phone, the Fleet's bots all sat in the top left corner when the page opened without focus.
+
+## 2026-12-21 · Unreleased (0.1.64, stage 3: Home)
+
+**Today is now Home**, and it opens with what matters: **Needs you** (approvals, then questions, then a blocked helper or a routine that didn't finish, then Fleet Health's suggestions) and **In progress** (the chief's threads, helpers at work, running routines). Each row opens the thing itself. What stopped can be dismissed on this device and comes back only if it happens again; an approval or question stays until it's answered. The day's tasks follow as before. Home works without a Second Brain, and when the chief isn't answering it says the list may be out of date rather than "nothing needs you".
+
+Home is first in the navigation, with a count of what needs you. The shortcuts follow the order: **Ctrl+1 is Home and Ctrl+2 is Fleet** (they were the other way round); Ctrl+3 is still Vault.
+
+The thread list is read once for the whole page (`lib/threads-store.ts`), and a streamed reply refreshes the lists at most once a second instead of on every change.
+
+## 2026-12-21 · Unreleased (0.1.64, stage 2: one look)
+
+One colour now runs the whole app. The accent you pick in Settings → General reaches everything: navigation, buttons, toggles, focus rings, Home, the Fleet's rings and beams, and the Vault; before, half the app stayed teal whatever you chose. The default is **Chief teal** on navy, and red is kept for what is late, failed or blocked. "Red" is still there to pick as an accent.
+
+Code in chat is readable in dark mode again (it was drawn in the light theme's near-black). The start page, title bar, update window and phone pairing page match the app's navy.
+
 ## 2026-12-21 · Unreleased (0.1.64, stage 1: release health)
 
 The download is about 600 MB smaller: Hermes's build cache (`uv-cache.hpkg`) had been shipping inside every package since 0.1.57 and is left out again. A release now stops if its package is more than 10% larger than the last one (`--allow-growth` when that's meant).

@@ -142,7 +142,7 @@ it("a failed go-back says why once, in its row, and Try again goes back again ra
   expect(screen.getByText(/Going back to 1\.0\.0 didn't finish/)).toBeInTheDocument();
   expect(screen.getByTestId("floating")).toBeEmptyDOMElement();
   expect(container.textContent?.split(unpackFailed).length).toBe(2);
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   await waitFor(() => expect(shell.rollback).toHaveBeenCalledTimes(2));
   expect(shell.rollback).toHaveBeenLastCalledWith("1.0.0");
   expect(shell.prepare).not.toHaveBeenCalled();
@@ -161,7 +161,7 @@ it("a page opened after the failure still tells a failed go-back (a kept older r
   // Once the shell says 1.0.0 is kept to go back to (the floating card may show it until then).
   await waitFor(() => expect(screen.getAllByText(unpackFailed)).toHaveLength(1));
   expect(screen.getByTestId("floating")).toBeEmptyDOMElement();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   await waitFor(() => expect(shell.rollback).toHaveBeenCalledWith("1.0.0"));
   expect(shell.prepare).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.getAllByText(unpackFailed)).toHaveLength(1));

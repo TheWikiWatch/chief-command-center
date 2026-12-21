@@ -2,7 +2,7 @@
 
 import { motion } from "motion/react";
 import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
-import { BookOpenIcon, ListChecksIcon, OrbitIcon, SearchIcon, SettingsIcon, HashIcon } from "@/components/icons";
+import { BookOpenIcon, HouseIcon, OrbitIcon, SearchIcon, SettingsIcon, HashIcon } from "@/components/icons";
 
 export const RailContext = createContext(false);
 const query = "(min-width: 1090px) and (min-height: 530px)";
@@ -12,8 +12,9 @@ function watchRail(callback: () => void) {
   return () => media.removeEventListener("change", callback);
 }
 export const useRail = () => useSyncExternalStore(watchRail, () => window.matchMedia(query).matches, () => false);
-const icons = { fleet: OrbitIcon, today: ListChecksIcon, vault: BookOpenIcon };
-
+const icons = { fleet: OrbitIcon, today: HouseIcon, vault: BookOpenIcon };
+/** How many things need the owner, for Home's tab. */
+export const NeedsYouContext = createContext(0);
 
 import { SPRING } from "@/lib/motion";
 
@@ -21,8 +22,8 @@ export type Surface = "fleet" | "today" | "vault";
 export const SurfaceFocusContext = createContext<((target: Surface) => boolean) | null>(null);
 
 const SURFACES: { id: Surface; label: string }[] = [
+  { id: "today", label: "Home" },
   { id: "fleet", label: "Fleet" },
-  { id: "today", label: "Today" },
   { id: "vault", label: "Vault" },
 ];
 
@@ -65,6 +66,7 @@ export function SurfaceTabs({
 }) {
   const hasRail = useContext(RailContext);
   const consumeTabFocus = useContext(SurfaceFocusContext);
+  const needs = useContext(NeedsYouContext);
   const selected = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!selected.current || !consumeTabFocus?.(surface)) return;
@@ -114,6 +116,12 @@ export function SurfaceTabs({
               {on ? <motion.span layoutId="surface-pill" className="absolute inset-0 rounded-full bg-fill-3" transition={SPRING.snappy} /> : null}
               {rail ? <Icon size={21} className="relative" /> : null}
               <span className="relative">{label}</span>
+              {id === "today" && needs ? (
+                <span className={`grid h-4.5 min-w-4.5 place-items-center rounded-full bg-warn px-1 text-micro font-semibold tabular text-canvas ${rail ? "absolute right-2.5 top-1.5" : "relative ml-1.5 inline-grid"}`}>
+                  <span aria-hidden>{needs > 9 ? "9+" : needs}</span>
+                  <span className="sr-only">{needs} {needs === 1 ? "needs" : "need"} you</span>
+                </span>
+              ) : null}
             </button>
           );
         })}

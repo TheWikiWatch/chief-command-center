@@ -3,13 +3,15 @@
 import { useEffect, useRef } from "react";
 
 import { inBackgroundNow, motionReducedNow, subscribeBackground } from "@/lib/motion";
+import { readPointer } from "@/lib/pointer";
 
 /**
  * One requestAnimationFrame loop for every face on screen (VISUAL-OVERHAUL §4.1).
  * Faces register an updater that writes transforms/attributes straight to the DOM,
  * so animation never causes a React render. The loop stops when nothing is visible,
- * the page is hidden, or motion is reduced; on coarse-pointer devices it runs at 30fps, and at 60 while a face on
- * screen is busy (thinking, working, speaking): its motion is the one being watched, and 30fps makes it read as jerky.
+ * the page is hidden, or motion is reduced. It runs at 30fps while everyone is idle, and at 60 while a face on screen
+ * is busy (thinking, working, speaking) or the cursor is moving (eyes follow it): that motion is the one being watched,
+ * and 30fps makes it read as jerky. Never more than about 60: a 144 Hz screen gains nothing here.
  * While the window is in the background it also stops unless a face on screen is busy, like the decorative
  * animations (lib/motion.ts): the desktop app keeps drawing a covered window, and an idle face's blink and the team's
  * slow orbit cost a frame (and a layout) 60 times a second there. It starts again when the window comes to the front.
@@ -32,10 +34,14 @@ function anyBusy() {
   return false;
 }
 
+/** The least time between two draws (ms), a little under the frame it aims for so a steady 60 Hz never skips one. */
+const BUSY_MS = 12;
+const IDLE_MS = 30;
+const CURSOR_FRESH_S = 1;
+
 function frameBudget() {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return 0;
-  if (!window.matchMedia("(pointer: coarse)").matches) return 0;
-  return anyBusy() ? 0 : 33;
+  const pointer = readPointer();
+  return anyBusy() || (pointer && pointer.idle < CURSOR_FRESH_S) ? BUSY_MS : IDLE_MS;
 }
 
 /** The clock's current time (seconds), the same `t` the next frame gets: for drawing a pose outside the loop. */
@@ -51,8 +57,8 @@ function loop(now: number) {
   const bg = inBackgroundNow();
   if (bg && !anyBusy()) return;
   schedule();
-  const budget = frameBudget();
-  if (budget && now - last < budget) return;
+  const since = now - last;
+  if (since >= 0 && since < frameBudget()) return;
   last = now;
   const t = (now - origin) / 1000;
   for (const entry of entries) {

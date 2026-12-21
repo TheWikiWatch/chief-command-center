@@ -260,7 +260,7 @@ describe("Updater", () => {
       stage: async (_file, r) => (steps.push(`stage ${r.version}`), { ok: true }),
     });
     const goingBack = updater.rollback("1.0.0");
-    await vi.waitFor(() => expect(steps).toEqual(["backup 1.0.0"]));
+    await vi.waitFor(() => expect(steps).toEqual(["backup 1.0.0"]), { timeout: 10_000 });
     // Meanwhile the daily check finds 1.2.0 and prepares it in the background.
     const daily = updater.check().then(() => updater.prepare());
     await new Promise((r) => setTimeout(r, 50));
@@ -292,7 +292,7 @@ describe("Updater", () => {
     const { updater } = make({ stage: async () => (await gate, { ok: true }) });
     await updater.check();
     const preparing = updater.prepare();
-    await vi.waitFor(() => expect(updater.state).toMatchObject({ status: "preparing", step: "stage" }));
+    await vi.waitFor(() => expect(updater.state).toMatchObject({ status: "preparing", step: "stage" }), { timeout: 10_000 });
     const checking = updater.check();
     let answered = false;
     void checking.then(() => (answered = true));

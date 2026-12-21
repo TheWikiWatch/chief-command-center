@@ -164,7 +164,7 @@ function StartLine() {
   const done = START_PARTS.filter((p) => marks[p] !== undefined);
   if (!marks.app) return null;
   const total = Math.max(...done.map((p) => marks[p] ?? 0));
-  const name: Record<StartPart, string> = { app: "app", team: "team", chat: "chat", today: "Today" };
+  const name: Record<StartPart, string> = { app: "app", team: "team", chat: "chat", today: "tasks" };
   return (
     <p className="mt-1.5 text-callout">
       <span className="text-fg-2">This start: </span>

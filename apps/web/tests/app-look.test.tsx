@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { LookGroup } from "@/components/settings/general";
-import { BOOT_SCRIPT, LOOK_KEY, SWATCHES, accentTokens, applyLook, contrast } from "@/lib/app-look";
+import { BOOT_SCRIPT, LOOK_KEY, SWATCHES, accentTokens, applyLook, contrast, pageTokens } from "@/lib/app-look";
 import { permittedOperation } from "@/lib/proxy-policy";
 
 /* The app's look (lib/app-look.ts, app_look.py): readable accent tokens for any colour in both modes, the page
@@ -39,11 +39,19 @@ it("every swatch and any colour gives text and filled buttons that read, in dark
     for (const mode of ["dark", "light"] as const) {
       const t = accentTokens(accent, mode)!;
       expect(contrast(rgb(t["--c-accent-solid"]), [255, 255, 255])).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(rgb(t["--c-accent-text"]), mode === "dark" ? [9, 9, 11] : [255, 255, 255])).toBeGreaterThanOrEqual(4.5);
+      // On the hardest surface of each mode (globals.css --c-well).
+      const well: [number, number, number] = mode === "dark" ? [31, 49, 72] : [225, 235, 247];
+      expect(contrast(rgb(t["--c-accent-text"]), well)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(rgb(t["--c-accent"]), well)).toBeGreaterThanOrEqual(3);
     }
   }
-  expect(accentTokens("theme", "dark")).toBeNull(); // the stylesheet's own red
+  expect(accentTokens("theme", "dark")).toBeNull(); // the stylesheet's own teal
   expect(accentTokens("url(x)", "dark")).toBeNull();
+});
+
+it("the Fleet's night sky keeps the dark accent in light mode", () => {
+  expect(pageTokens("violet", "light")["--night-accent-text"]).toBe(accentTokens("violet", "dark")!["--c-accent-text"]);
+  expect(pageTokens("theme", "light")).toEqual({});
 });
 
 it("applying a look sets the page and this device's copy, which the boot script reads before the first paint", () => {

@@ -30,7 +30,7 @@ describe("the boot page", () => {
   const html = readFileSync(path.join(__dirname, "..", "static", "boot.html"), "utf8");
   it("opens in the window's own light or dark (it was always dark, under dark title-bar symbols in light mode)", () => {
     expect(html).toContain("color-scheme: light dark");
-    expect(html).toMatch(/@media \(prefers-color-scheme: light\) \{\s*:root \{ --bg: rgb\(246 246 248\)/);
+    expect(html).toMatch(/@media \(prefers-color-scheme: light\) \{\s*:root \{ --bg: #edf3f9/);
   });
   it("says Closing while quitting, not Starting", () => {
     expect(html).toContain('(closing(steps) ? "Closing " : "Starting ")');

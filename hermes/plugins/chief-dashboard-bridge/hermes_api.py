@@ -273,6 +273,18 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+# Where Hermes 1.x keeps what the list above names by its older module (tried first, the old module after it).
+# packaging/upstream/drift.py reads this too.
+REPLACEMENTS: dict[str, str] = {
+    "tools.approval": "approval.gate",
+    "tools.threat_patterns": "approval.threat_patterns",
+    "tools.clarify_gateway": "approval.clarify_gateway",
+    "tools.transcription_tools": "speech.transcription.transcriber",
+    "tools.voice_mode": "speech.voice.mode",
+    "tools.tts_command_provider": "tools.tts_tool",
+}
+
+
 class HermesMissing(RuntimeError):
     """A part of Hermes the bridge needs isn't there (an upstream change)."""
 
@@ -289,16 +301,7 @@ def get(module: str, name: str = "") -> Any:
     `name` may be "new|old": the first of them the module has."""
     key = f"{module}.{name}" if name else module
     try:
-        # Keep the legacy import manifest alongside its v1 replacements.
-        replacements = {
-            "tools.approval": "approval.gate",
-            "tools.threat_patterns": "approval.threat_patterns",
-            "tools.clarify_gateway": "approval.clarify_gateway",
-            "tools.transcription_tools": "speech.transcription.transcriber",
-            "tools.voice_mode": "speech.voice.mode",
-            "tools.tts_command_provider": "tools.tts_tool",
-        }
-        if replacement := replacements.get(module):
+        if replacement := REPLACEMENTS.get(module):
             try:
                 mod = importlib.import_module(replacement)
             except ModuleNotFoundError as exc:

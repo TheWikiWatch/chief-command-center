@@ -55,10 +55,10 @@ public partial class PopupWindow : Window
         this.job = job;
         // "Animation effects" off in Windows settings, or the app's own reduced-motion setting.
         motion = !job.ReducedMotion && SystemParameters.ClientAreaAnimation;
-        accent = ParseColor(job.Accent) ?? Color.FromRgb(0xE5, 0x48, 0x4D);
+        accent = ParseColor(job.Accent) ?? Color.FromRgb(0x20, 0xAA, 0xA1);
         InitializeComponent();
-        textPrimary = job.Light ? Color.FromRgb(0x18, 0x18, 0x1B) : Color.FromRgb(0xED, 0xED, 0xEF);
-        danger = job.Light ? Color.FromRgb(0xC8, 0x1E, 0x26) : Color.FromRgb(0xFF, 0x63, 0x69);
+        textPrimary = job.Light ? Color.FromRgb(0x15, 0x24, 0x37) : Color.FromRgb(0xEF, 0xF6, 0xFF);
+        danger = job.Light ? Color.FromRgb(0xAE, 0x1A, 0x21) : Color.FromRgb(0xFF, 0x8A, 0x8E);
         if (job.Light) ApplyLight();
 
         Resources["AccentBrush"] = Frozen(accent);
@@ -127,7 +127,7 @@ public partial class PopupWindow : Window
         if (acrylic)
         {
             // A tint over the acrylic keeps the dashboard's canvas and the text's contrast whatever is behind.
-            Surface.Background = Frozen(job.Light ? Color.FromArgb(0xDE, 0xF6, 0xF6, 0xF8) : Color.FromArgb(0xDE, 0x0F, 0x0F, 0x12));
+            Surface.Background = Frozen(job.Light ? Color.FromArgb(0xDE, 0xED, 0xF3, 0xF9) : Color.FromArgb(0xDE, 0x0F, 0x19, 0x29));
             Resources["TrackBrush"] = Frozen(job.Light ? Color.FromArgb(0x14, 0x00, 0x00, 0x00) : Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
         }
         Place();
@@ -335,14 +335,14 @@ public partial class PopupWindow : Window
     /// <summary>The dashboard's light tokens (apps/web/app/globals.css) in place of the dark ones in the XAML.</summary>
     void ApplyLight()
     {
-        Resources["TextBrush"] = Frozen(Color.FromRgb(0x18, 0x18, 0x1B));
-        Resources["Text2Brush"] = Frozen(Color.FromRgb(0x48, 0x48, 0x50));
-        Resources["Text3Brush"] = Frozen(Color.FromRgb(0x66, 0x66, 0x70));
-        Resources["SurfaceBrush"] = Frozen(Color.FromRgb(0xF6, 0xF6, 0xF8));
+        Resources["TextBrush"] = Frozen(Color.FromRgb(0x15, 0x24, 0x37));
+        Resources["Text2Brush"] = Frozen(Color.FromRgb(0x35, 0x4C, 0x67));
+        Resources["Text3Brush"] = Frozen(Color.FromRgb(0x4E, 0x62, 0x7E));
+        Resources["SurfaceBrush"] = Frozen(Color.FromRgb(0xED, 0xF3, 0xF9));
         Resources["RimBrush"] = Frozen(Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
         Resources["ButtonRimBrush"] = Frozen(Color.FromArgb(0x33, 0x00, 0x00, 0x00));
         Resources["WashBrush"] = Frozen(Colors.Black);
-        Resources["TrackBrush"] = Frozen(Color.FromRgb(0xE9, 0xE9, 0xEE));
+        Resources["TrackBrush"] = Frozen(Color.FromRgb(0xE1, 0xEB, 0xF7));
     }
 
     static void Announce(UIElement element)

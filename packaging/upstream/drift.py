@@ -9,7 +9,9 @@ longer fits used to show up on release day as a blocked upgrade. This looks ahea
    to a clean checkout, each patch in its own or its `next` form (prepare_source.apply_queue).
 2. Check, statically, that every Hermes module and name the bridge relies on (hermes_api.CAPABILITIES) is still
    defined there. It reads the source with `ast` and imports nothing, so it needs none of Hermes's dependencies.
-   A module that defines `__getattr__`, star-imports or fills `globals()` is taken on trust; a "new|old" name is
+   A module Hermes moved is looked for where Hermes's own table of old names (hermes_agent/compat/moves.py) or the
+   bridge's (hermes_api.REPLACEMENTS) says it went; the MCP catalog may be gone when its two retirement routes are
+   there, as at runtime (hermes_api.catalog_status). A module that defines `__getattr__`, star-imports or fills `globals()` is taken on trust; a "new|old" name is
    found under either.
 3. Note which files our patches touch have changed upstream since the pin (where the next refresh will be).
 
@@ -42,13 +44,43 @@ def git(*args: str, cwd: Path) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
 
 
-def capabilities() -> dict[str, dict[str, tuple[str, ...]]]:
-    """hermes_api.CAPABILITIES, loaded on its own (the module imports Hermes only lazily, inside get())."""
+def bridge_api():
+    """The bridge's hermes_api, loaded on its own (it imports Hermes only lazily, inside get())."""
     s = importlib.util.spec_from_file_location("chief_hermes_api", PLUGIN / "hermes_api.py")
     assert s and s.loader
     mod = importlib.util.module_from_spec(s)
     s.loader.exec_module(mod)
-    return mod.CAPABILITIES
+    return mod
+
+
+def capabilities() -> dict[str, dict[str, tuple[str, ...]]]:
+    return bridge_api().CAPABILITIES
+
+
+def moved_modules(src: Path) -> dict[str, str]:
+    """Old module name -> where it is now: Hermes's own table, read as text (its code is never run), then the bridge's."""
+    moves: dict[str, str] = {}
+    table = src / "hermes_agent" / "compat" / "moves.py"
+    if table.is_file():
+        for node in ast.parse(table.read_text(encoding="utf-8-sig", errors="replace")).body:
+            target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0] if isinstance(node, ast.Assign) else None
+            if isinstance(target, ast.Name) and target.id == "MOVES" and node.value is not None:
+                try:
+                    found = ast.literal_eval(node.value)
+                except ValueError:
+                    continue  # no longer a plain table: every old name is checked where it was
+                if isinstance(found, dict):
+                    moves.update({k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, str)})
+    return {**moves, **bridge_api().REPLACEMENTS}
+
+
+def catalog_retired(src: Path, caps: dict[str, dict[str, tuple[str, ...]]]) -> bool:
+    routes = caps.get("connections", {}).get("hermes_cli.web_routers.mcp", ())
+    path = module_file(src, "hermes_cli.web_routers.mcp")
+    if not routes or path is None or module_file(src, "hermes_cli.mcp_catalog"):
+        return False
+    names, dynamic = top_level_names(path)
+    return dynamic or set(routes) <= names
 
 
 def module_file(src: Path, module: str) -> Path | None:
@@ -101,9 +133,13 @@ def top_level_names(path: Path) -> tuple[set[str], bool]:
 
 def missing_names(src: Path, caps: dict[str, dict[str, tuple[str, ...]]]) -> list[str]:
     missing = []
+    moves = moved_modules(src)
+    retired = catalog_retired(src, caps)
     for feature, modules in caps.items():
         for module, wanted in modules.items():
-            path = module_file(src, module)
+            if retired and feature == "connections" and module in ("hermes_cli.mcp_catalog", "tools.connectors.mcp"):
+                continue
+            path = (module_file(src, moves[module]) if module in moves else None) or module_file(src, module)
             if path is None:
                 missing.append(f"{module} ({feature}): module gone")
                 continue
