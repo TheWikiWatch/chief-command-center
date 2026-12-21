@@ -163,7 +163,11 @@ async function main() {
     await page.getByText("Approved and ran.", { exact: false }).last().waitFor({ timeout: 90_000 });
     ok = check("an approved command runs and the chief answers", true) && ok;
   } catch (error) {
-    ok = check("the smoke run", false, error instanceof Error ? error.message.split("\n")[0] : String(error));
+    // The whole message: Playwright's call log says what kept a click from landing (what covered the button, or that
+    // it never held still), and the picture shows it.
+    ok = check("the smoke run", false, error instanceof Error ? error.message.split("\n").slice(0, 25).join("\n") : String(error));
+    const shot = path.join(tmpdir(), "chief-smoke-failed.png");
+    await app.windows()[0]?.screenshot({ path: shot, timeout: 10_000 }).then(() => console.log(`     (the window as it was: ${shot})`), () => undefined);
     showLogs(profile);
   } finally {
     // The app's own Quit path: Chief stops and the app exits.
