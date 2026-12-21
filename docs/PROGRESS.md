@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-21 · Unreleased: dependency advisories cleared
+
+GitHub's dependency scan failed on newly published advisories for five packages. One of them ships: `parse5`, which reads the HTML in chat messages. A crafted message could freeze the chat, and two broken emoji halves in a row made it throw. It is now 8.1.1, through `hast-util-raw` 9.2 and `hast-util-from-html` 2.1, which are made for it (no override: `hast-util-raw` relies on parse5's internal state numbers). The rest are build and test tools: `vite` 8.3.7, `http-cache-semantics` 4.3.0, `semver` 5.7.3 / 6.3.2 / 7.8.6 and `plist` 5.0.1, the last two with an `overrides` entry in `apps/desktop` because electron-builder 26 still asks for the old ones. OSV: 0 of 1,099 npm packages flagged.
+
 ## 2026-12-21 · Hermes 1.0.8
 
 The app moves from Hermes 1.0.3 to **1.0.8**. Patches 0007 and 0008 were refreshed, the bundled npm fix was rebuilt for Node 26.15.1, and the compatibility suite passes on the new payload.
