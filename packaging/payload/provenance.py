@@ -31,7 +31,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-TOOLING_TREE = "4b354559bddb9f8b940603dcf2a8cfe5b8b361e998f9595ba9b7198d81baf715"
+TOOLING_TREE = "7192aaf292e2837096e7b0bff31813a297531b0ae77ccd8309bc32c5fb1740c7"
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 STAMP = Path("hermes-agent") / "install-stamp.json"

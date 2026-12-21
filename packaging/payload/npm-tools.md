@@ -1,6 +1,6 @@
 # Windows npm distribution
 
-Build on Windows from a clean distributor commit with Git, Python 3.13 or later, and the project's pinned cryptography dependency. Preserve the clean 1.0.3 stage and the provenance file beside it. Use an empty directory for the local registry cache and a new, short output path outside the source.
+Build on Windows from a clean distributor commit with Git, Python 3.13 or later, and the project's pinned cryptography dependency. Preserve the clean 1.0.8 stage and the provenance file beside it. Use an empty directory for the local registry cache and a new, short output path outside the source.
 
 ```powershell
 $ErrorActionPreference = 'Stop'

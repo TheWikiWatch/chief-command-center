@@ -76,7 +76,7 @@ def exercise(root, node, package, version, expected):
     def npm(*args):
         return run(root_project, cli, *args)
 
-    require(run(root_project, "--version") == "v26.12.1" and npm("--version") == version, "incorrect runtime")
+    require(run(root_project, "--version") == "v26.15.1" and npm("--version") == version, "incorrect runtime")
     check = r"""
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -163,10 +163,10 @@ assert.deepEqual(norm(glob.globSync(pattern,opts)), expected);
 
 
 def smoke(payload: Path, work: Path, expected: str):
-    node = payload / "tools/node-26.12.1-win32-x64"
+    node = payload / "tools/node-26.15.1-win32-x64"
     npm = payload / "tools/npm-12.2.2-win32-x64"
     with tempfile.TemporaryDirectory(dir=work, prefix="tooling-") as temp:
-        for key, folder, version in (("node", node, "11.20.0"), ("npm", npm, "12.2.2")):
+        for key, folder, version in (("node", node, "11.21.3"), ("npm", npm, "12.2.2")):
             print(json.dumps(exercise(Path(temp) / key, node, folder, version, expected)), flush=True)
 
 

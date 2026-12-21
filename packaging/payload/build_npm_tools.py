@@ -32,16 +32,16 @@ PATCH = "0010-versioned-npm-copies.patch"
 RECEIPT = "chief-npm-tools.json"
 LOCK = "hermes-agent/pm/lock.json"
 FACTS = "tools/facts.json"
-SOURCE_TREE = "cf5cae4d3fcf254ba73f23fecea2f82963f738d248131c7bdf0cb9cce65ccb90"
-SOURCE_STAMP = "cff7073abf7423ac9fbae99c95b8b7883afc8c5cdbfa5afcf72fa33dcf3f2582"
-PM_LOCK = "992c874b1d3993e8a4343a2b9fb2b109022cd89a3c9b33fc084514e3288a6163"
-PATCHED_PM = "e9b86758831d23b753577e2f4223b826b9dacb1f872dccaa2efa756ace2addaf"
+SOURCE_TREE = "c39eca018a831fd11600f94a13ce460fcd635e1621bf3b3545579523ea4e94c6"
+SOURCE_STAMP = "973a4f9caddd0dbc3f0e80afd097d063d1b5fe8abdc81e9835318b8f6e9e1a56"
+PM_LOCK = "3e9e293bb0a9d41eb35c23d47ce26be558c68aa361e93f8bade57caed1498834"
+PATCHED_PM = "323fb13dd627a44ac837c2413e9b88bb6e5041c1623b4acbded29c2859632448"
 # npm registry key SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U
 KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEY6Ya7W++7aUPzvMTrezH6Ycx3c+HOKYCcNGybJZSCJq/fd7Qa8uuAKtdIkUQtQiEKERhAmE5lMMJhP8OkDOa2g=="
 NPM = "node_modules/npm/"
 MODULES = NPM + "node_modules/"
 PACKLIST = MODULES + "npm-packlist/lib/"
-TOOLS = {"node": "node-26.12.1-win32-x64", "npm": "npm-12.2.2-win32-x64"}
+TOOLS = {"node": "node-26.15.1-win32-x64", "npm": "npm-12.2.2-win32-x64"}
 VERSIONS = {"glob": "15.0.3", "minimatch": "11.0.12", "@isaacs/nonrecursive-glob-match": "1.1.0", "brace-expansion": "5.1.4", "path-scurry": "4.1.0"}
 
 
