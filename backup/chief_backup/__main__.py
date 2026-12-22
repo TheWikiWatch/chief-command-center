@@ -160,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         result = {"ok": False, "error": str(exc)}
     except crypto.BadPassphrase as exc:
         result = {"ok": False, "error": str(exc), "code": "passphrase"}
+    except MemoryError as exc:  # files are read 1 MB at a time, so it's nearly always another program's doing
+        result = {"ok": False, "error": "This PC ran out of memory. Close programs that use a lot of it, then try again.", "fault": fault(exc)}
     except Exception as exc:  # a plain message, never a traceback with paths or data
         result = {"ok": False, "error": f"Something went wrong ({type(exc).__name__}).", "fault": fault(exc)}
     sys.stdout.write(json.dumps(result) + "\n")

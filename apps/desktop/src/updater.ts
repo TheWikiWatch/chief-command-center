@@ -438,7 +438,7 @@ export class Updater {
       if (pct !== shown) this.set({ status: "preparing", release, step: "backup", pct });
       shown = pct;
     });
-    if (!backup.ok) return this.set({ status: "error", release, error: `The update wasn't prepared because the backup before it failed: ${backup.error || "unknown error"}.` });
+    if (!backup.ok) return this.set({ status: "error", release, error: `The update wasn't prepared because the backup before it failed: ${(backup.error || "unknown error").replace(/\.+$/, "")}.` });
     return this.stage(release, file);
   }
 

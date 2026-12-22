@@ -214,6 +214,9 @@ describe("Updater", () => {
     await failing.updater.check();
     expect(await failing.updater.prepare()).toEqual(expect.objectContaining({ status: "error", error: expect.stringMatching(/backup before it failed: disk full/) }));
     expect(failing.log).toEqual([]);
+    const sentence = make({ backup: async () => ({ ok: false, error: "This PC ran out of memory." }) });
+    await sentence.updater.check();
+    expect(await sentence.updater.prepare()).toEqual(expect.objectContaining({ error: expect.stringMatching(/ran out of memory\.$/) }));
     const restarted: string[] = [];
     const refused = make({ handOff: async () => ({ ok: false, error: "Windows didn't start the installer." }), startChief: async () => void restarted.push("start") });
     await refused.updater.check();

@@ -1087,6 +1087,16 @@ class CommandLine(Case):
         self.assertNotIn("in", result["fault"])
         self.assertNotIn(str(self.tmp), json.dumps(result))
 
+    def test_running_out_of_memory_says_so_and_what_to_do(self):
+        root = self.tmp / "small"
+        root.mkdir()
+        (root / "config.yaml").write_text("a: 1", encoding="utf-8")
+        with mock.patch.object(archive, "_add", side_effect=MemoryError):
+            code, result = self.run_cli(["backup", "--dest", str(self.dest), "--parts", "setup", "--hermes-root", str(root)])
+        self.assertEqual((code, result["error"]), (1, "This PC ran out of memory. Close programs that use a lot of it, then try again."))
+        self.assertEqual(result["fault"]["type"], "MemoryError")
+        self.assertEqual([p.name for p in self.dest.iterdir()], [])  # nothing half-written is left
+
     def test_a_failure_outside_the_engine_also_names_the_engine_frame(self):
         with mock.patch.object(restore, "_read_journal", side_effect=lambda state_dir: json.loads("{")):
             code, result = self.run_cli(["recover", "--state-dir", str(self.tmp)])
