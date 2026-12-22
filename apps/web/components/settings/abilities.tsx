@@ -95,8 +95,9 @@ export function Abilities() {
       fetchToolSetup()
         .then((res) => {
           if (!live.current || !res.ok) return;
-          setData((d) => (d ? { ...d, setup: res.setup } : d));
-          if (res.setup?.state !== "running") void load();
+          // The end comes with the rows (load): shown on its own, the old "needs a newer version" flashes up again.
+          if (res.setup?.state === "running") setData((d) => (d ? { ...d, setup: res.setup } : d));
+          else void load();
         })
         .catch(() => undefined); // the next tick asks again
     }, 1_000);

@@ -51,7 +51,13 @@ it("a tool that is on but can't run says so, and its set-up shows the download t
   expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("25");
 
   vi.mocked(fetchToolSetup).mockResolvedValue({ ok: true, setup: job({ state: "done", stage: "check" }) });
-  vi.mocked(fetchAbilities).mockResolvedValue(state({}, job({ state: "done", stage: "check" })));
+  // Until the rows are read again, the row keeps showing the set-up: never "not set up" for a moment.
+  let answer: (next: AbilitiesState) => void = () => undefined;
+  vi.mocked(fetchAbilities).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+  expect(screen.getByRole("progressbar")).toBeTruthy();
+  expect(screen.queryByText(/Not set up yet/)).toBeNull();
+  await act(async () => answer(state({}, job({ state: "done", stage: "check" }))));
   await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.queryByText(/Not set up yet/)).toBeNull();
