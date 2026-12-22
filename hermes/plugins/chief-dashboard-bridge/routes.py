@@ -100,8 +100,8 @@ def build(bridge) -> list[Route]:
         usage,
         voice,
     )
+    from . import abilities, tools_settings
     from . import settings as hermes_settings
-    from . import tools_settings
     from .server import _about, _cc_push, _flag, _float_param, _guarded, _thread_body, _thread_param, byte_range, legacy_in_use
 
     def int_q(req: Request, name: str, default: int) -> int:
@@ -620,6 +620,11 @@ def build(bridge) -> list[Route]:
         Route(G, "/tools", lambda r: tools_settings.get_tools()),
         Route("PATCH", "/tools", lambda r: tools_settings.patch_tools(r.body), limit=64 * KB, **A),
         Route(P, "/tools/test", lambda r: tools_settings.test_tool(r.body), limit=4 * KB, **A),
+        # What the chief can do: the switches, and downloading the program one of them needs.
+        Route(G, "/tools/abilities", lambda r: abilities.guarded(abilities.get_abilities)),
+        Route(P, "/tools/ability", lambda r: abilities.guarded(lambda: abilities.set_ability(r.b("id"), r.body.get("on") is True)), limit=4 * KB, **A),
+        Route(G, "/tools/setup", lambda r: abilities.setup_status()),
+        Route(P, "/tools/setup", lambda r: abilities.guarded(lambda: abilities.start_setup(r.b("id"))), limit=4 * KB, **A),
         Route(G, "/about", lambda r: _about()),
         # Phone alerts
         Route(G, "/push/vapidPublicKey", push_call(lambda r: _cc_push().public_status())),

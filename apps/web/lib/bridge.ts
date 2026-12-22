@@ -242,6 +242,30 @@ export async function patchTools(body: { tool: ToolName; provider?: string; mode
 /** Runs the real tool once (one image can take a minute or two on the slower models). */
 export const testTool = (tool: ToolName) => write<ToolTestResult>("tools/test", { tool }, 190_000);
 
+/* What the chief can do (bridge abilities.py). "On" and "ready" are separate: Hermes hides a tool that can't run. */
+export type AbilityStatus = "ready" | "setup" | "update" | "service" | "model" | "unknown";
+export type Ability = { id: string; on: boolean; status: AbilityStatus; /** Another ability it can't work without, now off. */ blockedBy: string };
+export type ToolSetup = { id: string; state: "running" | "done" | "error"; stage: "download" | "install" | "check"; received: number; total: number; error: string };
+export type AbilitiesState = { ok: boolean; error?: string; abilities: Ability[]; setup: ToolSetup | null };
+
+export async function fetchAbilities(): Promise<AbilitiesState> {
+  const data = await get<AbilitiesState>("tools/abilities", undefined, 30_000);
+  if (!data.ok) throw new Error(data.error || "Tools unavailable");
+  return data;
+}
+export async function setAbility(id: string, on: boolean): Promise<AbilitiesState> {
+  const data = await write<AbilitiesState>("tools/ability", { id, on }, 30_000);
+  if (!data.ok) throw new Error(data.error || "That wasn't saved. Try again.");
+  return data;
+}
+type SetupAnswer = { ok: boolean; error?: string; setup: ToolSetup | null };
+export const fetchToolSetup = () => get<SetupAnswer>("tools/setup", undefined, 15_000);
+export async function startToolSetup(id: string): Promise<SetupAnswer> {
+  const data = await write<SetupAnswer>("tools/setup", { id }, 15_000);
+  if (!data.ok) throw new Error(data.error || "The set-up didn't start. Try again.");
+  return data;
+}
+
 /** A reply flagged as a problem: recent errors from the chief's logs and its short summary for the developer. */
 export type ReportDraft = { ok: boolean; error?: string; summary?: string; summaryError?: string; errors?: string[] };
 export const draftReport = (body: { message: string; previous?: string; note?: string }) => write<ReportDraft>("report/draft", body, 45_000);

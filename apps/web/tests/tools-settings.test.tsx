@@ -43,6 +43,8 @@ const picked: ToolsState = {
   },
 };
 
+// The switches have their own tests (abilities.test.tsx).
+vi.mock("@/components/settings/abilities", () => ({ Abilities: () => null }));
 vi.mock("@/lib/bridge", () => ({
   fetchTools: vi.fn(async () => fresh),
   patchTools: vi.fn(async () => picked),

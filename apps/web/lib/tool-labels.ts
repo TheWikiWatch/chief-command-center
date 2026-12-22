@@ -10,6 +10,7 @@ const LABELS: [RegExp, string][] = [
   [/^(web_search|search_web|websearch)$/, "Searched the web"],
   [/^(web_extract|fetch_url|web_fetch|crawl)/, "Read a web page"],
   [/^browser/, "Used the browser"],
+  [/^computer_use/, "Used an app on this PC"],
   [/^(vision|vision_analyze|image_analyze)/, "Looked at an image"],
   [/^(image_generate|generate_image)/, "Made an image"],
   [/^(text_to_speech|tts)/, "Made audio"],

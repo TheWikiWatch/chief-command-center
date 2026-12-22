@@ -213,6 +213,22 @@ CAPABILITIES: dict[str, dict[str, tuple[str, ...]]] = {
         "tools.web_tools": ("_get_extract_backend", "_get_search_backend"),
         "tools.registry": ("registry",),
     },
+    "tool switches": {
+        # Settings → Tools, "What the chief can do" (abilities.py): what a chat gets, the two ways a switch is saved,
+        # each tool's own check, and the programs Hermes downloads for computer use and the browser.
+        "tools.toolsets": ("_get_platform_tools",),
+        "tools.schemas": (),
+        "tools.registry": ("registry",),
+        "agent.skill_utils": ("parse_config_string_list",),
+        "agent.tool_snapshot": ("reprobe_tool_availability",),
+        "hermes_cli.config": ("load_config", "save_config"),
+        "hermes_cli.tools_config": ("_save_platform_tools",),
+        "hermes_cli.browser_runtime": ("chromium_executable",),
+        "tools.computer_use.tool": ("check_computer_use_requirements",),
+        "tools.computer_use.cua_backend_driver": ("cua_driver_runtime_contract_status",),
+        "pm": ("ensure",),
+        "pm.install": ("installed_package",),
+    },
     "connections": {
         # Nous sign-in: Hermes's dashboard device-code flow, its session table (owned by web_server_oauth since
         # 0.22.5; the router only re-imports it), and sign-out.

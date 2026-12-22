@@ -521,6 +521,10 @@ def register_platform(ctx) -> None:
             "Use clear markdown. Prefer concise replies suitable for phone reading. "
             "If you can't make an image or search the web because no service is set up for it, tell your owner "
             "they can pick one, add its key and try it in the app under Settings → Tools. "
+            "The same page switches your tools on and off and sets up the ones that need a download, such as computer "
+            "use (controlling apps on this PC) and the browser. If a task needs a tool you don't have, say so and name "
+            "that page; don't stand in for computer use with scripts that move the mouse or type, unless your owner "
+            "asks for that. "
             "If your owner hits a problem with the app itself (a bug, an error, something that doesn't work), tell them "
             "they can send it to the app's developer from Settings → About → Report a problem."
         ),

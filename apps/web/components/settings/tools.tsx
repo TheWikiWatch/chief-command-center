@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, ImageIcon, RefreshCwIcon, SearchIcon, SparklesIcon } from "@/components/icons";
+import { Abilities } from "@/components/settings/abilities";
 import { Group } from "@/components/ui/settings-group";
 import { Button, btn } from "@/components/ui/button";
 import { field } from "@/components/ui/field";
@@ -12,7 +13,7 @@ import { useAssistantName } from "@/lib/identity";
 import { friendlyError } from "@/lib/request";
 
 /*
- * Settings → Tools: the service the chief uses to make images and to search the web. The rows, readiness and
+ * Settings → Tools: what the chief can do (abilities.tsx), then the service it uses to make images and to search the web. The rows, readiness and
  * config writes are Hermes's own (`hermes tools`), read through the bridge (tools_settings.py); a key is saved to
  * the chief's profile, and "Try it" runs the real tool once.
  */
@@ -20,6 +21,15 @@ import { friendlyError } from "@/lib/request";
 type Apply = (body: { provider?: string; model?: string; keys?: Record<string, string> }) => Promise<void>;
 
 export function ToolsPage() {
+  return (
+    <>
+      <Abilities />
+      <Services />
+    </>
+  );
+}
+
+function Services() {
   const [data, setData] = useState<ToolsState | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -94,8 +104,12 @@ export function ToolsPage() {
 
   return (
     <>
-      <ImageTool data={data.image} saving={saving === "image"} disabled={!!saving} apply={apply("image")} action={refresh} />
-      <WebTool data={data.web} saving={saving === "web"} disabled={!!saving} apply={apply("web")} />
+      <div id="tools-images" className="scroll-mt-4">
+        <ImageTool data={data.image} saving={saving === "image"} disabled={!!saving} apply={apply("image")} action={refresh} />
+      </div>
+      <div id="tools-web" className="scroll-mt-4">
+        <WebTool data={data.web} saving={saving === "web"} disabled={!!saving} apply={apply("web")} />
+      </div>
     </>
   );
 }

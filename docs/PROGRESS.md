@@ -1,5 +1,15 @@
 # Progress
 
+## 2026-12-22 · Unreleased: switches for what the chief can do
+
+Settings → Tools now opens with "What <your assistant> can do": fourteen abilities in plain words, each with a switch.
+
+- **On and working are shown separately.** Hermes hides a tool it can't run without saying so. A row that is switched on but can't work says why and has the button that fixes it: Set up, Update, Choose one, Models, Voice.
+- **Computer use can be set up from the app.** It was on by default all along, but its driver wasn't installed, or was too old after a Hermes upgrade. Set up downloads the version this Hermes needs and shows the progress; the browser's Chromium works the same way.
+- **A change counts from the next message**, in open conversations too. Off also holds in routines.
+- **What the app relies on has no switch:** questions, memory, skills, to-do lists, the board, connections, the team. Approvals don't change.
+- The assistant now knows about the page: when a tool is missing it says so and points there, instead of moving your mouse with scripts.
+
 ## 2026-12-21 · Unreleased: a backup that ran out of memory says so
 
 When another program used up the PC's memory, the update card said "Something went wrong (MemoryError)..". It now says that the PC ran out of memory and to close programs that use a lot of it.

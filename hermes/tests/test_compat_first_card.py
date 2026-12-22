@@ -191,7 +191,7 @@ class CompatBreakawayHarnessTests(_BoundedTestCase):
         expected = "0" if os.name == "nt" else "1"
         self.assertEqual(out.strip(), expected)
 
-    def test_compat_keeps_seventeen_checks_and_enables_breakaway_job_for_mint_e2e(self):
+    def test_compat_keeps_eighteen_checks_and_enables_breakaway_job_for_mint_e2e(self):
         source = (ROOT / "packaging" / "upstream" / "compat.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         check_calls = []
@@ -210,9 +210,9 @@ class CompatBreakawayHarnessTests(_BoundedTestCase):
                 and node.func.value.id == "results"
             ):
                 result_appends += 1
-        # 16 `check(...)` calls + 1 direct `results.append(("private Hermes names used (review)", ...))` = 17.
+        # 17 `check(...)` calls + 1 direct `results.append(("private Hermes names used (review)", ...))` = 18.
         # (The other `results.append` is inside `def check` itself.)
-        self.assertEqual(len(check_calls), 16, check_calls)
+        self.assertEqual(len(check_calls), 17, check_calls)
         self.assertEqual(result_appends, 2)
         self.assertIn('contract("run_mint_e2e_contract.py", breakaway_job=True)', source)
 

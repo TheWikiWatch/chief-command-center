@@ -684,3 +684,20 @@ A queued delivery can still succeed or fail. Test both transitions and stop poll
   `runtime.ts pycacheEnv` sets it only for a build without `payload/bytecode.json`.
 - **The page can be open before Chief is** (`boot.ts openEarly`): the boot is still running and the version isn't counted
   healthy yet. Anything that reloads the window at the end of a boot would throw away what the owner has started typing.
+
+## Tool switches (2026-12-22)
+
+- **"On" isn't "available".** Hermes drops a tool whose `check_fn` fails from every conversation and says nothing. A page
+  that shows only the switch would show computer use as on while no chat has it (`abilities.py` reports both).
+- **A Hermes upgrade can take computer use away.** The driver is pinned in Hermes's `pm/lock.json`, and an older installed
+  one doesn't count. The row then reads "needs a newer version" (`installed_package(..., allow_outdated=True)`).
+- **Never write a short `platform_toolsets.command_center`.** The list replaces Hermes's own: `[hermes-command_center,
+  kanban, video]` leaves only the board and video. Switches use `agent.disabled_toolsets`; only a toolset Hermes leaves off
+  by default needs the list, saved whole by `_save_platform_tools`.
+- **That writer drops `no_mcp`**, which would bring back MCP servers someone turned off; `abilities.py` puts it back.
+- **The browser goes with the terminal** (`browser_exec` runs code on the PC, `tools/schemas.py`), and code can do what the
+  terminal does, so those two toolsets share one switch.
+- **Switching computer use off doesn't stop a command from moving the mouse.** The page says so.
+- **A finished set-up may not reach a conversation that is already open**: Hermes holds back a tool that is new only
+  because its check now passes. A new conversation has it.
+- `hermes/tests/contract/run_abilities_contract.py` runs every switch against the real Hermes, in the compatibility suite.

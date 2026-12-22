@@ -477,6 +477,7 @@ def main() -> int:
     check("routines contract", lambda: contract("run_routines_contract.py"))
     check("usage contract", lambda: contract("run_usage_contract.py"))
     check("tools contract (images, web search)", lambda: contract("run_tools_contract.py"))
+    check("tool switches contract", lambda: contract("run_abilities_contract.py"))
     check("second brain contract", lambda: contract("run_second_brain_contract.py", str(work / "second-brain-work")))
     check("speech model contract" + (" + network" if args.network else ""), lambda: contract("run_speech_model_contract.py", network=args.network))
     check("bridge unit tests", lambda: run([str(p.python), "-B", "-m", "unittest", "discover", "-s", "hermes/tests"], p.env(), cwd=REPO))

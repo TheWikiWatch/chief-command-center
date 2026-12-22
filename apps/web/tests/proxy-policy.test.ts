@@ -31,6 +31,9 @@ describe("proxy trust boundary", () => {
     expect(permittedOperation("bridge", "PATCH", ["tools"])).toBe(true);
     expect(permittedOperation("bridge", "POST", ["tools", "test"])).toBe(true);
     expect(permittedOperation("bridge", "POST", ["tools"])).toBe(false);
+    for (const p of [["tools", "abilities"], ["tools", "setup"]]) expect(permittedOperation("bridge", "GET", p)).toBe(true);
+    for (const p of [["tools", "ability"], ["tools", "setup"]]) expect(permittedOperation("bridge", "POST", p)).toBe(true);
+    expect(permittedOperation("bridge", "POST", ["tools", "abilities"])).toBe(false);
     expect(permittedOperation("bridge", "PATCH", ["tools", "test"])).toBe(false);
     expect(permittedOperation("ops", "PUT", ["settings"])).toBe(true);
     expect(permittedOperation("ops", "PUT", ["boards"])).toBe(false);
