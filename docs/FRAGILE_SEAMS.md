@@ -654,6 +654,10 @@ A queued delivery can still succeed or fail. Test both transitions and stop poll
   (the wait was never entered: `LivePathTests.never_holds`), or leave a margin close to the full timeout.
 - **The contract that runs two threads at once** needs model turns long enough to overlap on a slow runner: the fake
   model's `LONGWORK` marker holds each step three times as long.
+- **A test's work folder needs a short name.** The fresh-install check restores an archived helper about 200 characters
+  below its work folder, and Windows stops at 259 (long paths are off by default). The release's folder carries its
+  process id, so the check passed or failed with the number of digits in it. The symptom is a `FileNotFoundError` for a
+  file being *written*, then follow-on failures in the later phases.
 
 ## One accent for everything (2026-12-21)
 

@@ -169,8 +169,10 @@ else {
   run("npm", ["run", "check"], { shell: true, what: "npm run check" });
   // A fresh install against this release's payload: provision, mint one helper per role type, finish a first card
   // (no model, no network; hermes/tests/contract/run_mint_e2e_contract.py).
+  // The work folder's name stays short: a restored helper's files sit about 200 characters below it, and Windows stops
+  // at 259 ("chief-mint-e2e-<pid>" failed whenever the pid had five digits).
   step("Fresh install: minting a helper of each role type on the release's payload…");
-  run("python", ["packaging/upstream/compat.py", "--payload", local.payloadDir, "--only", "mint end-to-end", "--work", path.join(os.tmpdir(), `chief-mint-e2e-${process.pid}`)], {
+  run("python", ["packaging/upstream/compat.py", "--payload", local.payloadDir, "--only", "mint end-to-end", "--work", path.join(os.tmpdir(), `cm-${process.pid}`)], {
     what: "the mint end-to-end check",
   });
 }
