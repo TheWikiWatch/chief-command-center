@@ -1,0 +1,8 @@
+# Known vulnerabilities CI's dependency scan (OSV-Scanner) may pass over for now, each with why and until when.
+# An entry expires on its date and the scan fails again: look again then (a fix may exist by then).
+# This file covers the lock files in this folder (requirements-dev.txt); apps/web and apps/desktop have their own.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-20T00:00:00Z
+reason = "pillow: a crash when ImageMath divides a crafted image's pixels by -1. Neither Chief's code nor the bundled Hermes uses ImageMath. It ships in the app too. No fixed version yet (13.0.0 is the newest, 2026-12-21)."
