@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-22 · Unreleased: no teal outline on the message box
+
+Clicking into the message box drew a teal oval around it and a teal rectangle inside that. Both are gone: the cursor and a slightly lighter border show where you are. Buttons still get their outline from the keyboard, and Windows' high-contrast mode still outlines the box.
+
 ## 2026-12-22 · Unreleased: switches for what the chief can do
 
 Settings → Tools now opens with "What <your assistant> can do": fourteen abilities in plain words, each with a switch.

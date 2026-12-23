@@ -69,7 +69,7 @@ nav[aria-label="Settings"] [aria-current] > span:first-child { background:rgb(va
 .chief-chat .chat-md { line-height:1.62; }
 .chief-chat .chat-md li::marker { color:rgb(var(--c-accent-text)); }
 .chief-chat form .glass:has(textarea) { border:1px solid rgb(var(--c-fg-3)/.27); background:rgb(var(--c-card)/.96); box-shadow:0 8px 24px rgb(0 0 0/.08); }
-.chief-chat form .glass:has(textarea:focus), .task-search:focus-within { box-shadow:0 0 0 2px rgb(var(--c-accent-text)/.54); }
+.task-search:focus-within { box-shadow:0 0 0 2px rgb(var(--c-accent-text)/.54); }
 .chief-chat form textarea, .chief-chat form .composer-hint { line-height:max(1.5rem,1.4em); min-height:calc(1lh + 1.5rem); }
 .chief-chat form .mic-btn:not(:disabled):not(.mic-rec) { background:rgb(var(--c-accent)/.18); color:rgb(var(--c-accent-text)); }
 #fleet-list h2 { letter-spacing:.015em; }
@@ -82,6 +82,9 @@ nav[aria-label="Settings"] button[aria-current] > svg { color:rgb(var(--c-accent
 [aria-labelledby="settings-page-title"] > header { background:linear-gradient(105deg,rgb(var(--c-accent)/.08),transparent); }
 nav[aria-label="Command surfaces"] { border:1px solid var(--line-2); background:rgb(var(--c-card)/.95); border-radius:20px; }
 :where(button,a,[role="button"],input,textarea,select):focus-visible { outline:2px solid rgb(var(--c-accent-text)); outline-offset:2px; }
+/* The message box has no accent outline (the owner's call): the caret and a slightly lighter border show the focus.
+   Transparent, not none: Windows' high-contrast mode still draws it. */
+.chief-chat form .glass textarea:focus-visible { outline-color:transparent; }
 @container (max-width: 530px) {
   .today-metrics > div { flex-direction:column; gap:2px; }
   .today-metrics > div > div:first-child { font-size:.76rem; }
