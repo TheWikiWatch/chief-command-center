@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-22 · Unreleased: es-toolkit advisory cleared
+
+The dependency scan failed on a newly published advisory for `es-toolkit` (CVE-2026-144776), which the diagram library in chat brings along. Chief was not exposed: the flaw is in its `template` function, and the diagram library never uses it. Updated from 1.52.0 to 1.54.0.
+
 ## 2026-12-22 · Unreleased: no teal outline on the message box
 
 Clicking into the message box drew a teal oval around it and a teal rectangle inside that. Both are gone: the cursor and a slightly lighter border show where you are. Buttons still get their outline from the keyboard, and Windows' high-contrast mode still outlines the box.
